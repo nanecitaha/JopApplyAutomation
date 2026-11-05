@@ -93,12 +93,13 @@
   const TOPICS = [
     // "Authorized to work without sponsorship?" is a work-authorization question (Yes), not a sponsorship one.
     // Must ask something ("do you require...", or just the word): not a statement or "what is your visa status?".
-    ['sponsorship', 'Sponsorship', n => SPONSOR_RE.test(n) && !WITHOUT_SPONSOR_RE.test(n) &&
+    // "Do you require a work authorization?" asks whether you need help, so it's the sponsorship question.
+    ['sponsorship', 'Sponsorship', n => /\b(require|need)\b.*\bwork (authori[sz]ation|permit|visa)\b/.test(n) || SPONSOR_RE.test(n) && !WITHOUT_SPONSOR_RE.test(n) &&
       (/\b(require|need|will you|do you|would you|are you)\b/.test(n) || n.split(' ').length <= 3) &&
       !/\b(what|which) (is |best describes )?(your )?(current )?(immigration|visa|work authorization) status\b/.test(n) &&
       // "...we don't sponsor visas. Are you legally authorized to work in X?" asks about authorization (Yes).
       !/\bare you (currently |legally |lawfully )*(authori[sz]ed|eligible)\b/.test(n)],
-    ['work_auth', 'Work authorization', n => /\b(authori[sz]ed|eligible|legally|lawfully|right|permitted) to work\b|\bwork (authori[sz]ation|eligibility|permit)\b|\blegally (authori[sz]ed|eligible)\b|\bauthori[sz]ed to (be employed|accept employment)\b|\bemployment eligibility\b/.test(n)],
+    ['work_auth', 'Work authorization', n => !/\b(clearance|public trust|citizens?|citizenship|permanent resident|green card)\b/.test(n) && /\b(authori[sz]ed|eligible|legally|lawfully|right|permitted) to work\b|\bwork (authori[sz]ation|eligibility|permit)\b|\blegally (authori[sz]ed|eligible)\b|\bauthori[sz]ed to (be employed|accept employment)\b|\bemployment eligibility\b/.test(n)],
     ['over_18', 'Age 18+', n => /\b(18|eighteen)\b.*\b(age|older|years)\b|\blegal (working )?age\b/.test(n) && !/\bunder (18|eighteen)\b/.test(n)],
     ['linkedin', 'LinkedIn', n => /\blinkedin\b/.test(n)],
     ['github', 'GitHub', n => /\bgithub\b/.test(n)],

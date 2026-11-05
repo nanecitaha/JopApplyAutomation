@@ -284,6 +284,56 @@
     return opts;
   }
 
+  // Clearing the typed text can reopen the menu, so it comes first.
+  async function closeCombo(f) {
+    const el = f.el;
+    if (el.tagName === 'INPUT') setNative(el, '');
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    el.blur();
+    await sleep(100);
+  }
+
+  // Every question still empty after filling, whatever the reason: no match, a failed fill, or a fill that didn't stick.
+  function blanks() {
+    return { items: collect().filter(f => f.question && !SENSITIVE.test(f.question) && !getValue(f)).map(f => {
+      const r = report.get(f.fid) || {};
+      return { fid: f.fid, question: f.question, kind: f.kind, options: f.options || [], required: isRequired(f), entryId: r.entryId || null, filled: r.status || 'unknown', isNew: !report.has(f.fid) };
+    }) };
+  }
+
+  // A dropdown's choices only exist while it's open, so the AI needs them read first.
+  async function readOptions({ fid }) {
+    const f = findField(fid);
+    if (!f) return { options: [] };
+    if (f.kind !== 'combo') return { options: f.options || [] };
+    f.el.scrollIntoView({ block: 'center' });
+    f.el.focus();
+    click(f.el);
+    let opts = [];
+    for (let i = 0; i < 10 && !opts.length; i++) { await sleep(150); opts = visibleOptions(f.el); }
+    const options = [...new Set(opts.map(o => clean(txt(o))).filter(Boolean))].slice(0, 100);
+    await closeCombo(f);
+    return { options };
+  }
+
+  // A search box whose full list we can't see: wait for the results, and only pick one that really contains the answer.
+  // A loose match here is how "Marmara University" could become the first school with "University" in it.
+  async function fillSearchBox(f, answer) {
+    const el = f.el;
+    el.scrollIntoView({ block: 'center' });
+    el.focus();
+    click(el);
+    if (el.tagName === 'INPUT') setNative(el, answer.slice(0, 40));
+    const want = M.normalize(answer);
+    for (let i = 0; i < 14; i++) {
+      await sleep(150);
+      const hit = visibleOptions(el).find(o => M.normalize(txt(o)).includes(want));
+      if (hit) { click(hit); await sleep(200); return true; }
+    }
+    await closeCombo(f);
+    return false;
+  }
+
   async function fillCombo(f, answer, hints) {
     const el = f.el;
     el.scrollIntoView({ block: 'center' });
@@ -303,9 +353,7 @@
       idx = M.bestOption(opts.map(txt), answer, hints);
     }
     if (idx < 0) {
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
-      if (typed) setNative(el, '');
-      el.blur();
+      await closeCombo(f);
       return false;
     }
     click(opts[idx]);
@@ -477,6 +525,13 @@
       const q = f.question;
       if (!q) continue;
       const base = { fid: f.fid, question: q, kind: f.kind, options: f.options || [], required: isRequired(f) };
+      // Filling again (the form redrew, or a new question appeared): what's already there and came from us stays as it was.
+      const before = report.get(f.fid);
+      if (before && before.item && before.autoValue && getValue(f) === before.autoValue) {
+        highlight(f, before.status);
+        out.push(before.item);
+        continue;
+      }
       if (SENSITIVE.test(q)) { out.push({ ...base, status: 'sensitive' }); highlight(f, 'unknown'); continue; }
 
       let m = null;
@@ -501,8 +556,10 @@
       report.set(f.fid, { entryId: m && m.entry.id, kind: m ? m.kind : null, topic: m && m.topic, status, resolved: null,
         autoValue: status === 'filled' || status === 'fuzzy' ? getValue(f) : null });
       highlight(f, status);
-      out.push({ ...base, status, value: current, entryId: m && m.entry.id, matched: m && m.entry.q,
-        answer: m && m.entry.answer, score: m && m.score, topic: m && m.topic });
+      const item = { ...base, status, value: current, entryId: m && m.entry.id, matched: m && m.entry.q,
+        answer: m && m.entry.answer, score: m && m.score, topic: m && m.topic };
+      report.get(f.fid).item = item;
+      out.push(item);
     }
     return { items: out };
   }
@@ -530,10 +587,11 @@
   }
 
   // An answer from the AI: filled and logged, but never saved to the bank unless you edit it (then it's yours).
-  async function fillAi({ fid, answer }) {
+  async function fillAi({ fid, answer, searchBox }) {
     const f = findField(fid);
     if (!f) return { ok: false };
-    const ok = await fillField(f, answer, []);
+    const filled = searchBox && f.kind === 'combo' ? await fillSearchBox(f, answer) : await fillField(f, answer, []);
+    const ok = filled && !!getValue(f); // only counts if the field really holds it
     const r = report.get(fid) || {};
     report.set(fid, { ...r, status: ok ? 'ai' : r.status, entryId: ok ? null : r.entryId, kind: ok ? null : r.kind, autoValue: ok ? getValue(f) : null });
     if (ok) highlight(f, 'ai');
@@ -571,7 +629,8 @@
 
   // ---------- batches ----------
   const sourceOf = (r, value) => {
-    if (r && r.autoValue && value !== r.autoValue) return 'manual'; // you changed what was filled
+    const same = (a, b) => String(a).replace(/[^a-z0-9]/gi, '').toLowerCase() === String(b).replace(/[^a-z0-9]/gi, '').toLowerCase();
+    if (r && r.autoValue && !same(value, r.autoValue)) return 'manual'; // you changed it (a site reformatting a phone number doesn't count)
     if (!r || r.status === 'manual') return value ? 'manual' : 'none';
     if (r.status === 'ai') return 'ai';
     if (r.status === 'site' || r.status === 'site-fuzzy') return 'site';
@@ -630,8 +689,9 @@
     scan: async () => ({ url: location.href, isTop: window === window.top, title: document.title,
       blockers: blockers(), fieldCount: collect().length, resumeInput: !!findResumeInput() }),
     pageText: async () => ({ title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, 30000) }),
-    upload, fill, fillAi, resolve, answer, reveal, submit,
+    upload, fill, fillAi, readOptions, resolve, answer, reveal, submit,
     state: async () => state(),
+    blanks: async () => blanks(),
     pageCheck: async () => pageCheck(),
     save: async () => ({ items: saveItems() }),
     clear: async () => { clearHighlights(); return { ok: true }; }

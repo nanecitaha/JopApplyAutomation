@@ -15,6 +15,7 @@ DEFAULT_SETTINGS = {
     'ai_model': 'claude-haiku-5-5',
     'daily_limit': 50,
     'per_company_daily_limit': 2,
+    'standard_answers': '',       # your positions, in your words; the AI applies them to similar questions
 }
 
 TRACKING_PARAMS = {'gh_src', 'source', 'src', 'ref', 'referrer', 'lever-source', 'lever-origin', 'utm_source',

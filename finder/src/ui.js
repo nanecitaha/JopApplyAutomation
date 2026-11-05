@@ -106,7 +106,7 @@ export function jobDetail(db, url) {
 
 /* ---------- applying: settings, spending, and what was answered ---------- */
 const AI_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
-const SETTING_DEFAULTS = { title_include: [], title_exclude: [], spend_limit_usd: 5, ai_model: AI_MODELS[0], daily_limit: 50, per_company_daily_limit: 2 };
+const SETTING_DEFAULTS = { title_include: [], title_exclude: [], spend_limit_usd: 5, ai_model: AI_MODELS[0], daily_limit: 50, per_company_daily_limit: 2, standard_answers: '' };
 
 export function readSettings(db) {
   const stored = Object.fromEntries(db.prepare('SELECT key, value FROM settings').all().map((r) => [r.key, JSON.parse(r.value)]));
@@ -127,6 +127,7 @@ export function saveSettings(db, body) {
   if ('spendLimit' in body) clean.spend_limit_usd = positive(body.spendLimit, 'Spending limit');
   if ('dailyLimit' in body) clean.daily_limit = Math.floor(positive(body.dailyLimit, 'Daily limit'));
   if ('perCompanyLimit' in body) clean.per_company_daily_limit = Math.floor(positive(body.perCompanyLimit, 'Per-company limit'));
+  if ('standardAnswers' in body) clean.standard_answers = String(body.standardAnswers ?? '').trim().slice(0, 5000);
   if ('model' in body) {
     if (!AI_MODELS.includes(body.model)) throw fail(400, `Model must be one of: ${AI_MODELS.join(', ')}.`);
     clean.ai_model = body.model;
@@ -282,6 +283,12 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
         const wanted = Array.isArray(body.ids) ? new Set(body.ids.map(Number)) : null;
         const searches = listSearches(db).filter((s) => !wanted || wanted.has(s.id));
         const result = runner.start('searches', { searches });
+        touchSearches(db, searches.map((s) => s.id), now());
+        return result;
+      }
+      if (body.task === 'findJobs') {
+        const searches = listSearches(db);
+        const result = runner.start('findJobs', { searches, boards: listBoards(db).length });
         touchSearches(db, searches.map((s) => s.id), now());
         return result;
       }

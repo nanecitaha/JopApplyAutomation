@@ -222,6 +222,8 @@ test('run all saved searches crawls each in turn, one log, and stamps their last
   assert.deepEqual(f.spawn.spawned[1].args.slice(3, 5), ['--max-jobs', '7']);
   assert.equal((await f.call('/api/run')).data.running, true);
   f.spawn.spawned[1].child.emit('close', 0, null);
+  assert.deepEqual(f.spawn.spawned[2].args.slice(1, 4), ['describe', '--limit', '500']); // descriptions come last
+  f.spawn.spawned[2].child.emit('close', 0, null);
 
   const done = (await f.call('/api/run')).data;
   assert.equal(done.running, false);
@@ -238,13 +240,15 @@ test('a failing search is logged and the next one still runs; Stop skips the res
   f.spawn.spawned[0].child.emit('close', 1, null);
   assert.equal(f.spawn.spawned.length, 2);
   f.spawn.spawned[1].child.emit('close', 0, null);
+  assert.deepEqual(f.spawn.spawned[2].args.slice(1, 2), ['describe']); // still runs after a failed search
+  f.spawn.spawned[2].child.emit('close', 0, null);
   const state = (await f.call('/api/run')).data;
   assert.equal(state.result.code, 1);
   assert.ok(state.lines.includes('Exited with code 1.'));
 
   await f.call('/api/run', { task: 'searches' });
   await f.call('/api/run/stop', {});
-  assert.equal(f.spawn.spawned.length, 3); // the stopped run's first search was killed; its second never started
+  assert.equal(f.spawn.spawned.length, 4); // the stopped run's first search was killed; nothing after it started
   assert.equal((await f.call('/api/run')).data.result.stopped, true);
   f.close();
 });
@@ -282,7 +286,9 @@ test('settings are validated, and the queue line only counts matching US jobs', 
   job(5, 'Software Engineer, Manager', 'us', 'text');
   assert.equal(applyView(db).queueReady, 0);
   saveSettings(db, { titleInclude: 'software engineer, c#', titleExclude: 'manager', spendLimit: 5 });
+  saveSettings(db, { standardAnswers: ' Non-compete: none ' });
   const view = applyView(db);
+  assert.equal(view.settings.standard_answers, 'Non-compete: none');
   assert.deepEqual(view.settings.title_include, ['software engineer', 'c#']);
   assert.equal(view.queueReady, 1);
   assert.equal(view.queueNeedsDescription, 1);
@@ -306,4 +312,33 @@ test('reviewing an AI answer writes it to the bank as a normal entry', async () 
   assert.deepEqual(bank.map((r) => [r.q, r.answer]), [['Describe a project?', 'My words'], ['Why this role?', 'AI text']]);
   assert.deepEqual(JSON.parse(bank[1].data).aliases, [globalThis.JAFMatch.normalize('Why this role?')]);
   assert.equal(pendingAnswers(db).length, 0);
+});
+
+test('Find new jobs runs the boards, every saved search, then the descriptions, as one run', async () => {
+  const { findJobsCommands } = await import('../src/runner.js');
+  const url = 'https://my.greenhouse.io/jobs/search?query=net';
+  assert.throws(() => findJobsCommands({ boards: 0, searches: [] }, config), /saved search or a company board/);
+  assert.deepEqual(findJobsCommands({ boards: 2, searches: [{ url, maxJobs: 30 }] }, config), [
+    ['discover'], ['crawl', url, '--max-jobs', '30'], ['describe', '--limit', '500'],
+  ]);
+  assert.deepEqual(findJobsCommands({ boards: 0, searches: [{ url, maxJobs: 30 }] }, config).map((c) => c[0]), ['crawl', 'describe']);
+  assert.deepEqual(findJobsCommands({ boards: 1 }, config).map((c) => c[0]), ['discover', 'describe']);
+});
+
+test('Crawl and Discover fetch descriptions afterwards, and Describe alone does not repeat', async () => {
+  for (const [body, first] of [[{ task: 'crawl', url: SEARCH }, 'crawl'], [{ task: 'discover' }, 'discover']]) {
+    const f = await fixture();
+    await f.call('/api/run', body);
+    assert.equal(f.spawn.spawned[0].args[1], first);
+    f.spawn.spawned[0].child.emit('close', 0, null);
+    assert.deepEqual(f.spawn.spawned[1].args.slice(1, 4), ['describe', '--limit', '500']);
+    f.spawn.spawned[1].child.emit('close', 0, null);
+    assert.equal((await f.call('/api/run')).data.running, false);
+    f.close();
+  }
+  const f = await fixture();
+  await f.call('/api/run', { task: 'describe', limit: 10 });
+  f.spawn.spawned[0].child.emit('close', 0, null);
+  assert.equal(f.spawn.spawned.length, 1);
+  f.close();
 });

@@ -43,6 +43,7 @@ OUTPUT_DIR = project_path(config.get("output_dir"))
 BACKUP_RESUME = project_path(config.get("backup_resume_path"))
 DB_PATH = project_path(config.get("db_path"))
 PROMPT_PATH = project_path(config.get("prompt_path"))
+STYLE_PATH = project_path(config.get("answer_style_path", "private/answer-style.md"))
 PLACEHOLDER = config.get("placeholder", "{{JOB_DETAILS}}")
 FONT_SIZE = config.get("font_size_pt", 11)
 FONT_COLOR = config.get("font_color_hex", "000000")
@@ -172,7 +173,7 @@ def ai_answer():
     job = store.find_job(conn, data.get('url', ''))
     jd = (job['description'] if job else '') or data.get('jd', '')
     try:
-        answers = ai.answer_questions(conn, questions, ai.read_resume_text(BACKUP_RESUME), jd, job_url=job['url'] if job else None)
+        answers = ai.answer_questions(conn, questions, ai.read_resume_text(BACKUP_RESUME), jd, job_url=job['url'] if job else None, style=ai.read_style(STYLE_PATH))
     except ai.AiUnavailable as e:
         return jsonify({"ok": False, "message": str(e), "answers": {}})
     return jsonify({"ok": True, "answers": answers})

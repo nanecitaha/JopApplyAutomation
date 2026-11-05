@@ -88,10 +88,15 @@
 
   <section class="panel">
     <h2>What to apply to</h2>
+    <div class="row">
+      <button class="btn needs-idle" id="find-jobs">Find new jobs</button>
+      <span class="muted" id="find-status">Runs your boards and saved searches, then fetches the descriptions.</span>
+    </div>
     <p class="muted" id="queue-line"></p>
     <form class="settings" id="settings-form">
       <label>Job titles to apply to <span class="muted">(comma separated)</span><textarea id="set-include" rows="2" placeholder="software engineer, backend engineer, full stack developer"></textarea></label>
       <label>Titles to skip<textarea id="set-exclude" rows="2" placeholder="manager, intern, principal"></textarea></label>
+      <label>Standard answers <span class="muted">(your position on legal, pay and work questions; the AI applies these to similar questions, and leaves these topics to you without them)</span><textarea id="set-standard" rows="7" placeholder="Target salary: ...&#10;Work authorization: ...&#10;In-office work: ...&#10;Non-compete: ...&#10;Background check and drug screen: ...&#10;Privacy notices, terms and certifying my answers are true: ..."></textarea></label>
       <div class="row">
         <label>Spending limit $ <input type="number" id="set-limit" min="0" step="0.5"></label>
         <label>Daily applications <input type="number" id="set-daily" min="0"></label>
@@ -132,12 +137,12 @@
     <div class="runs">
       <div class="run-card">
         <b>Discover</b>
-        <p>Poll every registered company board and log new jobs. Takes a few minutes.</p>
+        <p>Poll every registered company board, log new jobs and fetch their descriptions. Takes a few minutes.</p>
         <div class="row"><button class="btn needs-idle" id="run-discover">Run discovery</button></div>
       </div>
       <div class="run-card">
         <b>Describe</b>
-        <p>Fetch and save the job description for jobs that lack one (your queue).</p>
+        <p>Fetch descriptions for jobs that lack one. Crawl and Discover already do this; use it after a failure or a stop.</p>
         <div class="row">
           <label>Up to <input type="number" id="describe-limit" value="50" min="1" max="500"></label>
           <label><input type="checkbox" id="describe-all"> include special-care</label>
@@ -395,6 +400,11 @@ async function refreshRun() {
   if (run.running) fill(status, el('span', { class: 'dot busy' }), `Running ${run.label}, started ${clock(run.startedAt)}`);
   else if (run.result) fill(status, el('span', { class: `dot${run.result.code === 0 ? ' on' : ''}` }), `${run.result.stopped ? 'Stopped' : run.result.code === 0 ? 'Finished' : 'Failed'}: ${run.label} at ${clock(run.result.endedAt)}`);
   else fill(status, el('span', { class: 'dot' }), 'Idle.');
+  if (run.task === 'findJobs') {
+    const steps = run.lines.filter((line) => line.includes('$ node')).length;
+    $('#find-status').textContent = run.running ? `Finding jobs: step ${steps}. Chrome may open; leave it until this finishes.`
+      : run.result?.stopped ? 'Stopped.' : run.result?.code === 0 ? `Finished ${clock(run.result.endedAt)}.` : `Finished with errors ${clock(run.result?.endedAt)}. See the log under Run.`;
+  }
   if (wasRunning && !run.running) { loadSummary(); loadJobs(); loadSearches(); loadBoards(); loadApply(); }
   wasRunning = run.running;
   return run.running;
@@ -405,6 +415,7 @@ const start = (task, { after, ...body } = {}) => attempt(async () => {
   await refreshRun();
   after?.();
 });
+$('#find-jobs').addEventListener('click', start('findJobs'));
 $('#run-discover').addEventListener('click', start('discover'));
 $('#run-describe').addEventListener('click', () => start('describe', { limit: $('#describe-limit').value, all: $('#describe-all').checked })());
 $('#run-crawl').addEventListener('click', () => start('crawl', { url: crawlUrl(), maxJobs: $('#crawl-max').value })());
@@ -510,6 +521,7 @@ async function loadApply() {
     settingsLoaded = true;
     $('#set-include').value = s.title_include.join(', ');
     $('#set-exclude').value = s.title_exclude.join(', ');
+    $('#set-standard').value = s.standard_answers;
     $('#set-limit').value = s.spend_limit_usd;
     $('#set-daily').value = s.daily_limit;
     $('#set-company').value = s.per_company_daily_limit;
@@ -531,7 +543,7 @@ async function loadApply() {
 $('#settings-form').addEventListener('submit', (e) => {
   e.preventDefault();
   attempt(async () => {
-    await api('/api/settings', { titleInclude: $('#set-include').value, titleExclude: $('#set-exclude').value, spendLimit: $('#set-limit').value,
+    await api('/api/settings', { titleInclude: $('#set-include').value, titleExclude: $('#set-exclude').value, standardAnswers: $('#set-standard').value, spendLimit: $('#set-limit').value,
       dailyLimit: $('#set-daily').value, perCompanyLimit: $('#set-company').value, model: $('#set-model').value });
     toast('Saved.');
     await loadApply();

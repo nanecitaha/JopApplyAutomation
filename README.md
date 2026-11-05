@@ -44,6 +44,7 @@ Then add your own files to `private/`:
 | `Template.docx` | Your resume with `{{JOB_DETAILS}}` where the tech stack goes. |
 | `resume-backup.pdf` | Your general resume. Used when tailoring fails, and it's what the AI reads about you. |
 | `.env` | `ANTHROPIC_API_KEY=your-key` |
+| `answer-style.md` | Optional. Samples of your writing, so AI answers sound like you. |
 | `answer-bank.json` | Optional. Load it with `server/venv/bin/python server/import_bank.py private/answer-bank.json`. |
 
 Load the extension: `chrome://extensions` → Developer mode → Load unpacked → the `filler` folder.
@@ -72,8 +73,9 @@ cd finder && node src/cli.js crawl --login "https://my.greenhouse.io/jobs/search
 
 **On the dashboard:**
 1. Under "What to apply to", enter job titles. Nothing is queued until you do.
-2. Add Greenhouse keywords under Saved searches, or company board URLs for Lever, Ashby and Greenhouse under Company boards.
-3. Run the searches or Discover, then Describe.
+2. Under **Standard answers**, write your position on salary, work authorization, in-office work, non-compete, background checks and consents.
+3. Add Greenhouse keywords under Saved searches, or company board URLs for Lever, Ashby and Greenhouse under Company boards.
+4. Click **Find new jobs**. It runs your boards and saved searches, then fetches the descriptions.
 
 **In the filler panel:** choose a count and press Start. It always opens on Manual. Switch to Auto Submit when you want it to send forms itself; a switch during a batch applies from that point on.
 
@@ -111,10 +113,11 @@ Form and job text comes from other people's sites and may try to instruct the AI
 
 - Form text reaches the model only as marked data, and the model has no tools.
 - Questions that try to instruct the AI are flagged and never sent to it.
-- Work authorization, sponsorship, salary, demographic, ID and legal consent questions are never sent, and matching answers from your bank aren't either. They're only answered from your bank.
+- Demographic and ID questions are never sent, and neither are your bank answers on them. Only your bank fills them.
+- Legal, pay and work-status questions go to the AI only when you've written your position down, and it may only apply that. Legal ones count only from **Standard answers** on the dashboard.
 - Contact details from the bank aren't sent. Your resume is, and it includes whatever it says.
 - The AI may only answer from your resume and bank. If those don't support an answer, it returns "unknown".
-- Every answer is checked before use: exact option match, length limit, no links or emails that aren't yours, no markup.
+- Every answer is checked before use: exact option match, length limit, no links or emails that aren't yours, no markup, and no claim that a person wrote it or that no AI was used.
 
 ## Tests
 

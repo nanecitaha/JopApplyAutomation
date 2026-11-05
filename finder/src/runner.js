@@ -35,6 +35,25 @@ export function searchCommands(searches, config) {
   return searches.map((search) => buildArgs('crawl', search, config));
 }
 
+// The whole search in one go: poll the boards, run the saved searches, then fetch every missing description.
+export function findJobsCommands({ boards = 0, searches = [] }, config) {
+  if (!boards && !searches.length) throw fail(400, 'Add a saved search or a company board first.');
+  return [
+    ...(boards ? [buildArgs('discover', {}, config)] : []),
+    ...searches.map((search) => buildArgs('crawl', search, config)),
+    buildArgs('describe', { limit: 500 }, config),
+  ];
+}
+
+// Crawl and Discover only save a job's title and link, and the queue needs its text, so they fetch descriptions afterwards.
+function commandsFor(task, params, config) {
+  const describe = buildArgs('describe', { limit: 500 }, config);
+  if (task === 'findJobs') return findJobsCommands(params, config);
+  if (task === 'searches') return [...searchCommands(params.searches, config), describe];
+  if (task === 'crawl' || task === 'discover') return [buildArgs(task, params, config), describe];
+  return [buildArgs(task, params, config)];
+}
+
 // Runs one CLI command at a time as a child process and keeps its output for the page. Finished runs are appended to a
 // history file so "last run" survives restarting the dashboard.
 export function createRunner({ config, cliPath, extraArgs = [], historyPath, spawnImpl = spawn, now = () => new Date() }) {
@@ -62,8 +81,8 @@ export function createRunner({ config, cliPath, extraArgs = [], historyPath, spa
   // A run is one or more CLI commands executed in order ("run all searches" is several crawls). Output goes to one log.
   function start(task, params = {}) {
     if (current) throw fail(409, `A ${current.task} run is already in progress. Wait for it or stop it first.`);
-    const commands = task === 'searches' ? searchCommands(params.searches, config) : [buildArgs(task, params, config)];
-    const label = task === 'crawl' ? `crawl ${commands[0][1]}` : task === 'searches' ? `${commands.length} saved searches` : task;
+    const commands = commandsFor(task, params, config);
+    const label = task === 'crawl' ? `crawl ${commands[0][1]}` : task === 'searches' ? `${params.searches.length} saved searches` : task === 'findJobs' ? 'Find new jobs' : task;
     const run = { task, label, startedAt: now().toISOString(), lines: [], stopped: false, child: null, failed: false };
     current = run;
 

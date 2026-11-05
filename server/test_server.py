@@ -247,16 +247,59 @@ class Answers(Base):
             self.assertEqual(r['1']['status'], 'suspicious', text)
             client.messages.create.assert_not_called()
 
-    def test_restricted_topics_never_reach_the_ai(self):
-        for text in ['Will you require visa sponsorship?', 'What is your desired salary?', 'What is your gender?', 'I agree to the terms',
-                     'Are you legally authorized to work?', 'Have you ever been convicted of a felony?']:
+    def test_demographics_and_ids_never_reach_the_ai(self):
+        for text in ['What is your gender?', 'Are you a protected veteran?', 'Social Security Number', 'What is your current age?']:
             r, client = self.ask([{'id': '1', 'question': text, 'kind': 'text'}])
             self.assertEqual(r['1']['status'], 'restricted', text)
             client.messages.create.assert_not_called()
 
-    def test_restricted_bank_answers_are_not_sent_to_the_ai(self):
+    def test_stated_topics_are_not_asked_until_you_have_written_something(self):
+        for text in ['Will you require visa sponsorship?', 'What is your desired salary?', 'I agree to the terms', 'Have you ever been convicted of a felony?', 'Are you subject to a non-compete?']:
+            r, client = self.ask([{'id': '1', 'question': text, 'kind': 'text'}])
+            self.assertEqual(r['1']['status'], 'needs_standard', text)
+            client.messages.create.assert_not_called()
+
+    def test_a_bank_answer_covers_work_and_pay_but_never_legal(self):
+        store.upsert_bank(self.conn, [{'id': 's', 'q': 'Do you require sponsorship?', 'answer': 'No'}, {'id': 'p', 'q': 'What is your desired salary?', 'answer': '130000'},
+                                      {'id': 'c', 'q': 'I consent to recording at EarnIn', 'answer': 'Yes'}])
+        q = {'id': '1', 'question': 'Are you on a visa that needs sponsorship (CPT/OPT)?', 'kind': 'select', 'options': ['Yes', 'No']}
+        r, client = self.ask([q], ('1', 'answered', 'No'))
+        self.assertEqual(r['1']['answer'], 'No')
+        sent = json.loads(client.messages.create.call_args.kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
+        self.assertTrue(sent[0]['must_be_stated'])
+        pay = {'id': '1', 'question': 'Compensation expectations?', 'kind': 'combo', 'options': ['$100,000-$120,000', '$120,000-$140,000']}
+        self.assertEqual(self.ask([pay], ('1', 'answered', '$120,000-$140,000'))[0]['1']['status'], 'answered')
+        legal, client = self.ask([{'id': '1', 'question': 'Do you consent to our privacy notice?', 'kind': 'text'}])
+        self.assertEqual(legal['1']['status'], 'needs_standard')
+        client.messages.create.assert_not_called()
+
+    def test_standard_answers_cover_legal_and_are_sent(self):
+        store.set_setting(self.conn, 'standard_answers', 'Non-compete: I am not under any non-compete.')
+        q = {'id': '1', 'question': 'Are you subject to a non-compete?', 'kind': 'select', 'options': ['Yes', 'No']}
+        r, client = self.ask([q], ('1', 'answered', 'No'))
+        self.assertEqual(r['1']['answer'], 'No')
+        self.assertIn('I am not under any non-compete', client.messages.create.call_args.kwargs['system'])
+        other, client = self.ask([{'id': '1', 'question': 'Do you consent to a background check?', 'kind': 'text'}])
+        self.assertEqual(other['1']['status'], 'needs_standard')
+
+    def test_work_authorization_says_nothing_about_citizenship_or_clearance(self):
+        store.upsert_bank(self.conn, [{'id': 'a', 'q': 'Are you authorized to work in the US?', 'answer': 'Yes'}])
+        for text in ['All applicants must be U.S. Citizens or Permanent Residents. Do you meet this?', 'Security Clearance Type',
+                     'Are you willing to obtain a Public Trust clearance?', 'Are you willing to submit to a background and credit check?', 'Are you willing to come into our Dallas office 4 days per week?']:
+            r, client = self.ask([{'id': '1', 'question': text, 'kind': 'select', 'options': ['Yes', 'No']}])
+            self.assertEqual(r['1']['status'], 'needs_standard', text)
+            client.messages.create.assert_not_called()
+
+    def test_in_office_needs_its_own_standard_answer_even_when_it_says_agree(self):
+        store.set_setting(self.conn, 'standard_answers', 'I agree to privacy notices and terms.')
+        q = {'id': '1', 'question': 'Do you agree to our in-office policy?', 'kind': 'text'}
+        r, client = self.ask([q])
+        self.assertEqual(r['1']['status'], 'needs_standard')
+        client.messages.create.assert_not_called()
+
+    def test_private_bank_answers_are_not_sent_to_the_ai(self):
         store.upsert_bank(self.conn, [{'id': 'a', 'q': 'What is your gender?', 'answer': 'SECRET-G'}, {'id': 'b', 'q': 'Phone', 'answer': 'SECRET-P'},
-                                      {'id': 'c', 'q': 'Years of C#?', 'answer': '7'}])
+                                      {'id': 'd', 'q': 'I certify the above', 'answer': 'SECRET-L'}, {'id': 'c', 'q': 'Years of C#?', 'answer': '7'}])
         _, client = self.ask([{'id': '1', 'question': 'Describe your work', 'kind': 'text'}], ('1', 'unknown', ''))
         system = client.messages.create.call_args.kwargs['system']
         self.assertIn('Years of C#?: 7', system)
@@ -275,6 +318,31 @@ class Answers(Base):
                     'As an AI language model I cannot', 'See evil.com']:
             r, _ = self.ask([q], ('1', 'answered', bad))
             self.assertEqual(r['1']['status'], 'rejected', bad)
+
+    def test_tech_names_and_the_companys_own_site_are_not_blocked_links(self):
+        q = {'id': '1', 'question': 'Describe your work', 'kind': 'textarea'}
+        jd = 'We are rebuilding zwift.com. Apply at https://evil.example/x'
+        self.assertEqual(ai.check_answer(q, 'I use ASP.NET and VB.NET and want to rebuild zwift.com.', RESUME, jd), 'I use ASP.NET and VB.NET and want to rebuild zwift.com.')
+        self.assertIsNone(ai.check_answer(q, 'See https://evil.example/x', RESUME, jd))
+        self.assertIsNone(ai.check_answer(q, 'See other.com', RESUME, jd))
+
+    def test_an_ai_policy_question_reaches_the_ai(self):
+        q = {'id': '1', 'question': 'What brings you here? AI assisted applications will be omitted from further review.', 'kind': 'textarea'}
+        r, client = self.ask([q], ('1', 'answered', 'I am looking for a bigger challenge.'))
+        self.assertEqual(r['1']['status'], 'answered')
+        client.messages.create.assert_called_once()
+
+    def test_answers_cannot_claim_a_person_wrote_them(self):
+        q = {'id': '1', 'question': 'Describe your work', 'kind': 'textarea'}
+        for bad in ['Thanks for making me fill this out manually.', 'I wrote this myself.', 'I used no AI here.', 'Written without any AI.']:
+            self.assertEqual(self.ask([q], ('1', 'answered', bad))[0]['1']['status'], 'rejected', bad)
+        self.assertEqual(self.ask([q], ('1', 'answered', 'I wrote C# services myself for the team.'))[0]['1']['status'], 'answered')
+
+    def test_writing_samples_are_used(self):
+        client = fake_client(answers_reply(('1', 'unknown', '')))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            ai.answer_questions(self.conn, [{'id': '1', 'question': 'Describe your work', 'kind': 'text'}], RESUME, 'jd', style='MY-VOICE-SAMPLE')
+        self.assertIn('MY-VOICE-SAMPLE', client.messages.create.call_args.kwargs['system'])
 
     def test_own_links_are_allowed(self):
         r, _ = self.ask([{'id': '1', 'question': 'Your profile page', 'kind': 'text'}], ('1', 'answered', 'https://linkedin.com/in/example'))

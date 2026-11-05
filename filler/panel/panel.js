@@ -140,10 +140,31 @@ async function fillPage(tab) {
   status('Filling fields…');
   const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6 });
   items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
-  if (settings.useAi && !blocked) await askAi();
+  await fillAgainIfNeeded();
+  if (settings.useAi && !blocked) {
+    await askAi();
+    // An answer can reveal a follow-up question, so look once more.
+    if (await fillAgainIfNeeded()) await askAi();
+  }
   renderResults();
   refreshSpend();
   return { blockers, fieldCount, resume, hasUpload: !!uploadFrame };
+}
+
+// Bank answers are free, so try them again when the page redrew and wiped the form, or showed a new question.
+// Returns whether anything changed.
+async function fillAgainIfNeeded() {
+  const blanks = (await sendAll({ type: 'blanks' })).flatMap(({ res }) => res.items || []);
+  if (!blanks.some(b => b.isNew || ['filled', 'fuzzy'].includes(b.filled))) return false;
+  status('The form changed. Filling it again…');
+  await sleep(1000);
+  const answered = items.filter(i => i.status === 'ai' || i.asked);
+  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6 });
+  items = fills.flatMap(f => (f.res.items || []).map(it => {
+    const known = answered.find(a => a.frameId === f.frameId && a.fid === it.fid);
+    return known && it.status !== 'filled' ? known : { ...it, frameId: f.frameId };
+  }));
+  return true;
 }
 
 const injectScripts = () => chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ['lib/match.js', 'content.js'] }).catch(() => {});
@@ -166,10 +187,26 @@ async function run() {
 
 // Questions the bank couldn't answer go to the server. Whatever comes back has already passed its safety checks.
 async function askAi() {
-  const open = items.filter(i => ['unknown', 'needs'].includes(i.status));
+  const open = [];
+  for (const { frameId, res } of await sendAll({ type: 'blanks' })) {
+    for (const blank of res.items || []) {
+      let it = items.find(i => i.frameId === frameId && i.fid === blank.fid);
+      if (!it) { it = { ...blank, frameId, status: 'unknown' }; items.push(it); }
+      if (it.asked) continue; // once per question, so filling again never pays twice
+      if (it.status === 'filled' || it.status === 'fuzzy' || it.status === 'site' || it.status === 'site-fuzzy') it.status = 'failed'; // said it filled, but it's empty
+      open.push(it);
+    }
+  }
   if (!open.length) return;
   status(`Asking the AI about ${open.length} question(s)…`);
   const key = it => `${it.frameId}:${it.fid}`;
+  for (const it of open) {
+    it.asked = true;
+    if (it.kind !== 'combo') continue;
+    const read = await sendFrame(it.frameId, { type: 'readOptions', fid: it.fid });
+    // A search box with a long list (schools, for example) shows only part of it, so the answer gets typed in instead.
+    if (read && read.options.length) it.options = read.options.length >= 100 ? [] : read.options;
+  }
   const r = await jobApi('/ai/answer', { url: (currentJob && currentJob.jobUrl) || currentPageUrl, jd: $('jdOverride').value.trim(),
     questions: open.map(it => ({ id: key(it), question: it.question, kind: it.kind, options: it.options })) });
   if (!r.answers || r.ok === false) {
@@ -181,7 +218,7 @@ async function askAi() {
     const a = r.answers[key(it)];
     if (!a) continue;
     if (a.status !== 'answered') { it.aiNote = a.reason; continue; }
-    const done = await sendFrame(it.frameId, { type: 'fillAi', fid: it.fid, answer: a.answer });
+    const done = await sendFrame(it.frameId, { type: 'fillAi', fid: it.fid, answer: a.answer, searchBox: it.kind === 'combo' && !(it.options || []).length });
     if (done && done.ok) { it.status = 'ai'; it.answer = a.answer; }
     else it.aiNote = "The AI's answer couldn't be put in this field.";
   }
