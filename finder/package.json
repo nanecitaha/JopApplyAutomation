@@ -1,0 +1,20 @@
+{
+  "name": "job-finder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Finds job postings and shows the dashboard.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "job": "node src/cli.js",
+    "discover": "node src/cli.js discover",
+    "schedule": "node src/cli.js schedule",
+    "ui": "node src/cli.js ui",
+    "test": "node --test --test-force-exit"
+  },
+  "dependencies": {
+    "playwright-core": "^1.64.1"
+  }
+}

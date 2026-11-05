@@ -1,0 +1,155 @@
+# Job Apply Automation
+
+Finds jobs, makes a resume for each one, fills the application form and submits it, with a log of every answer. Everything runs on your own computer. The only paid part is the Anthropic API, which has a spending limit.
+
+Paths below are relative to this folder.
+
+## How it works
+
+1. **Find jobs.** The dashboard polls company job boards (Greenhouse, Lever, Ashby) and crawls Greenhouse search pages. Jobs go into the database, and Describe fetches their descriptions.
+2. **Start a batch.** In the filler panel, choose a count and press Start. It takes the next eligible job from the database.
+3. **Make the resume.** The server gets the tech stack from the job description (Haiku), then runs the tailor. If that fails, it uses your backup resume.
+4. **Fill the form.** Answers come from the answer bank first. The AI handles questions the bank can't answer.
+5. **Log it.** Every question and answer is saved with its source.
+6. **Submit and move on.** In Manual you click Submit. In Auto Submit the extension clicks it.
+
+## Parts
+
+| Folder | What it is |
+|---|---|
+| `finder/` | Node: finds jobs and runs the dashboard. Written to be moved to Python later. |
+| `server/` | Python (Flask): queue, batches, resume, AI, answer bank. |
+| `filler/` | Chrome extension: side panel, form filling, Manual/Auto switch. |
+| `db/schema.sql` | The tables. Both Node and Python read this file. |
+| `prompts/` | The tech stack prompt. |
+| `private/` | Your files. Never committed. |
+| `data/` | Database, resumes, descriptions, Chrome profile. Never committed. |
+
+## Setup
+
+Needs Node 22.13+, Python 3.10+, Chrome and LibreOffice (for PDFs; the path in `server/server.py` is for macOS).
+
+```bash
+cd finder && npm ci && cd ..
+python3 -m venv server/venv
+server/venv/bin/pip install -r server/requirements.txt
+mkdir -p private && cp config.example.json private/config.json
+```
+
+Then add your own files to `private/`:
+
+| File | What |
+|---|---|
+| `config.json` | Set `file_name`. Paths are relative to this folder. |
+| `Template.docx` | Your resume with `{{JOB_DETAILS}}` where the tech stack goes. |
+| `resume-backup.pdf` | Your general resume. Used when tailoring fails, and it's what the AI reads about you. |
+| `.env` | `ANTHROPIC_API_KEY=your-key` |
+| `answer-bank.json` | Optional. Load it with `server/venv/bin/python server/import_bank.py private/answer-bank.json`. |
+
+Load the extension: `chrome://extensions` → Developer mode → Load unpacked → the `filler` folder.
+
+## Running
+
+Two terminals, from this folder:
+
+```bash
+PORT=5070 server/venv/bin/python server/server.py
+```
+
+```bash
+cd finder && npm run ui
+```
+
+The dashboard opens at http://127.0.0.1:4173/.
+
+**First time on Greenhouse search:** sign in once, in the window this opens, then quit that Chrome.
+
+```bash
+cd finder && node src/cli.js crawl --login "https://my.greenhouse.io/jobs/search?query=engineer"
+```
+
+## Using it
+
+**On the dashboard:**
+1. Under "What to apply to", enter job titles. Nothing is queued until you do.
+2. Add Greenhouse keywords under Saved searches, or company board URLs for Lever, Ashby and Greenhouse under Company boards.
+3. Run the searches or Discover, then Describe.
+
+**In the filler panel:** choose a count and press Start. It always opens on Manual. Switch to Auto Submit when you want it to send forms itself; a switch during a batch applies from that point on.
+
+A batch stops by itself when:
+- it reaches your count,
+- no jobs are left (it says so; run the scraper),
+- spending reaches the limit.
+
+**Back on the dashboard:** check Applications for results and each job's answers. Under "AI answers to review", approve or correct AI answers. Only then do they go into the answer bank.
+
+## What gets queued
+
+US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching your titles, with a description. Jobs with an unknown region stay in the database marked `unknown` and aren't queued.
+
+## Job statuses
+
+| Status | Meaning |
+|---|---|
+| `New`, `ReadyToApply` | Waiting. `ReadyToApply` goes first. |
+| `Applying` | In the current batch. |
+| `Applied` | A confirmation page appeared, or you marked it. |
+| `NeedsHuman` | Not sent, or stopped after Submit by a CAPTCHA or email code. The reason is on the dashboard. |
+| `Unconfirmed` | Submit was clicked with no confirmation. Check it yourself. It's never retried. |
+| `Skipped` | You skipped it. |
+
+## Rules for Auto Submit
+
+- **It goes to `NeedsHuman` instead of guessing** on a visible CAPTCHA, login, email verification, SSN or other ID field, a required question with no answer, a failed resume upload, or a form with more steps than one Submit button. CAPTCHAs are never solved or bypassed.
+- **`Applied` means a confirmation was seen.** The job is marked `Unconfirmed` before the click, so a crash can't cause a second application.
+- **Limits:** spending ($5), applications per day (50), per company per day (2). All are on the dashboard.
+
+## AI safety
+
+Form and job text comes from other people's sites and may try to instruct the AI. In `server/ai.py`:
+
+- Form text reaches the model only as marked data, and the model has no tools.
+- Questions that try to instruct the AI are flagged and never sent to it.
+- Work authorization, sponsorship, salary, demographic, ID and legal consent questions are never sent, and matching answers from your bank aren't either. They're only answered from your bank.
+- Contact details from the bank aren't sent. Your resume is, and it includes whatever it says.
+- The AI may only answer from your resume and bank. If those don't support an answer, it returns "unknown".
+- Every answer is checked before use: exact option match, length limit, no links or emails that aren't yours, no markup.
+
+## Tests
+
+```bash
+cd finder && npm test
+```
+
+```bash
+server/venv/bin/python -m unittest discover -s server
+```
+
+```bash
+node filler/test-harness/match-tests.js
+```
+
+End-to-end, on mock forms on localhost with a fake AI (needs `cd filler && npm i` and `npx playwright install chromium`):
+
+```bash
+node --no-warnings filler/test-harness/e2e-batch.js
+```
+
+`filler/test-harness/run.js` fill-tests real forms and never submits. Use it with the fake `test-bank.json`.
+
+## Rules for working on this
+
+- Never submit to a real site while testing. Real submissions only happen when the owner starts a batch.
+- Never commit `private/`, `data/` or anything personal.
+- Don't change the AI safety checks or the Auto Submit rules without asking.
+- Never invent the owner's answers. Never delete answer bank entries without being asked.
+- Fix the filler's generic engine first. Add site-specific code only when that's impossible.
+- The extension stays plain JavaScript with no build step. Playwright is for tests only.
+- Don't change the tailor without discussing it with the owner: redesigning it is an open item.
+
+## Open items
+
+- Redesign the tailor. It currently adds the tech stack as hidden 1pt white text.
+- Ashby and Lever have no keyword search; companies are added one at a time.
+- Move the Node code to Python.

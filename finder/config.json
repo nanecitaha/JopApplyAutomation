@@ -1,0 +1,19 @@
+{
+  "masterResume": "../private/Template.docx",
+  "keywordPrompt": "../prompts/jd-keyword-extraction-prompt.md",
+  "bigTechFile": "bigTech.json",
+  "outputDir": "../data/applications",
+  "dbPath": "../data/jobs.db",
+  "crawl": {
+    "profileDir": "../data/chrome-profile",
+    "maxJobs": 200,
+    "maxScrolls": 60,
+    "minDelayMs": 1500,
+    "maxDelayMs": 3000
+  },
+  "provider": "gemini",
+  "providers": {
+    "gemini": { "model": "gemini-2.5-flash" },
+    "ollama": { "model": "llama3.1:8b", "host": "http://localhost:11434" }
+  }
+}

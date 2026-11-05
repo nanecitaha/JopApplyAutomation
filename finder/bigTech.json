@@ -1,0 +1,52 @@
+[
+  {
+    "name": "Meta",
+    "aliases": ["meta", "meta platforms", "facebook", "instagram", "whatsapp", "oculus", "meta quest", "horizon worlds", "reality labs"],
+    "exact": ["messenger"]
+  },
+  {
+    "name": "Amazon",
+    "aliases": ["amazon", "amazon web services", "aws", "twitch", "audible", "whole foods", "prime video", "project kuiper", "kuiper"],
+    "exact": ["ring", "blink"]
+  },
+  {
+    "name": "Apple",
+    "aliases": ["apple", "beats electronics", "beats by dre"],
+    "exact": ["beats"]
+  },
+  {
+    "name": "Netflix",
+    "aliases": ["netflix"],
+    "exact": []
+  },
+  {
+    "name": "Google",
+    "aliases": ["google", "alphabet", "youtube", "google cloud", "waymo", "verily", "calico life sciences", "deepmind", "google nest"],
+    "exact": ["android", "nest", "calico", "gcp"]
+  },
+  {
+    "name": "Microsoft",
+    "aliases": ["microsoft", "linkedin", "github", "activision", "blizzard", "xbox", "nuance", "mojang"],
+    "exact": []
+  },
+  {
+    "name": "Nvidia",
+    "aliases": ["nvidia", "mellanox", "geforce", "dgx cloud", "omniverse"],
+    "exact": []
+  },
+  {
+    "name": "SpaceX",
+    "aliases": ["spacex", "space exploration technologies", "starlink", "starshield"],
+    "exact": []
+  },
+  {
+    "name": "Anthropic",
+    "aliases": ["anthropic"],
+    "exact": []
+  },
+  {
+    "name": "OpenAI",
+    "aliases": ["openai", "open ai"],
+    "exact": []
+  }
+]

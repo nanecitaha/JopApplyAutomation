@@ -1,0 +1,11 @@
+{
+  "template_path": "private/Template.docx",
+  "output_dir": "data/resumes",
+  "placeholder": "{{JOB_DETAILS}}",
+  "font_size_pt": 1,
+  "font_color_hex": "FFFFFF",
+  "file_name": "Your_Name_Resume.docx",
+  "backup_resume_path": "private/resume-backup.pdf",
+  "db_path": "data/jobs.db",
+  "prompt_path": "prompts/jd-keyword-extraction-prompt.md"
+}

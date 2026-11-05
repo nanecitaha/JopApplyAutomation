@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Job Application Filler</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <nav>
+    <button class="tab active" data-tab="run">Run</button>
+    <button class="tab" data-tab="bank">Answer bank</button>
+    <button class="tab" data-tab="settings">Settings</button>
+  </nav>
+
+  <section id="run" class="view active">
+    <div class="batch">
+      <div class="row">
+        <div class="switch" role="radiogroup" aria-label="Submit mode">
+          <label><input type="radio" name="mode" value="manual" checked><span>Manual</span></label>
+          <label><input type="radio" name="mode" value="auto"><span>Auto submit</span></label>
+        </div>
+        <label class="inline">Jobs <input id="batchCount" type="number" min="1" max="500" value="1"></label>
+        <button id="batchStart" class="primary">Start</button>
+        <button id="batchStop" disabled>Stop</button>
+      </div>
+      <div id="batchMsg" class="muted">Manual: each job is filled, then you check it and click Submit.</div>
+      <div id="batchManual" class="row" hidden>
+        <button id="batchApplied" class="primary">Applied, next job</button>
+        <button id="batchNeeds">Needs me later</button>
+        <button id="batchSkip">Skip job</button>
+      </div>
+      <div id="spendLine" class="muted"></div>
+    </div>
+    <div class="row">
+      <button id="runBtn" class="primary">Fill this page</button>
+      <button id="saveBtn">Save answers</button>
+      <button id="nextJobBtn">Next job</button>
+      <button id="downloadResumeBtn" class="icon-btn" title="Download the resume for this page" aria-label="Download the resume for this page" disabled>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6M9 15l3 3 3-3"/></svg>
+      </button>
+    </div>
+    <div id="status" class="muted">Open a job application and press Fill.</div>
+    <div id="blockers"></div>
+    <div id="resume"></div>
+    <div id="summary"></div>
+    <div id="fuzzy"></div>
+    <div id="ai"></div>
+    <div id="ask"></div>
+    <details id="jdBox">
+      <summary>Job description override</summary>
+      <p class="muted">Leave empty to use the page text. Paste the JD here when the application page doesn't include it.</p>
+      <textarea id="jdOverride" rows="6"></textarea>
+    </details>
+    <div class="row" style="margin-top: 10px">
+      <button id="markAppliedBtn">Mark as applied</button>
+      <span id="jobMsg" class="muted"></span>
+    </div>
+  </section>
+
+  <section id="bank" class="view">
+    <div class="row">
+      <input id="bankSearch" type="search" placeholder="Search questions or answers">
+    </div>
+    <div class="row">
+      <button id="exportBtn">Export JSON</button>
+      <label class="btn">Import JSON<input id="importFile" type="file" accept=".json" hidden></label>
+      <span id="bankCount" class="muted"></span>
+    </div>
+    <div id="bankList"></div>
+  </section>
+
+  <section id="settings" class="view">
+    <label>Resume source
+      <select id="resumeMode">
+        <option value="tailor">Tailor API (per job)</option>
+        <option value="fixed">Fixed file</option>
+        <option value="off">Don't upload</option>
+      </select>
+    </label>
+    <label>Server URL <input id="tailorUrl" type="url"></label>
+    <label>Tailor timeout (seconds) <input id="tailorTimeout" type="number" min="10" max="600"></label>
+    <label>Fixed resume file <input id="fixedFile" type="file" accept=".pdf,.doc,.docx"></label>
+    <div id="fixedName" class="muted"></div>
+    <label>Fuzzy match threshold (0.5 = loose, 0.8 = strict) <input id="threshold" type="number" min="0.4" max="0.95" step="0.05"></label>
+    <label class="check"><input id="autoRun" type="checkbox"> Fill automatically when the panel opens</label>
+    <label class="check"><input id="useAi" type="checkbox"> Ask the AI about questions the answer bank can't answer</label>
+    <label>Pause between Auto jobs (seconds) <input id="autoDelay" type="number" min="1" max="600"></label>
+    <label class="check"><input id="displayResumePath" type="checkbox"> Copy the tailored resume's file path to the clipboard (displayResumePath)</label>
+    <div class="row"><button id="saveSettings" class="primary">Save settings</button><span id="settingsMsg" class="muted"></span></div>
+    <hr>
+    <button id="resetBank" class="danger">Reset answer bank to defaults</button>
+  </section>
+
+  <script src="../lib/match.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

@@ -1,0 +1,631 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Apply Dashboard</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1c2129; --muted: #667085; --line: #e1e5ea;
+    --accent: #2d5be3; --accent-text: #ffffff; --ok: #1a7f4b; --warn: #a15c07; --bad: #b42318;
+    --chip: #eef1f5; --log-bg: #11151b; --log-text: #d6dde8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12151a; --panel: #1b2027; --text: #e6e9ee; --muted: #98a2b3; --line: #2b323b;
+      --accent: #6c8cff; --accent-text: #0d1117; --ok: #4cc38a; --warn: #e0a64a; --bad: #f1807a;
+      --chip: #262d36; --log-bg: #0c0f13; --log-text: #cbd3df;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  h1 { font-size: 17px; margin: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; }
+  main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 40px; display: grid; gap: 16px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+  .tile:hover, .tile.active { border-color: var(--accent); }
+  .tile b { display: block; font-size: 24px; line-height: 1.1; }
+  .tile span { color: var(--muted); font-size: 12px; }
+  button, input, select { font: inherit; color: inherit; }
+  button.btn { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+  button.btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  button.btn:disabled { opacity: .45; cursor: default; }
+  input, select { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; }
+  input[type=number] { width: 80px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .runs { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .run-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; align-content: start; }
+  .run-card p { margin: 0; color: var(--muted); font-size: 12px; }
+  .run-card input[type=url] { width: 100%; }
+  pre.log { background: var(--log-bg); color: var(--log-text); border-radius: 8px; padding: 10px 12px; height: 220px; overflow: auto; margin: 12px 0 0; font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
+  .status-line { margin: 12px 0 0; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
+  .dot.on { background: var(--ok); } .dot.busy { background: var(--warn); }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tbody tr { cursor: pointer; } tbody tr:hover { background: var(--bg); }
+  .chip { display: inline-block; background: var(--chip); border-radius: 5px; padding: 1px 6px; font-size: 11px; margin: 0 4px 2px 0; color: var(--muted); }
+  .chip.special { color: var(--warn); }
+  .muted { color: var(--muted); }
+  .err { color: var(--bad); }
+  .scroll { overflow-x: auto; }
+  summary { cursor: pointer; }
+  td.url { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #searches tr, #boards tr { cursor: default; }
+  #searches tr:hover, #boards tr:hover { background: transparent; }
+  button.small { padding: 2px 8px; font-size: 12px; }
+  textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; width: 100%; }
+  .settings { display: grid; gap: 10px; }
+  .settings label { display: grid; gap: 4px; }
+  .settings .row label { display: flex; align-items: center; gap: 6px; }
+  .meter { height: 8px; background: var(--chip); border-radius: 4px; overflow: hidden; }
+  #spend-bar { height: 100%; width: 0; background: var(--accent); }
+  #spend-bar.full { background: var(--bad); }
+  #spend-line { margin: 8px 0 2px; }
+  #spend-detail { margin: 0; font-size: 12px; }
+  .review-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 8px; display: grid; gap: 6px; }
+  .pager { display: flex; gap: 10px; align-items: center; justify-content: flex-end; margin-top: 10px; color: var(--muted); }
+  #detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 16px 18px; overflow-y: auto; z-index: 5; }
+  #detail[hidden] { display: none; }
+  #detail h3 { margin: 0 0 4px; font-size: 17px; }
+  #detail pre { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: 12.5px/1.5 ui-monospace, Menlo, monospace; max-height: 52vh; overflow: auto; }
+  #detail a { color: var(--accent); }
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 8px; z-index: 9; }
+  #toast[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Job Apply Dashboard</h1>
+  <div class="row" id="schedule" aria-label="Daily discovery schedule"></div>
+</header>
+<main>
+  <section><div class="tiles" id="tiles"></div></section>
+
+  <section class="panel">
+    <h2>What to apply to</h2>
+    <p class="muted" id="queue-line"></p>
+    <form class="settings" id="settings-form">
+      <label>Job titles to apply to <span class="muted">(comma separated)</span><textarea id="set-include" rows="2" placeholder="software engineer, backend engineer, full stack developer"></textarea></label>
+      <label>Titles to skip<textarea id="set-exclude" rows="2" placeholder="manager, intern, principal"></textarea></label>
+      <div class="row">
+        <label>Spending limit $ <input type="number" id="set-limit" min="0" step="0.5"></label>
+        <label>Daily applications <input type="number" id="set-daily" min="0"></label>
+        <label>Per company, per day <input type="number" id="set-company" min="0"></label>
+        <label>AI model <select id="set-model"></select></label>
+        <button class="btn" type="submit">Save</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>AI spending</h2>
+    <div class="meter"><div id="spend-bar"></div></div>
+    <p id="spend-line"></p>
+    <p class="muted" id="spend-detail"></p>
+  </section>
+
+  <section class="panel">
+    <div class="row" style="justify-content:space-between"><h2>Applications</h2>
+      <select id="app-status"><option value="">All</option><option value="applied">Applied</option><option value="needs_human">Needs you</option><option value="unconfirmed">Unconfirmed</option><option value="skipped">Skipped</option></select>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Job</th><th>Mode</th><th>Result</th><th>Resume</th><th>When</th></tr></thead>
+        <tbody id="applications"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>AI answers to review <span class="muted" id="review-count"></span></h2>
+    <p class="muted">Approve or correct an answer to save it to your answer bank. Until then, the AI writes a new answer each time this question appears.</p>
+    <div id="review"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Run</h2>
+    <div class="runs">
+      <div class="run-card">
+        <b>Discover</b>
+        <p>Poll every registered company board and log new jobs. Takes a few minutes.</p>
+        <div class="row"><button class="btn needs-idle" id="run-discover">Run discovery</button></div>
+      </div>
+      <div class="run-card">
+        <b>Describe</b>
+        <p>Fetch and save the job description for jobs that lack one (your queue).</p>
+        <div class="row">
+          <label>Up to <input type="number" id="describe-limit" value="50" min="1" max="500"></label>
+          <label><input type="checkbox" id="describe-all"> include special-care</label>
+          <button class="btn needs-idle" id="run-describe">Run describe</button>
+        </div>
+      </div>
+      <div class="run-card">
+        <b>Crawl a search page</b>
+        <p id="crawl-sites"></p>
+        <input type="text" id="crawl-keyword" placeholder="Greenhouse keywords, such as Senior Software Engineer">
+        <input type="url" id="crawl-url" placeholder="or paste a search URL">
+        <div class="row">
+          <label>Max jobs <input type="number" id="crawl-max" value="50" min="1" max="1000"></label>
+          <button class="btn needs-idle" id="run-crawl">Run crawl</button>
+          <button class="btn ghost" id="save-crawl" type="button">Save this search</button>
+        </div>
+      </div>
+    </div>
+    <p class="status-line" id="run-status"></p>
+    <div class="row" style="margin-top:8px"><button class="btn ghost" id="stop" disabled>Stop</button></div>
+    <pre class="log" id="log" aria-live="polite">Nothing has run yet.</pre>
+    <p class="muted" id="history"></p>
+  </section>
+
+  <section class="panel">
+    <div class="row" style="justify-content:space-between"><h2>Saved searches</h2><button class="btn needs-idle" id="run-all">Run all saved searches</button></div>
+    <p class="muted" id="search-help">A saved search is a site's search page (the search terms are in the URL). Crawls open your Chrome, so close other windows that use the dedicated profile first.</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Label</th><th>Search URL</th><th>Max jobs</th><th>Last run</th><th></th></tr></thead>
+        <tbody id="searches"></tbody>
+      </table>
+    </div>
+    <form class="row" id="search-form" style="margin-top:12px">
+      <input type="text" id="s-keyword" placeholder="Greenhouse keywords" size="26">
+      <input type="text" id="s-label" placeholder="Label (optional)" size="18">
+      <input type="url" id="s-url" placeholder="or paste a search URL" size="34">
+      <label>Max jobs <input type="number" id="s-max" value="50" min="1" max="1000"></label>
+      <button class="btn" type="submit" id="s-save">Add search</button>
+      <button class="btn ghost" type="button" id="s-cancel" hidden>Cancel edit</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <details id="boards-box">
+      <summary><h2 style="display:inline">Company boards <span class="muted" id="boards-count"></span></h2></summary>
+      <p class="muted">Boards are polled by Discover through the sites' public job APIs. Removing a board stops polling it; its jobs stay in the table.</p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Board</th><th>Open jobs</th><th>Last polled</th><th>Result</th><th></th></tr></thead>
+          <tbody id="boards"></tbody>
+        </table>
+      </div>
+      <form class="row" id="board-form" style="margin-top:12px">
+        <input type="url" id="b-url" placeholder="https://jobs.lever.co/acme  or  https://boards.greenhouse.io/acme" size="52" required>
+        <button class="btn" type="submit">Add board</button>
+      </form>
+    </details>
+  </section>
+
+  <section class="panel">
+    <h2>Jobs</h2>
+    <div class="row" id="filters">
+      <input type="search" id="f-q" placeholder="Search title, company, location" size="30">
+      <select id="f-scope">
+        <option value="">All open jobs</option><option value="queue">My queue (New)</option><option value="manual">Special care</option>
+      </select>
+      <select id="f-status"><option value="">Any status</option><option>New</option><option>ReadyToApply</option><option>Applying</option><option>Applied</option><option>NeedsHuman</option><option>Unconfirmed</option><option>Skipped</option></select>
+      <select id="f-region"><option value="">Any region</option><option value="us">US</option><option value="global">Global</option><option value="non_us">Non-US</option><option value="unknown">Unknown</option></select>
+      <select id="f-workplace"><option value="">Any workplace</option><option>remote</option><option>hybrid</option><option>onsite</option><option>unknown</option></select>
+      <select id="f-described"><option value="">Description: any</option><option value="yes">Has description</option><option value="no">Missing description</option></select>
+      <button class="btn ghost" id="f-reset">Reset</button>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Title</th><th>Company</th><th>Location</th><th>Tags</th><th>Status</th></tr></thead>
+        <tbody id="jobs"></tbody>
+      </table>
+    </div>
+    <div class="pager"><span id="count"></span><button class="btn ghost" id="prev">Prev</button><button class="btn ghost" id="next">Next</button></div>
+  </section>
+</main>
+
+<aside id="detail" hidden></aside>
+<div id="toast" hidden></div>
+
+<script>
+const $ = (selector) => document.querySelector(selector);
+const STATUSES = ['New', 'ReadyToApply', 'Applying', 'Applied', 'NeedsHuman', 'Unconfirmed', 'Skipped'];
+const searchUrlFor = (keywords) => `https://my.greenhouse.io/jobs/search?query=${encodeURIComponent(keywords.trim())}&date_posted=past_thirty_days`;
+const crawlUrl = () => ($('#crawl-keyword').value.trim() ? searchUrlFor($('#crawl-keyword').value) : $('#crawl-url').value);
+const PAGE_SIZE = 50;
+
+const present = (kid) => kid != null && kid !== false;
+const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter(present));
+
+// Everything from the database or the web is shown with textContent, never as HTML.
+function el(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'class') node.className = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else if (value !== undefined && value !== false) node.setAttribute(key, value === true ? '' : value);
+  }
+  node.append(...kids.flat().filter(present));
+  return node;
+}
+const safeHref = (url) => (/^https?:\/\//i.test(url ?? '') ? url : null);
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+let toastTimer;
+function toast(message) {
+  const box = $('#toast');
+  box.textContent = message;
+  box.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.hidden = true; }, 4500);
+}
+const attempt = (fn) => async (...args) => {
+  try { await fn(...args); } catch (e) { toast(e.message); }
+};
+const clock = (iso) => (iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'never');
+
+/* ---------- filters and tiles ---------- */
+const filters = { q: '', scope: '', status: '', region: '', workplace: '', described: '' };
+let offset = 0;
+
+function setFilters(patch) {
+  Object.assign(filters, { q: '', scope: '', status: '', region: '', workplace: '', described: '' }, patch);
+  for (const key of Object.keys(filters)) $(`#f-${key}`).value = filters[key];
+  offset = 0;
+  loadJobs();
+  renderTiles();
+}
+
+let lastSummary = null;
+function renderTiles() {
+  if (!lastSummary) return;
+  const s = lastSummary;
+  const tiles = [
+    ['Open jobs', s.open, {}],
+    ['My queue', s.queue, { scope: 'queue' }],
+    ['New in 24h', s.newToday, null],
+    ['Ready to apply', s.byStatus.ReadyToApply ?? 0, { status: 'ReadyToApply' }],
+    ['Applied', s.byStatus.Applied ?? 0, { status: 'Applied' }],
+    ['Needs you', s.byStatus.NeedsHuman ?? 0, { status: 'NeedsHuman' }],
+    ['Unconfirmed', s.byStatus.Unconfirmed ?? 0, { status: 'Unconfirmed' }],
+    ['Skipped', s.byStatus.Skipped ?? 0, { status: 'Skipped' }],
+    ['Special care', s.manual, { scope: 'manual' }],
+    ['US', s.byRegion.us ?? 0, { region: 'us' }],
+    ['Global remote', s.byRegion.global ?? 0, { region: 'global' }],
+    ['Described', `${s.described} / ${s.open}`, { described: 'yes' }],
+    ['No description', s.open - s.described, { described: 'no' }],
+    ['Describe errors', s.describeErrors, null],
+  ];
+  fill($('#tiles'), 
+    ...tiles.map(([label, value, patch]) => {
+      const active = patch && Object.entries(patch).every(([k, v]) => filters[k] === v) && Object.entries(filters).every(([k, v]) => !v || k in patch);
+      return el('button', { class: `tile${active ? ' active' : ''}`, disabled: !patch, onclick: () => patch && setFilters(patch) }, el('b', {}, String(value)), el('span', {}, label));
+    }),
+  );
+}
+
+async function loadSummary() {
+  lastSummary = await api('/api/summary');
+  renderTiles();
+  const platforms = Object.entries(lastSummary.byPlatform).map(([name, n]) => `${name} ${n}`).join(' · ');
+  $('#history').textContent = `${platforms}${platforms ? ' · ' : ''}${lastSummary.boards} boards, last polled ${clock(lastSummary.lastPolled)}.${
+    lastSummary.runs.length ? ` Recent runs: ${lastSummary.runs.map((r) => `${r.task} ${r.stopped ? 'stopped' : r.code === 0 ? 'ok' : 'failed'} ${clock(r.endedAt)}`).join('; ')}.` : ''}`;
+  $('#crawl-sites').textContent = `Search pages from: ${lastSummary.crawlers.join(', ')} (picked from the URL).`;
+}
+
+/* ---------- jobs table ---------- */
+async function loadJobs() {
+  const params = new URLSearchParams({ limit: PAGE_SIZE, offset });
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+  const data = await api(`/api/jobs?${params}`);
+  const rows = data.jobs.map((job) => el('tr', { onclick: () => showDetail(job.url) },
+    el('td', {}, job.title),
+    el('td', {}, job.company ?? job.board),
+    el('td', {}, job.location ?? ''),
+    el('td', {},
+      el('span', { class: 'chip' }, job.platform),
+      job.workplace !== 'unknown' && el('span', { class: 'chip' }, job.workplace),
+      job.region !== 'us' && el('span', { class: 'chip' }, job.region),
+      job.manualOnly && el('span', { class: 'chip special' }, 'special care'),
+      !job.described && el('span', { class: 'chip' }, 'no description')),
+    el('td', { onclick: (e) => e.stopPropagation() }, statusSelect(job.url, job.status, () => { loadSummary(); }))));
+  fill($('#jobs'), ...(rows.length ? rows : [el('tr', {}, el('td', { colspan: 5, class: 'muted' }, 'No jobs match.'))]));
+  const from = data.total ? data.offset + 1 : 0;
+  $('#count').textContent = `${from}-${data.offset + data.jobs.length} of ${data.total}`;
+  $('#prev').disabled = data.offset === 0;
+  $('#next').disabled = data.offset + data.jobs.length >= data.total;
+}
+
+function statusSelect(url, current, after) {
+  const select = el('select', { 'aria-label': 'Status' }, STATUSES.map((s) => el('option', { value: s, selected: s === current }, s)));
+  select.addEventListener('change', attempt(async () => {
+    try {
+      await api('/api/status', { url, status: select.value });
+      toast(`Marked ${select.value}.`);
+      after?.();
+    } catch (e) {
+      select.value = current;
+      throw e;
+    }
+  }));
+  return select;
+}
+
+async function showDetail(url) {
+  const job = await api(`/api/job?url=${encodeURIComponent(url)}`).catch((e) => { toast(e.message); });
+  if (!job) return;
+  const link = (href, text) => (safeHref(href) ? el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text) : null);
+  fill($('#detail'), 
+    el('div', { class: 'row', style: 'justify-content:space-between' }, el('span', { class: 'muted' }, `${job.platform} · ${job.board}`), el('button', { class: 'btn ghost', onclick: () => { $('#detail').hidden = true; } }, 'Close')),
+    el('h3', {}, job.title),
+    el('div', {}, [job.company, job.location].filter(Boolean).join(' — ')),
+    el('div', { class: 'row', style: 'margin:8px 0' },
+      job.workplace !== 'unknown' && el('span', { class: 'chip' }, job.workplace),
+      el('span', { class: 'chip' }, job.region),
+      job.manualOnly && el('span', { class: 'chip special' }, 'special care: apply yourself')),
+    el('div', { class: 'row', style: 'margin:8px 0' }, el('span', {}, 'Status'), statusSelect(job.url, job.status, () => { loadJobs(); loadSummary(); })),
+    el('div', { class: 'row', style: 'margin:8px 0' }, link(job.url, 'Open posting'), link(job.applyUrl && job.applyUrl !== job.url ? job.applyUrl : null, 'Apply link')),
+    el('div', { class: 'muted' }, `First seen ${clock(job.firstSeen)}${job.postedAt ? ` · posted ${clock(job.postedAt)}` : ''}`),
+    job.describeError && el('div', { class: 'err' }, `Describe error: ${job.describeError}`),
+    el('h2', { style: 'margin-top:14px' }, 'Description'),
+    job.description ? el('pre', {}, job.description) : el('div', { class: 'muted' }, 'No description yet. Run Describe above.'),
+    job.descriptionFile && el('div', { class: 'muted' }, `File: data/${job.descriptionFile}`));
+  $('#detail').hidden = false;
+}
+
+/* ---------- running things ---------- */
+let wasRunning = false;
+let busy = false;
+let searchCount = 0;
+async function refreshRun() {
+  const run = await api('/api/run');
+  const log = $('#log');
+  if (run.lines.length) {
+    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    log.textContent = run.lines.join('\n');
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+  busy = run.running;
+  for (const button of document.querySelectorAll('.needs-idle')) button.disabled = busy || (button.id === 'run-all' && !searchCount);
+  $('#stop').disabled = !run.running;
+  const status = $('#run-status');
+  if (run.running) fill(status, el('span', { class: 'dot busy' }), `Running ${run.label}, started ${clock(run.startedAt)}`);
+  else if (run.result) fill(status, el('span', { class: `dot${run.result.code === 0 ? ' on' : ''}` }), `${run.result.stopped ? 'Stopped' : run.result.code === 0 ? 'Finished' : 'Failed'}: ${run.label} at ${clock(run.result.endedAt)}`);
+  else fill(status, el('span', { class: 'dot' }), 'Idle.');
+  if (wasRunning && !run.running) { loadSummary(); loadJobs(); loadSearches(); loadBoards(); loadApply(); }
+  wasRunning = run.running;
+  return run.running;
+}
+
+const start = (task, { after, ...body } = {}) => attempt(async () => {
+  await api('/api/run', { task, ...body });
+  await refreshRun();
+  after?.();
+});
+$('#run-discover').addEventListener('click', start('discover'));
+$('#run-describe').addEventListener('click', () => start('describe', { limit: $('#describe-limit').value, all: $('#describe-all').checked })());
+$('#run-crawl').addEventListener('click', () => start('crawl', { url: crawlUrl(), maxJobs: $('#crawl-max').value })());
+$('#stop').addEventListener('click', attempt(async () => { await api('/api/run/stop', {}); await refreshRun(); }));
+
+
+/* ---------- saved searches ---------- */
+let editingId = null;
+function resetSearchForm() {
+  editingId = null;
+  $('#s-keyword').value = '';
+  $('#s-label').value = '';
+  $('#s-url').value = '';
+  $('#s-max').value = 50;
+  $('#s-save').textContent = 'Add search';
+  $('#s-cancel').hidden = true;
+}
+
+async function loadSearches() {
+  const searches = await api('/api/searches');
+  const rows = searches.map((search) => el('tr', {},
+    el('td', {}, search.label),
+    el('td', { class: 'url', title: search.url }, search.url),
+    el('td', {}, String(search.maxJobs)),
+    el('td', { class: 'muted' }, clock(search.lastRunAt)),
+    el('td', { class: 'row' },
+      el('button', { class: 'btn small needs-idle', disabled: busy, onclick: start('crawl', { url: search.url, maxJobs: search.maxJobs, searchId: search.id, after: loadSearches }) }, 'Run'),
+      el('button', { class: 'btn ghost small', onclick: () => {
+        editingId = search.id;
+        $('#s-label').value = search.label;
+        $('#s-url').value = search.url;
+        $('#s-max').value = search.maxJobs;
+        $('#s-save').textContent = 'Save changes';
+        $('#s-cancel').hidden = false;
+        $('#s-url').focus();
+      } }, 'Edit'),
+      el('button', { class: 'btn ghost small', onclick: attempt(async () => {
+        if (!confirm(`Delete the saved search "${search.label}"? Jobs it already found stay.`)) return;
+        await api('/api/searches/delete', { id: search.id });
+        await loadSearches();
+      }) }, 'Delete'))));
+  fill($('#searches'), rows.length ? rows : el('tr', {}, el('td', { colspan: 5, class: 'muted' }, 'No saved searches yet. Add one below.')));
+  searchCount = searches.length;
+  $('#run-all').disabled = busy || !searchCount;
+}
+
+$('#search-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  attempt(async () => {
+    const keywords = $('#s-keyword').value.trim();
+    await api('/api/searches', { id: editingId, label: $('#s-label').value || keywords, url: keywords ? searchUrlFor(keywords) : $('#s-url').value, maxJobs: $('#s-max').value });
+    toast(editingId ? 'Search updated.' : 'Search saved.');
+    resetSearchForm();
+    await loadSearches();
+  })();
+});
+$('#s-cancel').addEventListener('click', resetSearchForm);
+$('#save-crawl').addEventListener('click', attempt(async () => {
+  await api('/api/searches', { url: crawlUrl(), maxJobs: $('#crawl-max').value });
+  toast('Search saved.');
+  await loadSearches();
+}));
+$('#run-all').addEventListener('click', attempt(async () => {
+  await api('/api/run', { task: 'searches' });
+  await refreshRun();
+  loadSearches();
+}));
+
+/* ---------- boards ---------- */
+async function loadBoards() {
+  const boards = await api('/api/boards');
+  $('#boards-count').textContent = `(${boards.length})`;
+  fill($('#boards'), boards.map((board) => el('tr', {},
+    el('td', {}, `${board.platform} / ${board.region ? `${board.region}:` : ''}${board.slug}`),
+    el('td', {}, String(board.openJobs)),
+    el('td', { class: 'muted' }, clock(board.lastPolled)),
+    el('td', { class: board.status && board.status !== 'ok' ? 'err' : 'muted' }, board.status ?? 'not polled yet'),
+    el('td', {}, el('button', { class: 'btn ghost small', onclick: attempt(async () => {
+      if (!confirm(`Stop polling ${board.platform} / ${board.slug}? Its jobs stay in the table.`)) return;
+      await api('/api/boards/delete', { ats: board.ats, region: board.region, slug: board.slug });
+      await loadBoards();
+    }) }, 'Remove')))));
+}
+$('#board-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  attempt(async () => {
+    const { added } = await api('/api/boards', { url: $('#b-url').value });
+    $('#b-url').value = '';
+    toast(added ? 'Board added. Run Discover to pull its jobs.' : 'That board is already registered.');
+    await loadBoards();
+  })();
+});
+
+/* ---------- applying ---------- */
+const money = (n) => `$${n.toFixed(n < 1 ? 4 : 2)}`;
+const RESULT_NAMES = { applied: 'Applied', needs_human: 'Needs you', unconfirmed: 'Unconfirmed', skipped: 'Skipped', closed: 'Closed', abandoned: 'Stopped', in_progress: 'In progress', submitting: 'Submitting' };
+let settingsLoaded = false;
+
+async function loadApply() {
+  const view = await api('/api/apply');
+  const s = view.settings;
+  if (!settingsLoaded) {
+    settingsLoaded = true;
+    $('#set-include').value = s.title_include.join(', ');
+    $('#set-exclude').value = s.title_exclude.join(', ');
+    $('#set-limit').value = s.spend_limit_usd;
+    $('#set-daily').value = s.daily_limit;
+    $('#set-company').value = s.per_company_daily_limit;
+    fill($('#set-model'), view.models.map((m) => el('option', { value: m, selected: m === s.ai_model }, m)));
+  }
+  $('#queue-line').textContent = s.title_include.length
+    ? `${view.queueReady} job(s) ready to apply to (US only, open, not big tech).${view.queueNeedsDescription ? ` ${view.queueNeedsDescription} more need a description: run Describe.` : ''}`
+    : 'Add job titles below. Nothing is queued until you do.';
+  const share = s.spend_limit_usd ? Math.min(view.spent / s.spend_limit_usd, 1) : 1;
+  $('#spend-bar').style.width = `${share * 100}%`;
+  $('#spend-bar').className = share >= 1 ? 'full' : '';
+  $('#spend-line').textContent = `${money(view.spent)} of ${money(s.spend_limit_usd)} used.${share >= 1 ? ' Batches stop until you raise the limit.' : ''}${view.costPerApplication != null ? ` About ${money(view.costPerApplication)} per submitted application.` : ''}`;
+  $('#spend-detail').textContent = view.byPurpose.length
+    ? view.byPurpose.map((p) => `${p.purpose === 'tech_stack' ? 'Tech stacks' : 'Form answers'} (${p.model}): ${p.calls} calls, ${money(p.cost)}`).join(' · ') + '. This is an estimate from token counts; the Anthropic Console has the actual bill.'
+    : 'No AI calls yet.';
+  $('#review-count').textContent = view.pendingReview ? `(${view.pendingReview})` : '';
+}
+
+$('#settings-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  attempt(async () => {
+    await api('/api/settings', { titleInclude: $('#set-include').value, titleExclude: $('#set-exclude').value, spendLimit: $('#set-limit').value,
+      dailyLimit: $('#set-daily').value, perCompanyLimit: $('#set-company').value, model: $('#set-model').value });
+    toast('Saved.');
+    await loadApply();
+  })();
+});
+
+async function loadApplications() {
+  const status = $('#app-status').value;
+  const rows = await api(`/api/applications${status ? `?status=${status}` : ''}`);
+  fill($('#applications'), rows.length ? rows.map((a) => el('tr', { onclick: () => showApplication(a.id) },
+    el('td', {}, `${a.company ?? ''} - ${a.title ?? ''}`),
+    el('td', {}, a.mode ?? ''),
+    el('td', {}, RESULT_NAMES[a.status] ?? a.status, a.reason && el('div', { class: 'muted' }, a.reason)),
+    el('td', {}, a.resumeSource === 'backup' ? 'Backup' : a.resumeSource === 'tailored' ? 'Tailored' : ''),
+    el('td', { class: 'muted' }, clock(a.startedAt)))) : el('tr', {}, el('td', { colspan: 5, class: 'muted' }, 'No applications yet.')));
+}
+$('#app-status').addEventListener('change', attempt(loadApplications));
+
+const SOURCE_NAMES = { bank_exact: 'Bank', bank_fuzzy: 'Bank, close match', bank_topic: 'Bank, same topic', ai: 'AI', site: 'Site', manual: 'You', none: 'Blank' };
+async function showApplication(id) {
+  const app = await api(`/api/application?id=${id}`).catch((e) => { toast(e.message); });
+  if (!app) return;
+  const link = safeHref(app.applyUrl);
+  fill($('#detail'),
+    el('div', { class: 'row', style: 'justify-content:space-between' }, el('span', { class: 'muted' }, `${RESULT_NAMES[app.status] ?? app.status} · ${app.mode ?? ''}`), el('button', { class: 'btn ghost', onclick: () => { $('#detail').hidden = true; } }, 'Close')),
+    el('h3', {}, app.title ?? ''), el('div', {}, app.company ?? ''),
+    app.reason && el('div', { class: 'err', style: 'margin-top:6px' }, app.reason),
+    link && el('div', { style: 'margin:8px 0' }, el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, 'Open the application')),
+    el('h2', { style: 'margin-top:14px' }, 'Questions and answers'),
+    app.answers.length ? el('table', {}, el('tbody', {}, app.answers.map((a) => el('tr', { style: 'cursor:default' },
+      el('td', {}, a.question, a.required ? ' *' : '', a.note && el('div', { class: 'muted' }, a.note)),
+      el('td', {}, a.correctedAnswer ?? a.answer ?? ''),
+      el('td', { class: 'muted' }, SOURCE_NAMES[a.source] ?? a.source))))) : el('div', { class: 'muted' }, 'Nothing was logged.'));
+  $('#detail').hidden = false;
+}
+
+async function loadReview() {
+  const rows = await api('/api/review');
+  fill($('#review'), rows.length ? rows.map((a) => {
+    const box = el('textarea', { rows: 3 }, a.answer);
+    const send = (action) => attempt(async () => {
+      await api('/api/review', { id: a.id, action, answer: box.value });
+      toast(action === 'reject' ? 'Rejected. Nothing was saved to the bank.' : 'Saved to your answer bank.');
+      await Promise.all([loadReview(), loadApply()]);
+    });
+    return el('div', { class: 'review-card' },
+      el('b', {}, a.question), el('div', { class: 'muted' }, `${a.company ?? ''} - ${a.title ?? ''}`), box,
+      el('div', { class: 'row' },
+        el('button', { class: 'btn small', onclick: send('approve') }, 'Approve'),
+        el('button', { class: 'btn ghost small', onclick: send('correct') }, 'Save my correction'),
+        el('button', { class: 'btn ghost small', onclick: send('reject') }, 'Reject')));
+  }) : el('div', { class: 'muted' }, 'Nothing to review.'));
+}
+
+/* ---------- schedule ---------- */
+async function renderSchedule() {
+  const info = await api('/api/schedule');
+  const time = el('input', { type: 'time', value: info.time ?? '07:30', 'aria-label': 'Daily run time' });
+  const call = (action) => attempt(async () => {
+    await api('/api/schedule', { action, time: time.value });
+    await renderSchedule();
+    toast(action === 'off' ? 'Daily discovery is off.' : `Daily discovery is on at ${time.value}.`);
+  });
+  fill($('#schedule'), 
+    el('span', {}, el('span', { class: `dot${info.on ? ' on' : ''}` }), `Daily discovery: ${info.on ? 'ON' : 'OFF'}`),
+    time,
+    el('button', { class: 'btn ghost', onclick: call('set') }, 'Save time'),
+    el('button', { class: 'btn', onclick: call(info.on ? 'off' : 'on') }, info.on ? 'Turn off' : 'Turn on'),
+    info.error && el('span', { class: 'err' }, info.error));
+}
+
+/* ---------- wiring ---------- */
+let searchTimer;
+$('#f-q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { filters.q = $('#f-q').value; offset = 0; loadJobs(); }, 250); });
+for (const key of ['scope', 'status', 'region', 'workplace', 'described']) {
+  $(`#f-${key}`).addEventListener('change', () => { filters[key] = $(`#f-${key}`).value; offset = 0; loadJobs(); renderTiles(); });
+}
+$('#f-reset').addEventListener('click', () => setFilters({}));
+$('#prev').addEventListener('click', () => { offset = Math.max(0, offset - PAGE_SIZE); loadJobs(); });
+$('#next').addEventListener('click', () => { offset += PAGE_SIZE; loadJobs(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#detail').hidden = true; });
+
+(async function init() {
+  await attempt(async () => { await Promise.all([loadSummary(), loadJobs(), renderSchedule(), loadSearches(), loadBoards(), loadApply(), loadApplications(), loadReview()]); })();
+  let tick = 0;
+  const loop = async () => {
+    try {
+      const running = await refreshRun();
+      if (!running && ++tick % 8 === 0) { loadSummary(); loadApply(); loadApplications(); loadReview(); }
+    } catch { /* the server went away; keep trying */ }
+    setTimeout(loop, 2000);
+  };
+  loop();
+})();
+</script>
+</body>
+</html>

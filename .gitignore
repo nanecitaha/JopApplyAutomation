@@ -1,0 +1,11 @@
+# Personal and generated data never goes to git
+private/
+data/
+NewJobApply/
+**/node_modules/
+**/venv/
+**/__pycache__/
+.env
+.DS_Store
+*.csv
+filler/test-harness/results/

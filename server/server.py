@@ -1,0 +1,315 @@
+import os
+import json
+import uuid
+import re
+import subprocess
+from flask import Flask, g, request, jsonify, send_file
+from flask_cors import CORS
+from docx import Document
+from docx.shared import Pt, RGBColor
+
+import ai
+import store
+
+app = Flask(__name__)
+# The server holds your answers and can start applications, so only the filler extension may call it from a browser.
+CORS(app, origins=[r'chrome-extension://.*'], expose_headers=['X-Resume-Source', 'X-Resume-Note'])
+LOCAL_HOSTS = {'localhost', '127.0.0.1'}
+
+ROOT = store.ROOT
+
+def load_private_env():
+    """Read KEY=value lines from private/.env, such as ANTHROPIC_API_KEY."""
+    path = os.path.join(ROOT, 'private', '.env')
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                if '=' in line and not line.lstrip().startswith('#'):
+                    key, value = line.strip().split('=', 1)
+                    os.environ[key.strip()] = value.strip().strip('"\'')
+
+load_private_env()
+
+# Load configuration. Relative paths start from the project folder.
+CONFIG_PATH = os.environ.get('JOB_APPLY_CONFIG') or os.path.join(ROOT, 'private', 'config.json')
+with open(CONFIG_PATH, 'r') as f:
+    config = json.load(f)
+
+def project_path(path):
+    return path if os.path.isabs(path) else os.path.join(ROOT, path)
+
+TEMPLATE_PATH = project_path(config.get("template_path"))
+OUTPUT_DIR = project_path(config.get("output_dir"))
+BACKUP_RESUME = project_path(config.get("backup_resume_path"))
+DB_PATH = project_path(config.get("db_path"))
+PROMPT_PATH = project_path(config.get("prompt_path"))
+PLACEHOLDER = config.get("placeholder", "{{JOB_DETAILS}}")
+FONT_SIZE = config.get("font_size_pt", 11)
+FONT_COLOR = config.get("font_color_hex", "000000")
+FILE_NAME = config.get("file_name", "Resume.docx")
+
+def db():
+    if 'conn' not in g:
+        g.conn = store.connect(DB_PATH)
+    return g.conn
+
+@app.teardown_appcontext
+def close_db(_):
+    conn = g.pop('conn', None)
+    if conn is not None:
+        conn.close()
+
+@app.before_request
+def only_the_extension():
+    host = (request.host or '').rsplit(':', 1)[0]
+    origin = request.headers.get('Origin', '')
+    if host not in LOCAL_HOSTS or (origin and not origin.startswith('chrome-extension://')):
+        return jsonify({"error": "Forbidden"}), 403
+
+def sanitize_filename(name):
+    return re.sub(r'[<>:"/\\|?*]', '', name).strip().replace(" ", "_")
+
+def replace_and_style_text(paragraph, details):
+    if PLACEHOLDER in paragraph.text:
+        paragraph.text = paragraph.text.replace(PLACEHOLDER, details)
+        for run in paragraph.runs:
+            run.font.size = Pt(FONT_SIZE)
+            try:
+                run.font.color.rgb = RGBColor.from_string(FONT_COLOR)
+            except Exception:
+                pass
+
+def copy_to_clipboard(text):
+    process = subprocess.Popen('pbcopy', env={'LANG': 'en_US.UTF-8'}, stdin=subprocess.PIPE)
+    process.communicate(text.encode('utf-8'))
+
+@app.route('/generate', methods=['POST'])
+def generate_doc():
+    data = request.json
+    company = sanitize_filename(data.get('company', 'Unknown_Company'))
+    role = sanitize_filename(data.get('role', 'Unknown_Role'))
+    details = data.get('details', '')
+    tech_stack = data.get('techStack', 'Not found')
+    full_jd = data.get('fullJd', '')
+
+    guid = str(uuid.uuid4())[:8]
+    
+    # 1. Create the unique application folder
+    folder_name = f"{company}_{role}_{guid}"
+    folder_path = os.path.join(OUTPUT_DIR, folder_name)
+    os.makedirs(folder_path, exist_ok=True)
+
+    # 2. Log it in the database (including the full JD)
+    store.log_resume(db(), data.get('jobUrl'), company, role, tech_stack, folder_path, 'tailored', full_jd)
+
+    # 3. Open template and replace text
+    doc = Document(TEMPLATE_PATH)
+    for paragraph in doc.paragraphs:
+        replace_and_style_text(paragraph, details)
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                for paragraph in cell.paragraphs:
+                    replace_and_style_text(paragraph, details)
+
+    # 4. Save temporary .docx
+    temp_docx_path = os.path.join(folder_path, FILE_NAME)
+    doc.save(temp_docx_path)
+
+    # 5. Convert to PDF using LibreOffice (Headless Mode)
+    libreoffice_path = '/Applications/LibreOffice.app/Contents/MacOS/soffice'
+    try:
+        subprocess.run([
+            libreoffice_path, 
+            '--headless', 
+            '--convert-to', 'pdf', 
+            temp_docx_path, 
+            '--outdir', folder_path
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        
+        if os.path.exists(temp_docx_path):
+            os.remove(temp_docx_path)
+    except Exception as e:
+        print(f"LibreOffice PDF Conversion failed: {e}")
+
+    # 6. Copy folder path to clipboard (/tailor turns this off and copies the file path itself, if asked)
+    if data.get('copyToClipboard', True):
+        copy_to_clipboard(folder_path)
+
+    return jsonify({"status": "success", "path": folder_path})
+
+def job_label(job):
+    return f"{job['company'] or job['board']} - {job['title']}"
+
+def stack_list(text):
+    return [t.strip() for t in (text or '').split(',') if t.strip()]
+
+# For the filler: this job's tech stack. Saved in the database after the first time, otherwise read by the AI.
+@app.route('/tech-stack', methods=['POST'])
+def tech_stack():
+    data = request.json or {}
+    conn = db()
+    job = store.find_job(conn, data.get('url', ''))
+    if job and job['tech_stack']:
+        return jsonify({"ok": True, "tools": stack_list(job['tech_stack']), "source": "saved", "fullJd": job['description'] or ''})
+    jd = (job['description'] if job else '') or data.get('jd', '')
+    if not jd.strip():
+        return jsonify({"ok": False, "message": "No job description to read the tech stack from."})
+    try:
+        tools = ai.extract_tech_stack(conn, jd, PROMPT_PATH, job_url=job['url'] if job else None)
+    except ai.AiUnavailable as e:
+        return jsonify({"ok": False, "message": str(e), "fullJd": jd})
+    if job:
+        store.save_tech_stack(conn, job['url'], tools)
+    return jsonify({"ok": True, "tools": tools, "source": "ai", "fullJd": jd})
+
+# For the filler: answers to the questions the answer bank couldn't answer.
+@app.route('/ai/answer', methods=['POST'])
+def ai_answer():
+    data = request.json or {}
+    conn = db()
+    questions = data.get('questions') or []
+    job = store.find_job(conn, data.get('url', ''))
+    jd = (job['description'] if job else '') or data.get('jd', '')
+    try:
+        answers = ai.answer_questions(conn, questions, ai.read_resume_text(BACKUP_RESUME), jd, job_url=job['url'] if job else None)
+    except ai.AiUnavailable as e:
+        return jsonify({"ok": False, "message": str(e), "answers": {}})
+    return jsonify({"ok": True, "answers": answers})
+
+@app.route('/spend', methods=['GET'])
+def spend():
+    conn = db()
+    settings = store.get_settings(conn)
+    return jsonify({"spent": round(store.spent(conn), 4), "limit": settings['spend_limit_usd'], "model": settings['ai_model']})
+
+# The filler's answer bank lives in the database; the extension keeps a copy for matching.
+@app.route('/bank', methods=['GET'])
+def get_bank():
+    return jsonify({"entries": store.get_bank(db())})
+
+@app.route('/bank/upsert', methods=['POST'])
+def upsert_bank():
+    data = request.json or {}
+    store.upsert_bank(db(), [e for e in data.get('entries', []) if e.get('id')], data.get('deleted', []))
+    return jsonify({"ok": True})
+
+# Batches: the panel's Start button, then one job at a time.
+@app.route('/batch/start', methods=['POST'])
+def batch_start():
+    data = request.json or {}
+    try:
+        count = int(data.get('count'))
+    except (TypeError, ValueError):
+        count = 0
+    if count < 1:
+        return jsonify({"ok": False, "message": "Enter how many jobs to apply to."})
+    conn = db()
+    return jsonify(store.start_batch(conn, count, 'auto' if data.get('mode') == 'auto' else 'manual'))
+
+@app.route('/batch/next', methods=['POST'])
+def batch_next():
+    data = request.json or {}
+    return jsonify(store.next_in_batch(db(), data.get('runId'), 'auto' if data.get('mode') == 'auto' else 'manual'))
+
+@app.route('/batch/stop', methods=['POST'])
+def batch_stop():
+    conn = db()
+    result = store.end_batch(conn, (request.json or {}).get('runId'), 'Stopped by you.')
+    store.clean_up_stale(conn)
+    store.release_abandoned(conn)
+    return jsonify(result)
+
+@app.route('/applications/<int:application_id>/submitting', methods=['POST'])
+def application_submitting(application_id):
+    return jsonify({"ok": store.mark_submitting(db(), application_id)})
+
+@app.route('/applications/<int:application_id>/finish', methods=['POST'])
+def application_finish(application_id):
+    data = request.json or {}
+    try:
+        ok = store.finish_application(db(), application_id, data.get('outcome'), data.get('reason'), data.get('answers'), data.get('resumeSource'))
+    except ValueError as e:
+        return jsonify({"ok": False, "message": str(e)}), 400
+    return jsonify({"ok": ok})
+
+# For the "Next job" button: the first job in the queue, without starting a batch.
+@app.route('/next-job', methods=['GET'])
+def next_job():
+    job, stats = store.next_eligible(db())
+    if not job:
+        return jsonify({"found": False, "message": store.empty_queue_message(stats)})
+    return jsonify({"found": True, "applyUrl": job['apply_url'], "companyAndTitle": f"{job['company'] or ''} - {job['title']}",
+                    "remaining": len(stats['ready']), "platform": store.PLATFORM_NAMES.get(job['ats'], job['ats'])})
+
+# For the "Mark as applied" button.
+@app.route('/mark-applied', methods=['POST'])
+def mark_applied():
+    job = store.mark_applied(db(), (request.json or {}).get('url', ''))
+    if not job:
+        return jsonify({"ok": False, "message": "This page's job isn't in the database."}), 404
+    return jsonify({"ok": True, "companyAndTitle": job_label(job)})
+
+def company_and_role(title):
+    """Best guess from the page title: "Job Application for <role> at <company>" or "<company> - <role>"."""
+    title = re.sub(r'^\s*job application for\s+', '', title or '', flags=re.I).strip()
+    m = re.match(r'(.+?)\s+at\s+(.+)$', title, re.I)
+    if m:
+        return m.group(2), m.group(1)
+    parts = [p.strip() for p in re.split(r'\s+[-|\u2013]\s+', title) if p.strip()]
+    if len(parts) >= 2:
+        return parts[0], parts[1]
+    return 'Unknown_Company', title or 'Unknown_Role'
+
+def send_resume(file_path, name, source, note='', data=None):
+    if data and data.get('copyPath'):  # the filler's displayResumePath setting
+        copy_to_clipboard(file_path)
+    response = send_file(file_path, as_attachment=True, download_name=name)
+    response.headers['X-Resume-Source'] = source
+    response.headers['X-Resume-Note'] = note.encode('ascii', 'ignore').decode()[:200]
+    return response
+
+def send_backup(data, job_url, company, role, jd, reason):
+    if not os.path.isfile(BACKUP_RESUME):
+        return jsonify({"status": "error", "message": f"{reason} No backup resume at {BACKUP_RESUME}."}), 500
+    store.log_resume(db(), job_url, company, role, '', BACKUP_RESUME, 'backup', jd)
+    print(f"Using the backup resume: {reason}")
+    base = os.path.splitext(FILE_NAME)[0]
+    return send_resume(BACKUP_RESUME, base + '.pdf', 'backup', reason, data)
+
+# For the filler: the tailored resume for this job as a PDF, or the backup resume if that can't be made.
+@app.route('/tailor', methods=['POST'])
+def tailor():
+    data = request.json or {}
+    stack = data.get('techStack') or []
+    stack_text = ', '.join(stack) if isinstance(stack, list) else str(stack)
+    job = store.find_job(db(), data.get('jobUrl', ''))
+    if job and job['company']:
+        company, role = job['company'], job['title']
+    else:
+        company, role = company_and_role(data.get('pageTitle', ''))
+    job_url = job['url'] if job else data.get('jobUrl')
+    jd = (job['description'] if job else '') or data.get('jd', '')
+    if not stack_text:
+        return send_backup(data, job_url, company, role, jd, data.get('stackError') or 'No tech stack for this job.')
+    payload = {'company': company, 'role': role, 'details': stack_text, 'jobUrl': job_url,
+               'techStack': stack_text, 'fullJd': jd, 'copyToClipboard': False}
+    try:
+        with app.test_request_context('/generate', method='POST', json=payload):
+            folder_path = generate_doc().get_json()['path']
+    except Exception as e:  # any tailoring failure still leaves a resume to send
+        return send_backup(data, job_url, company, role, jd, f'Tailoring failed: {e}')
+    pdf = os.path.join(folder_path, os.path.splitext(FILE_NAME)[0] + '.pdf')
+    if os.path.isfile(pdf):
+        return send_resume(pdf, os.path.basename(pdf), 'tailored', '', data)
+    return send_backup(data, job_url, company, role, jd, 'The tailored PDF was not created.')
+
+@app.route('/test', methods=['GET'])
+def test():
+    return jsonify({"status": "success"})
+
+if __name__ == '__main__':
+    # Not 5000 (macOS AirPlay) or 5060 (Chrome blocks it).
+    port = int(os.environ.get('PORT', 5070))
+    print(f"Listening for the filler extension on port {port}...")
+    app.run(host='127.0.0.1', port=port)

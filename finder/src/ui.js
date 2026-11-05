@@ -1,0 +1,386 @@
+import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { crawlerNames } from './crawlers/index.js';
+import { boardLabel, platformName } from './boards.js';
+import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, STATUSES, touchSearches } from './db.js';
+import { importBoards } from './discover.js';
+import { buildArgs, createRunner } from './runner.js';
+import { scheduleCommand } from './schedule.js';
+import '../../filler/lib/match.js'; // the filler's question normalizer, so approved answers match on the form
+
+const PAGE = join(dirname(fileURLToPath(import.meta.url)), 'ui.html');
+const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const PAGE_LIMIT = 200;
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const hostnameOf = (value) => {
+  try {
+    return new URL(value.includes('://') ? value : `http://${value}`).hostname;
+  } catch {
+    return null;
+  }
+};
+
+const countBy = (db, column) => Object.fromEntries(db.prepare(`SELECT ${column} AS k, COUNT(*) AS n FROM jobs WHERE closed_at IS NULL GROUP BY ${column}`).all().map((r) => [r.k, r.n]));
+
+export function summary(db, { now = new Date() } = {}) {
+  const count = (where = '1') => db.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE closed_at IS NULL AND ${where}`).get().n;
+  const described = db.prepare("SELECT COUNT(*) AS n FROM jobs j JOIN job_details d ON d.url = j.url WHERE j.closed_at IS NULL AND d.description IS NOT NULL AND d.description <> ''").get().n;
+  const failed = db.prepare('SELECT COUNT(*) AS n FROM jobs j JOIN job_details d ON d.url = j.url WHERE j.closed_at IS NULL AND d.describe_error IS NOT NULL').get().n;
+  const since = new Date(now.getTime() - 24 * 3600 * 1000).toISOString();
+  const boards = db.prepare('SELECT COUNT(*) AS n, MAX(last_polled) AS last FROM boards').get();
+  const byPlatform = {};
+  for (const [ats, n] of Object.entries(countBy(db, 'ats'))) byPlatform[platformName(ats)] = (byPlatform[platformName(ats)] ?? 0) + n;
+  return {
+    open: count(),
+    queue: count("status = 'New' AND manual_only = 0"),
+    manual: count('manual_only = 1'),
+    newToday: db.prepare('SELECT COUNT(*) AS n FROM jobs WHERE closed_at IS NULL AND first_seen >= ?').get(since).n,
+    byStatus: countBy(db, 'status'),
+    byRegion: countBy(db, 'region'),
+    byPlatform,
+    described,
+    describeErrors: failed,
+    boards: boards.n,
+    lastPolled: boards.last,
+    crawlers: crawlerNames(),
+  };
+}
+
+const like = (text) => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
+
+export function listJobs(db, query) {
+  const where = ['j.closed_at IS NULL'];
+  const params = [];
+  const filter = (clause, ...values) => {
+    where.push(clause);
+    params.push(...values);
+  };
+  const status = query.get('status');
+  if (status) {
+    if (!STATUSES.includes(status)) throw fail(400, `Status must be one of: ${STATUSES.join(', ')}.`);
+    filter('j.status = ?', status);
+  }
+  const scope = query.get('scope');
+  if (scope === 'queue') where.push("j.status = 'New'", 'j.manual_only = 0');
+  if (scope === 'manual') where.push('j.manual_only = 1');
+  for (const [name, column] of [['region', 'j.region'], ['workplace', 'j.workplace']]) {
+    if (query.get(name)) filter(`${column} = ?`, query.get(name));
+  }
+  const described = "(d.description IS NOT NULL AND d.description <> '')";
+  if (query.get('described') === 'yes') where.push(described);
+  if (query.get('described') === 'no') where.push(`NOT ${described}`);
+  const text = query.get('q')?.trim();
+  if (text) {
+    const pattern = like(text);
+    filter("(j.title LIKE ? ESCAPE '\\' OR j.company LIKE ? ESCAPE '\\' OR j.location LIKE ? ESCAPE '\\')", pattern, pattern, pattern);
+  }
+  const limit = Math.min(Math.max(Number(query.get('limit')) || 50, 1), PAGE_LIMIT);
+  const offset = Math.max(Number(query.get('offset')) || 0, 0);
+  const from = `FROM jobs j LEFT JOIN job_details d ON d.url = j.url WHERE ${where.join(' AND ')}`;
+  const total = db.prepare(`SELECT COUNT(*) AS n ${from}`).get(...params).n;
+  const rows = db
+    .prepare(
+      `SELECT j.url, j.ats, j.board, j.company, j.title, j.location, j.region, j.workplace, j.status, j.manual_only AS manualOnly, j.first_seen AS firstSeen,
+         j.posted_at AS postedAt, ${described} AS described ${from} ORDER BY j.first_seen DESC, j.rowid DESC LIMIT ? OFFSET ?`,
+    )
+    .all(...params, limit, offset)
+    .map((r) => ({ ...r, platform: platformName(r.ats), manualOnly: Boolean(r.manualOnly), described: Boolean(r.described) }));
+  return { total, limit, offset, jobs: rows };
+}
+
+export function jobDetail(db, url) {
+  const row = db
+    .prepare(
+      `SELECT j.url, j.ats, j.board, j.company, j.title, j.location, j.region, j.workplace, j.apply_url AS applyUrl, j.posted_at AS postedAt, j.first_seen AS firstSeen,
+         j.last_seen AS lastSeen, j.status, j.manual_only AS manualOnly, j.source, d.description, d.description_file AS descriptionFile, d.describe_error AS describeError
+       FROM jobs j LEFT JOIN job_details d ON d.url = j.url WHERE j.url = ?`,
+    )
+    .get(url);
+  if (!row) throw fail(404, 'No job with that URL.');
+  return { ...row, platform: platformName(row.ats), manualOnly: Boolean(row.manualOnly) };
+}
+
+/* ---------- applying: settings, spending, and what was answered ---------- */
+const AI_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+const SETTING_DEFAULTS = { title_include: [], title_exclude: [], spend_limit_usd: 5, ai_model: AI_MODELS[0], daily_limit: 50, per_company_daily_limit: 2 };
+
+export function readSettings(db) {
+  const stored = Object.fromEntries(db.prepare('SELECT key, value FROM settings').all().map((r) => [r.key, JSON.parse(r.value)]));
+  return { ...SETTING_DEFAULTS, ...stored };
+}
+
+const termList = (value) => (Array.isArray(value) ? value : String(value ?? '').split(/[,\n]/)).map((t) => String(t).trim()).filter(Boolean).slice(0, 100);
+function positive(value, name) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) throw fail(400, `${name} must be a number, 0 or more.`);
+  return n;
+}
+
+export function saveSettings(db, body) {
+  const clean = {};
+  if ('titleInclude' in body) clean.title_include = termList(body.titleInclude);
+  if ('titleExclude' in body) clean.title_exclude = termList(body.titleExclude);
+  if ('spendLimit' in body) clean.spend_limit_usd = positive(body.spendLimit, 'Spending limit');
+  if ('dailyLimit' in body) clean.daily_limit = Math.floor(positive(body.dailyLimit, 'Daily limit'));
+  if ('perCompanyLimit' in body) clean.per_company_daily_limit = Math.floor(positive(body.perCompanyLimit, 'Per-company limit'));
+  if ('model' in body) {
+    if (!AI_MODELS.includes(body.model)) throw fail(400, `Model must be one of: ${AI_MODELS.join(', ')}.`);
+    clean.ai_model = body.model;
+  }
+  const put = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  for (const [key, value] of Object.entries(clean)) put.run(key, JSON.stringify(value));
+  return readSettings(db);
+}
+
+export function applyView(db) {
+  const settings = readSettings(db);
+  const spent = db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total, COUNT(*) AS calls FROM ai_usage').get();
+  const byPurpose = db.prepare('SELECT purpose, model, COUNT(*) AS calls, SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(cost_usd) AS cost FROM ai_usage GROUP BY purpose, model').all();
+  const counts = Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS n FROM applications GROUP BY status').all().map((r) => [r.status, r.n]));
+  const submitted = (counts.applied ?? 0) + (counts.unconfirmed ?? 0);
+  const include = settings.title_include;
+  const words = (t) => new RegExp(`(?<![a-z0-9])${t.toLowerCase().replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`);
+  const matches = (title) => include.some((t) => words(t).test(title.toLowerCase())) && !settings.title_exclude.some((t) => words(t).test(title.toLowerCase()));
+  const queueRows = db.prepare(`SELECT j.title, (d.description IS NOT NULL AND d.description <> '') AS described FROM jobs j LEFT JOIN job_details d ON d.url = j.url
+    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever') AND j.apply_url LIKE 'http%'`).all().filter((r) => matches(r.title));
+  return {
+    settings,
+    models: AI_MODELS,
+    spent: spent.total,
+    calls: spent.calls,
+    byPurpose,
+    costPerApplication: submitted ? spent.total / submitted : null,
+    applications: counts,
+    queueReady: queueRows.filter((r) => r.described).length,
+    queueNeedsDescription: queueRows.filter((r) => !r.described).length,
+    pendingReview: db.prepare("SELECT COUNT(*) AS n FROM application_answers WHERE review = 'pending'").get().n,
+  };
+}
+
+export function listApplications(db, query) {
+  const status = query.get('status');
+  const where = status ? 'WHERE status = ?' : '';
+  return db.prepare(`SELECT id, company, title, mode, status, reason, resume_source AS resumeSource, apply_url AS applyUrl, started_at AS startedAt
+    FROM applications ${where} ORDER BY id DESC LIMIT 100`).all(...(status ? [status] : []));
+}
+
+export function applicationDetail(db, id) {
+  const application = db.prepare('SELECT id, company, title, mode, status, reason, resume_source AS resumeSource, apply_url AS applyUrl, started_at AS startedAt FROM applications WHERE id = ?').get(Number(id));
+  if (!application) throw fail(404, 'No such application.');
+  const answers = db.prepare('SELECT id, question, kind, answer, source, required, note, review, corrected_answer AS correctedAnswer FROM application_answers WHERE application_id = ? ORDER BY id').all(Number(id));
+  return { ...application, answers };
+}
+
+export function pendingAnswers(db) {
+  return db.prepare(`SELECT a.id, a.question, a.answer, a.kind, p.company, p.title FROM application_answers a JOIN applications p ON p.id = a.application_id
+    WHERE a.review = 'pending' ORDER BY a.id DESC LIMIT 100`).all();
+}
+
+// Your review of an AI answer. Approving or correcting it puts it in the answer bank, written as yours, so the filler uses it next time.
+export function reviewAnswer(db, { id, action, answer }, now = new Date()) {
+  const row = db.prepare('SELECT id, question, answer, kind, options FROM application_answers WHERE id = ?').get(Number(id));
+  if (!row) throw fail(404, 'No such answer.');
+  if (action === 'reject') {
+    db.prepare("UPDATE application_answers SET review = 'rejected' WHERE id = ?").run(row.id);
+    return { ok: true };
+  }
+  if (!['approve', 'correct'].includes(action)) throw fail(400, 'Action must be approve, correct or reject.');
+  const finalAnswer = action === 'correct' ? String(answer ?? '').trim() : row.answer;
+  if (!finalAnswer) throw fail(400, 'Enter the corrected answer.');
+  const alias = globalThis.JAFMatch.normalize(row.question);
+  const stamp = now.getTime();
+  const existing = db.prepare('SELECT id, data FROM answer_bank').all().map((r) => JSON.parse(r.data)).find((e) => (e.aliases ?? []).includes(alias));
+  const entry = existing
+    ? { ...existing, answer: finalAnswer, updatedAt: stamp }
+    : { id: `reviewed_${row.id}`, q: row.question, aliases: [alias], notAliases: [], answer: finalAnswer, hints: [], verify: false, options: JSON.parse(row.options || '[]'), uses: 0, createdAt: stamp, updatedAt: stamp };
+  db.prepare(`INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET q = excluded.q, answer = excluded.answer, data = excluded.data, updated_at = excluded.updated_at`)
+    .run(entry.id, entry.q, entry.answer, JSON.stringify(entry), now.toISOString());
+  db.prepare('UPDATE application_answers SET review = ?, corrected_answer = ? WHERE id = ?').run(action === 'correct' ? 'corrected' : 'approved', action === 'correct' ? finalAnswer : null, row.id);
+  return { ok: true, entryId: entry.id };
+}
+
+// Checks a saved search with the same rules the Crawl button uses (real URL, a crawler for its site, sane max-jobs).
+export function cleanSearch(body, config) {
+  const args = buildArgs('crawl', { url: body.url, maxJobs: body.maxJobs }, config);
+  const [, url, , maxJobs] = args;
+  const fallback = new URL(url).searchParams.get('query') || new URL(url).hostname;
+  return { id: body.id ? Number(body.id) : undefined, url, maxJobs: Number(maxJobs), label: String(body.label ?? '').trim().slice(0, 80) || fallback };
+}
+
+function boardsView(db) {
+  const counts = Object.fromEntries(db.prepare('SELECT ats, board, COUNT(*) AS n FROM jobs WHERE closed_at IS NULL GROUP BY ats, board').all().map((r) => [`${r.ats}/${r.board}`, r.n]));
+  return listBoards(db).map((b) => ({
+    ats: b.ats,
+    region: b.region,
+    slug: b.slug,
+    label: boardLabel(b),
+    platform: platformName(b.ats),
+    lastPolled: b.last_polled,
+    status: b.last_status,
+    openJobs: counts[`${b.ats}/${b.region ? `${b.region}:${b.slug}` : b.slug}`] ?? 0,
+  }));
+}
+
+async function scheduleInfo(schedule) {
+  try {
+    const text = await schedule(['status']);
+    const match = /Daily discovery: (ON|OFF) \(time (\d{2}:\d{2})\)/.exec(text);
+    return { on: match?.[1] === 'ON', time: match?.[2] ?? null, text };
+  } catch (e) {
+    return { on: false, time: null, error: e.message };
+  }
+}
+
+async function readJson(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 20_000) throw fail(413, 'Request too large.');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  } catch {
+    throw fail(400, 'Request body is not valid JSON.');
+  }
+}
+
+const SECURITY_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+};
+
+function send(res, status, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(status, { 'Content-Type': type, ...SECURITY_HEADERS });
+  res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
+}
+
+// The dashboard is a local tool with buttons that run commands and change statuses, so it only answers requests addressed to
+// localhost (blocks DNS rebinding), and POSTs must be same-origin JSON (a web page on another site cannot send those).
+export function createApp({ db, config, runner, schedule, readPage = () => readFileSync(PAGE, 'utf8'), now = () => new Date() }) {
+  const routes = {
+    'GET /api/summary': () => ({ ...summary(db, { now: now() }), runs: runner.recent() }),
+    'GET /api/jobs': ({ query }) => listJobs(db, query),
+    'GET /api/job': ({ query }) => jobDetail(db, query.get('url') ?? ''),
+    'POST /api/status': ({ body }) => {
+      try {
+        return { status: setStatus(db, String(body.url ?? ''), body.status) };
+      } catch (e) {
+        throw fail(400, e.message);
+      }
+    },
+    'GET /api/run': () => runner.snapshot(),
+    'POST /api/run': ({ body }) => {
+      if (body.task === 'searches') {
+        const wanted = Array.isArray(body.ids) ? new Set(body.ids.map(Number)) : null;
+        const searches = listSearches(db).filter((s) => !wanted || wanted.has(s.id));
+        const result = runner.start('searches', { searches });
+        touchSearches(db, searches.map((s) => s.id), now());
+        return result;
+      }
+      const result = runner.start(body.task, body);
+      if (body.task === 'crawl' && body.searchId) touchSearches(db, [Number(body.searchId)], now());
+      return result;
+    },
+    'GET /api/searches': () => listSearches(db),
+    'POST /api/searches': ({ body }) => {
+      try {
+        saveSearch(db, cleanSearch(body, config), now());
+      } catch (e) {
+        throw fail(e.status ?? 400, e.message);
+      }
+      return listSearches(db);
+    },
+    'POST /api/searches/delete': ({ body }) => {
+      if (!deleteSearch(db, Number(body.id))) throw fail(404, 'No such saved search.');
+      return listSearches(db);
+    },
+    'GET /api/boards': () => boardsView(db),
+    'POST /api/boards': ({ body }) => {
+      const url = String(body.url ?? '').trim();
+      if (!/^https?:\/\//i.test(url)) throw fail(400, 'Paste a company job-board URL, for example https://jobs.lever.co/acme');
+      const { found, added } = importBoards(db, [url]);
+      if (!found) throw fail(400, 'Not a supported board URL. Supported: Greenhouse (boards.greenhouse.io/company), Lever (jobs.lever.co/company), Ashby (jobs.ashbyhq.com/company).');
+      return { added, boards: boardsView(db) };
+    },
+    'POST /api/boards/delete': ({ body }) => {
+      if (!removeBoard(db, { ats: body.ats, region: body.region ?? '', slug: body.slug })) throw fail(404, 'No such board.');
+      return boardsView(db);
+    },
+    'POST /api/run/stop': () => runner.stop(),
+    'GET /api/apply': () => applyView(db),
+    'POST /api/settings': ({ body }) => saveSettings(db, body),
+    'GET /api/applications': ({ query }) => listApplications(db, query),
+    'GET /api/application': ({ query }) => applicationDetail(db, query.get('id')),
+    'GET /api/review': () => pendingAnswers(db),
+    'POST /api/review': ({ body }) => reviewAnswer(db, body, now()),
+    'GET /api/schedule': () => scheduleInfo(schedule),
+    'POST /api/schedule': async ({ body }) => {
+      if (!['on', 'off', 'set'].includes(body.action)) throw fail(400, 'Action must be on, off or set.');
+      try {
+        await schedule([body.action, ...(body.time ? [String(body.time)] : [])]);
+      } catch (e) {
+        throw fail(400, e.message);
+      }
+      return scheduleInfo(schedule);
+    },
+  };
+
+  return createServer(async (req, res) => {
+    try {
+      if (!LOCAL_HOSTS.has(hostnameOf(req.headers.host ?? ''))) throw fail(403, 'Forbidden host.');
+      const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'GET' && url.pathname === '/') return send(res, 200, readPage(), 'text/html; charset=utf-8');
+      const route = routes[`${req.method} ${url.pathname}`];
+      if (!route) throw fail(404, 'Not found.');
+      let body = {};
+      if (req.method === 'POST') {
+        if (req.headers.origin && !LOCAL_HOSTS.has(hostnameOf(req.headers.origin))) throw fail(403, 'Forbidden origin.');
+        if (!req.headers['content-type']?.startsWith('application/json')) throw fail(415, 'Send JSON.');
+        body = await readJson(req);
+      }
+      send(res, 200, await route({ query: url.searchParams, body }));
+    } catch (e) {
+      send(res, e.status ?? 500, { error: e.message });
+    }
+  });
+}
+
+function openInBrowser(url) {
+  if (process.platform === 'darwin') execFile('open', [url], () => {});
+}
+
+export async function uiCommand({ config, values }) {
+  const port = values.port == null ? 4173 : Number(values.port);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('--port must be a number from 0 to 65535.');
+  const db = await openDb(config.dbPath);
+  db.exec('PRAGMA busy_timeout = 5000'); // the commands the buttons start write to the same file
+  const extraArgs = [...(values.db ? ['--db', config.dbPath] : []), ...(values.config ? ['--config', values.config] : [])];
+  const runner = createRunner({ config, cliPath: join(config.root, 'src', 'cli.js'), extraArgs, historyPath: join(dirname(config.dbPath), 'ui-runs.jsonl') });
+  const app = createApp({ db, config, runner, schedule: (args) => scheduleCommand(args, { config }) });
+
+  await new Promise((resolve, reject) => {
+    app.once('error', (e) => reject(e.code === 'EADDRINUSE' ? new Error(`Port ${port} is already in use. The dashboard may already be running; otherwise pick another with --port.`) : e));
+    app.listen(port, '127.0.0.1', resolve);
+  });
+  const url = `http://127.0.0.1:${app.address().port}/`;
+  console.log(`Dashboard running at ${url}\nPress Ctrl+C to stop it. (Runs started from the page are stopped with it.)`);
+  if (!values['no-open']) openInBrowser(url);
+  const shutdown = () => {
+    try {
+      runner.stop();
+    } catch {
+      // nothing was running
+    }
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

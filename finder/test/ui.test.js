@@ -1,0 +1,309 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { openDb, recordCrawled, saveDescription } from '../src/db.js';
+import { buildArgs, createRunner } from '../src/runner.js';
+import { createApp } from '../src/ui.js';
+
+const config = { root: '/proj', crawl: { maxJobs: 200 } };
+const NOW = new Date('2026-11-03T12:00:00Z');
+
+// A fake child process whose output and exit the test controls.
+function fakeSpawn() {
+  const spawned = [];
+  const impl = (command, args) => {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), killed: false });
+    child.kill = () => {
+      child.killed = true;
+      child.emit('close', null, 'SIGTERM');
+    };
+    spawned.push({ command, args, child });
+    return child;
+  };
+  return { impl, spawned };
+}
+
+async function fixture() {
+  const db = await openDb(':memory:');
+  const items = [
+    { url: 'https://job-boards.greenhouse.io/acme/jobs/1', title: 'SDET', company: 'Acme', location: 'Austin, TX', workplace: 'remote', source: 'test', searchUrl: 'https://my.greenhouse.io/jobs/search?query=QA' },
+    { url: 'https://job-boards.greenhouse.io/acme/jobs/2', title: 'QA Engineer', company: 'Acme', location: 'Berlin, Germany', workplace: 'onsite', source: 'test', searchUrl: 'https://my.greenhouse.io/jobs/search?query=QA' },
+    { url: 'https://job-boards.greenhouse.io/meta/jobs/3', title: 'Test Lead', company: 'Meta', location: 'Menlo Park, CA', workplace: 'hybrid', source: 'test', searchUrl: 'https://my.greenhouse.io/jobs/search?query=QA' },
+  ];
+  recordCrawled(db, items, { now: new Date('2026-11-03T10:00:00Z'), bigTech: JSON.parse(readFileSync(new URL('../bigTech.json', import.meta.url), 'utf8')) });
+  saveDescription(db, 'https://job-boards.greenhouse.io/acme/jobs/1', { text: 'Write tests in <b>Playwright</b>.' });
+
+  const dir = mkdtempSync(join(tmpdir(), 'auto-apply-ui-'));
+  const spawn = fakeSpawn();
+  const runner = createRunner({ config, cliPath: '/proj/src/cli.js', historyPath: join(dir, 'runs.jsonl'), spawnImpl: spawn.impl, now: () => NOW });
+  const scheduleCalls = [];
+  let on = false;
+  const schedule = async (args) => {
+    scheduleCalls.push(args);
+    if (args[0] === 'on') on = true;
+    if (args[0] === 'off') on = false;
+    return `Daily discovery: ${on ? 'ON' : 'OFF'} (time ${args[1] ?? '07:30'})\nLast run: none logged yet`;
+  };
+  const app = createApp({ db, config, runner, schedule, readPage: () => '<html>page</html>', now: () => NOW });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const call = async (path, body, headers = {}) => {
+    const res = await fetch(base + path, body === undefined ? { headers } : { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    return { status: res.status, data: await res.json().catch(() => null), res };
+  };
+  return { db, app, base, call, spawn, scheduleCalls, dir, close: () => app.close() };
+}
+
+test('serves the page with a locked-down content security policy', async () => {
+  const f = await fixture();
+  const res = await fetch(`${f.base}/`);
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /page/);
+  assert.match(res.headers.get('content-security-policy'), /default-src 'none'/);
+  f.close();
+});
+
+test('summary counts open jobs, the queue, special care and descriptions', async () => {
+  const f = await fixture();
+  const { data } = await f.call('/api/summary');
+  assert.equal(data.open, 3);
+  assert.equal(data.manual, 1);
+  assert.equal(data.queue, 2);
+  assert.equal(data.described, 1);
+  assert.equal(data.newToday, 3);
+  assert.deepEqual(data.byStatus, { New: 3 });
+  assert.equal(data.byPlatform.Greenhouse, 3);
+  f.close();
+});
+
+test('jobs can be filtered by queue, text, region and description, and paged', async () => {
+  const f = await fixture();
+  const titles = async (query) => (await f.call(`/api/jobs?${query}`)).data.jobs.map((j) => j.title).sort();
+  assert.deepEqual(await titles(''), ['QA Engineer', 'SDET', 'Test Lead']);
+  assert.deepEqual(await titles('scope=queue'), ['QA Engineer', 'SDET']);
+  assert.deepEqual(await titles('scope=manual'), ['Test Lead']);
+  assert.deepEqual(await titles('q=berlin'), ['QA Engineer']);
+  assert.deepEqual(await titles('described=yes'), ['SDET']);
+  assert.deepEqual(await titles('described=no'), ['QA Engineer', 'Test Lead']);
+  assert.deepEqual(await titles('q=%25'), []); // a literal percent sign is not a wildcard
+  const page = (await f.call('/api/jobs?limit=2&offset=2')).data;
+  assert.equal(page.total, 3);
+  assert.equal(page.jobs.length, 1);
+  assert.equal((await f.call('/api/jobs?status=Bogus')).status, 400);
+  f.close();
+});
+
+test('job detail returns the description text; an unknown URL is a 404', async () => {
+  const f = await fixture();
+  const { data } = await f.call(`/api/job?url=${encodeURIComponent('https://job-boards.greenhouse.io/acme/jobs/1')}`);
+  assert.equal(data.description, 'Write tests in <b>Playwright</b>.');
+  assert.equal(data.platform, 'Greenhouse');
+  assert.equal((await f.call('/api/job?url=https://nope.example/x')).status, 404);
+  f.close();
+});
+
+test('changing a status is stored, and a bad status or URL is refused', async () => {
+  const f = await fixture();
+  const url = 'https://job-boards.greenhouse.io/acme/jobs/1';
+  assert.equal((await f.call('/api/status', { url, status: 'Applied' })).data.status, 'Applied');
+  assert.equal(f.db.prepare('SELECT status FROM jobs WHERE url = ?').get(url).status, 'Applied');
+  assert.equal((await f.call('/api/status', { url, status: 'Nope' })).status, 400);
+  assert.equal((await f.call('/api/status', { url: 'https://x.example/1', status: 'Applied' })).status, 400);
+  f.close();
+});
+
+test('refuses other hosts, foreign origins and non-JSON posts', async () => {
+  const f = await fixture();
+  const url = 'https://job-boards.greenhouse.io/acme/jobs/1';
+  const rebinding = await new Promise((resolve) => {
+    import('node:http').then(({ request }) => {
+      request({ host: '127.0.0.1', port: f.app.address().port, path: '/api/summary', headers: { Host: 'evil.example' } }, (res) => resolve(res.statusCode)).end();
+    });
+  });
+  assert.equal(rebinding, 403);
+  assert.equal((await f.call('/api/status', { url, status: 'Applied' }, { Origin: 'https://evil.example' })).status, 403);
+  const plain = await fetch(`${f.base}/api/status`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' });
+  assert.equal(plain.status, 415);
+  assert.equal(f.db.prepare('SELECT status FROM jobs WHERE url = ?').get(url).status, 'New');
+  f.close();
+});
+
+test('buildArgs only allows the three known tasks and validates their values', () => {
+  assert.deepEqual(buildArgs('discover', {}, config), ['discover']);
+  assert.deepEqual(buildArgs('describe', { limit: '25', all: true }, config), ['describe', '--limit', '25', '--all']);
+  assert.deepEqual(buildArgs('crawl', { url: 'https://my.greenhouse.io/jobs/search?query=SDET', maxJobs: '30', headless: true }, config), ['crawl', 'https://my.greenhouse.io/jobs/search?query=SDET', '--max-jobs', '30', '--headless']);
+  assert.throws(() => buildArgs('rm', {}, config), /Unknown task/);
+  assert.throws(() => buildArgs('describe', { limit: '0' }, config), /Limit/);
+  assert.throws(() => buildArgs('crawl', { url: 'javascript:alert(1)' }, config), /https/);
+  assert.throws(() => buildArgs('crawl', { url: 'https://example.com/jobs' }, config), /No crawler/);
+});
+
+test('runs one command at a time, streams its output, and records the result', async () => {
+  const f = await fixture();
+  const started = await f.call('/api/run', { task: 'describe', limit: 5 });
+  assert.equal(started.data.running, true);
+  assert.deepEqual(f.spawn.spawned[0].args.slice(0, 3), ['/proj/src/cli.js', 'describe', '--limit']);
+
+  const second = await f.call('/api/run', { task: 'discover' });
+  assert.equal(second.status, 409);
+
+  const { child } = f.spawn.spawned[0];
+  child.stdout.emit('data', Buffer.from('Fetched 1\nFetch'));
+  child.stdout.emit('data', Buffer.from('ed 2\n'));
+  child.emit('close', 0, null);
+
+  const done = (await f.call('/api/run')).data;
+  assert.equal(done.running, false);
+  assert.equal(done.result.code, 0);
+  assert.ok(done.lines.includes('Fetched 1') && done.lines.includes('Fetched 2') && done.lines.includes('Finished.'));
+  assert.equal((await f.call('/api/summary')).data.runs[0].task, 'describe');
+  assert.equal((await f.call('/api/run', { task: 'discover' })).data.running, true); // free again
+  f.close();
+});
+
+test('Stop ends the running command; stopping when idle is refused', async () => {
+  const f = await fixture();
+  assert.equal((await f.call('/api/run/stop', {})).status, 409);
+  await f.call('/api/run', { task: 'discover' });
+  await f.call('/api/run/stop', {});
+  assert.equal(f.spawn.spawned[0].child.killed, true);
+  const state = (await f.call('/api/run')).data;
+  assert.equal(state.running, false);
+  assert.equal(state.result.stopped, true);
+  f.close();
+});
+
+test('schedule: reads status, turns on with a time, turns off, and rejects bad actions', async () => {
+  const f = await fixture();
+  assert.deepEqual((await f.call('/api/schedule')).data, { on: false, time: '07:30', text: 'Daily discovery: OFF (time 07:30)\nLast run: none logged yet' });
+  const on = (await f.call('/api/schedule', { action: 'on', time: '06:15' })).data;
+  assert.equal(on.on, true);
+  assert.deepEqual(f.scheduleCalls.find((c) => c[0] === 'on'), ['on', '06:15']);
+  assert.equal((await f.call('/api/schedule', { action: 'off' })).data.on, false);
+  assert.equal((await f.call('/api/schedule', { action: 'reboot' })).status, 400);
+  f.close();
+});
+
+const SEARCH = 'https://my.greenhouse.io/jobs/search?query=SDET';
+
+test('saved searches: add, list, edit, reject bad ones, delete', async () => {
+  const f = await fixture();
+  assert.deepEqual((await f.call('/api/searches')).data, []);
+  const added = (await f.call('/api/searches', { url: SEARCH, maxJobs: '30' })).data;
+  assert.equal(added.length, 1);
+  assert.deepEqual({ label: added[0].label, maxJobs: added[0].maxJobs, url: added[0].url }, { label: 'SDET', maxJobs: 30, url: SEARCH });
+
+  assert.equal((await f.call('/api/searches', { url: SEARCH })).status, 400); // duplicate
+  assert.equal((await f.call('/api/searches', { url: 'https://example.com/jobs' })).status, 400); // no crawler
+  assert.equal((await f.call('/api/searches', { url: 'not a url' })).status, 400);
+  assert.equal((await f.call('/api/searches', { url: SEARCH + '2', maxJobs: '0' })).status, 400);
+
+  const edited = (await f.call('/api/searches', { id: added[0].id, url: SEARCH, label: 'QA search', maxJobs: 10 })).data;
+  assert.deepEqual({ label: edited[0].label, maxJobs: edited[0].maxJobs }, { label: 'QA search', maxJobs: 10 });
+  assert.deepEqual((await f.call('/api/searches/delete', { id: added[0].id })).data, []);
+  assert.equal((await f.call('/api/searches/delete', { id: 999 })).status, 404);
+  f.close();
+});
+
+test('run all saved searches crawls each in turn, one log, and stamps their last run', async () => {
+  const f = await fixture();
+  assert.equal((await f.call('/api/run', { task: 'searches' })).status, 400); // nothing saved
+  await f.call('/api/searches', { url: SEARCH, maxJobs: 5 });
+  await f.call('/api/searches', { url: 'https://my.greenhouse.io/jobs/search?query=QA', maxJobs: 7 });
+
+  assert.equal((await f.call('/api/run', { task: 'searches' })).data.label, '2 saved searches');
+  assert.equal(f.spawn.spawned.length, 1);
+  assert.deepEqual(f.spawn.spawned[0].args.slice(1, 5), ['crawl', SEARCH, '--max-jobs', '5']);
+  f.spawn.spawned[0].child.emit('close', 0, null);
+  assert.equal(f.spawn.spawned.length, 2); // the second starts only after the first ends
+  assert.deepEqual(f.spawn.spawned[1].args.slice(3, 5), ['--max-jobs', '7']);
+  assert.equal((await f.call('/api/run')).data.running, true);
+  f.spawn.spawned[1].child.emit('close', 0, null);
+
+  const done = (await f.call('/api/run')).data;
+  assert.equal(done.running, false);
+  assert.equal(done.result.code, 0);
+  assert.ok((await f.call('/api/searches')).data.every((s) => s.lastRunAt === NOW.toISOString()));
+  f.close();
+});
+
+test('a failing search is logged and the next one still runs; Stop skips the rest', async () => {
+  const f = await fixture();
+  await f.call('/api/searches', { url: SEARCH });
+  await f.call('/api/searches', { url: 'https://my.greenhouse.io/jobs/search?query=QA' });
+  await f.call('/api/run', { task: 'searches' });
+  f.spawn.spawned[0].child.emit('close', 1, null);
+  assert.equal(f.spawn.spawned.length, 2);
+  f.spawn.spawned[1].child.emit('close', 0, null);
+  const state = (await f.call('/api/run')).data;
+  assert.equal(state.result.code, 1);
+  assert.ok(state.lines.includes('Exited with code 1.'));
+
+  await f.call('/api/run', { task: 'searches' });
+  await f.call('/api/run/stop', {});
+  assert.equal(f.spawn.spawned.length, 3); // the stopped run's first search was killed; its second never started
+  assert.equal((await f.call('/api/run')).data.result.stopped, true);
+  f.close();
+});
+
+test('boards: add from a job-board URL, list with job counts, reject unsupported, remove', async () => {
+  const f = await fixture();
+  const added = (await f.call('/api/boards', { url: 'https://boards.greenhouse.io/acme' })).data;
+  assert.equal(added.added, 1);
+  assert.equal(added.boards[0].label, 'greenhouse/acme');
+  assert.equal(added.boards[0].openJobs, 2); // the two acme jobs already in the table
+  assert.equal((await f.call('/api/boards', { url: 'https://boards.greenhouse.io/acme' })).data.added, 0); // already there
+  assert.equal((await f.call('/api/boards', { url: 'https://example.com/careers' })).status, 400);
+  assert.equal((await f.call('/api/boards', { url: 'javascript:alert(1)' })).status, 400);
+  assert.deepEqual((await f.call('/api/boards/delete', { ats: 'greenhouse', region: '', slug: 'acme' })).data, []);
+  assert.equal((await f.call('/api/boards/delete', { ats: 'greenhouse', region: '', slug: 'acme' })).status, 404);
+  f.close();
+});
+
+/* ---------- applying: settings, spending and answer review ---------- */
+test('settings are validated, and the queue line only counts matching US jobs', async () => {
+  const { applyView, saveSettings } = await import('../src/ui.js');
+  const { openDb } = await import('../src/db.js');
+  const db = await openDb(':memory:');
+  assert.throws(() => saveSettings(db, { spendLimit: -1 }), /Spending limit/);
+  assert.throws(() => saveSettings(db, { model: 'gpt' }), /Model must be/);
+  const job = (n, title, region, description) => {
+    const url = `https://job-boards.greenhouse.io/acme/jobs/${n}`;
+    db.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES (?, 'greenhouse', 'acme', ?, ?, ?, 'x', 'x')`).run(url, title, region, url);
+    db.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, description);
+  };
+  job(1, 'Software Engineer', 'us', 'text');
+  job(2, 'Software Engineer', 'us', '');
+  job(3, 'Software Engineer', 'non_us', 'text');
+  job(4, 'Engineering Manager', 'us', 'text');
+  job(5, 'Software Engineer, Manager', 'us', 'text');
+  assert.equal(applyView(db).queueReady, 0);
+  saveSettings(db, { titleInclude: 'software engineer, c#', titleExclude: 'manager', spendLimit: 5 });
+  const view = applyView(db);
+  assert.deepEqual(view.settings.title_include, ['software engineer', 'c#']);
+  assert.equal(view.queueReady, 1);
+  assert.equal(view.queueNeedsDescription, 1);
+});
+
+test('reviewing an AI answer writes it to the bank as a normal entry', async () => {
+  const { pendingAnswers, reviewAnswer } = await import('../src/ui.js');
+  const { openDb } = await import('../src/db.js');
+  const db = await openDb(':memory:');
+  db.exec(`INSERT INTO applications (id, job_url, status, started_at) VALUES (1, 'u', 'applied', 'x')`);
+  const add = (id, question) => db.prepare(`INSERT INTO application_answers (id, application_id, question, answer, source, review, created_at) VALUES (?, 1, ?, 'AI text', 'ai', 'pending', 'x')`).run(id, question);
+  add(1, 'Why this role?');
+  add(2, 'Describe a project?');
+  add(3, 'A bad one?');
+  assert.equal(pendingAnswers(db).length, 3);
+  reviewAnswer(db, { id: 1, action: 'approve' });
+  reviewAnswer(db, { id: 2, action: 'correct', answer: 'My words' });
+  reviewAnswer(db, { id: 3, action: 'reject' });
+  assert.throws(() => reviewAnswer(db, { id: 2, action: 'correct', answer: ' ' }), /corrected answer/);
+  const bank = db.prepare('SELECT q, answer, data FROM answer_bank ORDER BY q').all();
+  assert.deepEqual(bank.map((r) => [r.q, r.answer]), [['Describe a project?', 'My words'], ['Why this role?', 'AI text']]);
+  assert.deepEqual(JSON.parse(bank[1].data).aliases, [globalThis.JAFMatch.normalize('Why this role?')]);
+  assert.equal(pendingAnswers(db).length, 0);
+});

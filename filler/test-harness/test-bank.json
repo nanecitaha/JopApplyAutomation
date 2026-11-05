@@ -1,0 +1,684 @@
+{
+ "version": 1,
+ "entries": {
+  "first_name": {
+   "id": "first_name",
+   "q": "First name",
+   "aliases": [
+    "first name",
+    "legal first name",
+    "given name",
+    "first"
+   ],
+   "notAliases": [],
+   "answer": "Testy",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "last_name": {
+   "id": "last_name",
+   "q": "Last name",
+   "aliases": [
+    "last name",
+    "legal last name",
+    "family name",
+    "surname",
+    "last"
+   ],
+   "notAliases": [],
+   "answer": "Tester",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "full_name": {
+   "id": "full_name",
+   "q": "Full name",
+   "aliases": [
+    "full name",
+    "name",
+    "legal name",
+    "your name",
+    "full legal name"
+   ],
+   "notAliases": [],
+   "answer": "Testy Tester",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "preferred_name": {
+   "id": "preferred_name",
+   "q": "Preferred name",
+   "aliases": [
+    "preferred name",
+    "preferred first name",
+    "nickname"
+   ],
+   "notAliases": [],
+   "answer": "Testy",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "email": {
+   "id": "email",
+   "q": "Email",
+   "aliases": [
+    "email",
+    "email address",
+    "e-mail",
+    "e-mail address"
+   ],
+   "notAliases": [],
+   "answer": "testy.tester@example.com",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "phone": {
+   "id": "phone",
+   "q": "Phone",
+   "aliases": [
+    "phone",
+    "phone number",
+    "mobile",
+    "mobile phone",
+    "mobile number",
+    "cell phone",
+    "telephone"
+   ],
+   "notAliases": [],
+   "answer": "5555550123",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "address": {
+   "id": "address",
+   "q": "Street address",
+   "aliases": [
+    "address",
+    "street address",
+    "address line 1",
+    "street"
+   ],
+   "notAliases": [],
+   "answer": "1 Test Street",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "city": {
+   "id": "city",
+   "q": "City",
+   "aliases": [
+    "city"
+   ],
+   "notAliases": [],
+   "answer": "Springfield",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "state": {
+   "id": "state",
+   "q": "State",
+   "aliases": [
+    "state",
+    "state province",
+    "province"
+   ],
+   "notAliases": [],
+   "answer": "California",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "zip": {
+   "id": "zip",
+   "q": "ZIP code",
+   "aliases": [
+    "zip",
+    "zip code",
+    "postal code",
+    "zip postal code"
+   ],
+   "notAliases": [],
+   "answer": "92614",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "country": {
+   "id": "country",
+   "q": "Country",
+   "aliases": [
+    "country",
+    "country of residence"
+   ],
+   "notAliases": [],
+   "answer": "United States",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "location": {
+   "id": "location",
+   "q": "Location (City, State)",
+   "aliases": [
+    "location",
+    "current location",
+    "city state",
+    "where are you located",
+    "location city",
+    "where are you currently located"
+   ],
+   "notAliases": [],
+   "answer": "Springfield, IL",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "linkedin": {
+   "id": "linkedin",
+   "q": "LinkedIn URL",
+   "aliases": [
+    "linkedin",
+    "linkedin profile",
+    "linkedin url",
+    "linkedin profile url"
+   ],
+   "notAliases": [],
+   "answer": "https://www.linkedin.com/in/testy-tester",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "github": {
+   "id": "github",
+   "q": "GitHub URL",
+   "aliases": [
+    "github",
+    "github url",
+    "github profile"
+   ],
+   "notAliases": [],
+   "answer": "https://github.com/testy-tester",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "website": {
+   "id": "website",
+   "q": "Website / portfolio",
+   "aliases": [
+    "website",
+    "portfolio",
+    "personal website",
+    "portfolio url",
+    "website url",
+    "other website"
+   ],
+   "notAliases": [],
+   "answer": "https://example.com",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "current_company": {
+   "id": "current_company",
+   "q": "Current company",
+   "aliases": [
+    "current company",
+    "current employer",
+    "most recent employer",
+    "company"
+   ],
+   "notAliases": [],
+   "answer": "Acme Corp",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "current_title": {
+   "id": "current_title",
+   "q": "Current job title",
+   "aliases": [
+    "current title",
+    "current job title",
+    "current job",
+    "job title",
+    "title"
+   ],
+   "notAliases": [],
+   "answer": "Senior Software Engineer",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "years_experience": {
+   "id": "years_experience",
+   "q": "Years of experience",
+   "aliases": [
+    "years of experience",
+    "how many years of experience do you have",
+    "total years of experience",
+    "years of professional experience"
+   ],
+   "notAliases": [],
+   "answer": "10",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "work_auth": {
+   "id": "work_auth",
+   "q": "Legally authorized to work in the US?",
+   "aliases": [
+    "are you legally authorized to work in the us",
+    "are you authorized to work in the us",
+    "legally authorized to work in the country",
+    "are you legally eligible to work in the us",
+    "work authorization"
+   ],
+   "notAliases": [],
+   "answer": "Yes",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "sponsorship": {
+   "id": "sponsorship",
+   "q": "Require visa sponsorship (now or future)?",
+   "aliases": [
+    "will you now or in the future require sponsorship for employment visa status",
+    "will you now or in the future require visa sponsorship",
+    "do you require visa sponsorship",
+    "do you require sponsorship",
+    "will you require sponsorship to work in the us",
+    "will you now or in the future require sponsorship to work in the us",
+    "will you now or in the future require employer sponsorship to work in the us",
+    "do you now or will you in the future require sponsorship for employment"
+   ],
+   "notAliases": [],
+   "answer": "No",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "over_18": {
+   "id": "over_18",
+   "q": "Are you 18 or older?",
+   "aliases": [
+    "are you at least 18 years of age",
+    "are you 18 years or older",
+    "are you over 18",
+    "are you eighteen years of age or older"
+   ],
+   "notAliases": [],
+   "answer": "Yes",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "relocate": {
+   "id": "relocate",
+   "q": "Willing to relocate?",
+   "aliases": [
+    "are you willing to relocate",
+    "willing to relocate",
+    "open to relocation"
+   ],
+   "notAliases": [],
+   "answer": "No",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "salary": {
+   "id": "salary",
+   "q": "Desired salary",
+   "aliases": [
+    "desired salary",
+    "salary expectations",
+    "expected salary",
+    "what are your salary expectations",
+    "desired compensation",
+    "expected compensation",
+    "compensation expectations"
+   ],
+   "notAliases": [],
+   "answer": "150000",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "start_date": {
+   "id": "start_date",
+   "q": "Earliest start date / notice period",
+   "aliases": [
+    "when can you start",
+    "earliest start date",
+    "notice period",
+    "available start date",
+    "start date"
+   ],
+   "notAliases": [],
+   "answer": "2 weeks",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "how_heard": {
+   "id": "how_heard",
+   "q": "How did you hear about us?",
+   "aliases": [
+    "how did you hear about us",
+    "how did you hear about this job",
+    "how did you find out about this job",
+    "source"
+   ],
+   "notAliases": [],
+   "answer": "LinkedIn",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "gender": {
+   "id": "gender",
+   "q": "Gender (EEO)",
+   "aliases": [
+    "gender",
+    "what is your gender",
+    "gender identity"
+   ],
+   "notAliases": [],
+   "answer": "Decline to self-identify",
+   "hints": [
+    "decline",
+    "prefer not",
+    "not wish",
+    "don't wish",
+    "do not wish",
+    "choose not",
+    "not to answer",
+    "not to disclose",
+    "not to self",
+    "i don't want",
+    "rather not"
+   ],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "hispanic": {
+   "id": "hispanic",
+   "q": "Hispanic/Latino (EEO)",
+   "aliases": [
+    "are you hispanic latino",
+    "hispanic latino",
+    "hispanic or latino"
+   ],
+   "notAliases": [],
+   "answer": "Decline to self-identify",
+   "hints": [
+    "decline",
+    "prefer not",
+    "not wish",
+    "don't wish",
+    "do not wish",
+    "choose not",
+    "not to answer",
+    "not to disclose",
+    "not to self",
+    "i don't want",
+    "rather not"
+   ],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "race": {
+   "id": "race",
+   "q": "Race/ethnicity (EEO)",
+   "aliases": [
+    "race",
+    "ethnicity",
+    "race ethnicity",
+    "please identify your race"
+   ],
+   "notAliases": [],
+   "answer": "Decline to self-identify",
+   "hints": [
+    "decline",
+    "prefer not",
+    "not wish",
+    "don't wish",
+    "do not wish",
+    "choose not",
+    "not to answer",
+    "not to disclose",
+    "not to self",
+    "i don't want",
+    "rather not"
+   ],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "veteran": {
+   "id": "veteran",
+   "q": "Veteran status (EEO)",
+   "aliases": [
+    "veteran status",
+    "protected veteran status",
+    "are you a protected veteran"
+   ],
+   "notAliases": [],
+   "answer": "Decline to self-identify",
+   "hints": [
+    "decline",
+    "prefer not",
+    "not wish",
+    "don't wish",
+    "do not wish",
+    "choose not",
+    "not to answer",
+    "not to disclose",
+    "not to self",
+    "i don't want",
+    "rather not"
+   ],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "disability": {
+   "id": "disability",
+   "q": "Disability status (EEO)",
+   "aliases": [
+    "disability status",
+    "do you have a disability",
+    "disability"
+   ],
+   "notAliases": [],
+   "answer": "Decline to self-identify",
+   "hints": [
+    "decline",
+    "prefer not",
+    "not wish",
+    "don't wish",
+    "do not wish",
+    "choose not",
+    "not to answer",
+    "not to disclose",
+    "not to self",
+    "i don't want",
+    "rather not"
+   ],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793644691999,
+   "updatedAt": 1793644691999
+  },
+  "school": {
+   "id": "school",
+   "q": "School / university",
+   "aliases": [
+    "school",
+    "school name",
+    "university",
+    "college",
+    "institution"
+   ],
+   "notAliases": [],
+   "answer": "",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793661814494,
+   "updatedAt": 1793661814494
+  },
+  "degree": {
+   "id": "degree",
+   "q": "Degree",
+   "aliases": [
+    "degree",
+    "highest degree",
+    "highest level of education",
+    "education level"
+   ],
+   "notAliases": [],
+   "answer": "",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793661814494,
+   "updatedAt": 1793661814494
+  },
+  "discipline": {
+   "id": "discipline",
+   "q": "Field of study",
+   "aliases": [
+    "discipline",
+    "field of study",
+    "major",
+    "area of study"
+   ],
+   "notAliases": [],
+   "answer": "",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793661814494,
+   "updatedAt": 1793661814494
+  },
+  "referred": {
+   "id": "referred",
+   "q": "Referred by an employee?",
+   "aliases": [
+    "were you referred by an employee",
+    "were you referred by a current employee",
+    "did someone refer you to this job",
+    "referral"
+   ],
+   "notAliases": [],
+   "answer": "",
+   "hints": [],
+   "verify": false,
+   "options": [],
+   "uses": 0,
+   "createdAt": 1793661814494,
+   "updatedAt": 1793661814494
+  }
+ }
+}

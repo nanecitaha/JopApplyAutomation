@@ -1,0 +1,6 @@
+node_modules/
+.DS_Store
+# Harness output: screenshots and browser profiles from real job pages
+test-harness/results/
+# Generated from the scraped jobs CSV
+jobs_by_platform.csv
