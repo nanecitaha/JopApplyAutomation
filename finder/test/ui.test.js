@@ -432,3 +432,20 @@ test('editing an answer saves it to the bank, but SSN and driver\'s license answ
   assert.equal(detail.answers[0].correctedAnswer, 'Yes');
   assert.equal(detail.answers[1].sensitive, true);
 });
+
+test('the app status comes from the launcher, and closing only works when the launcher runs it', async () => {
+  const { appStatus, requestClose } = await import('../src/ui.js');
+  const { existsSync, writeFileSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'app-status-'));
+  assert.deepEqual(appStatus(dir), { managed: false });
+  assert.throws(() => requestClose(dir), /started by hand/);
+  const now = Date.now();
+  writeFileSync(join(dir, 'app-status.json'), JSON.stringify({ updatedAt: now / 1000, services: [{ name: 'Server', pid: 5, state: 'running' }], checks: [] }));
+  assert.equal(appStatus(dir, now).services[0].pid, 5);
+  assert.equal(appStatus(dir, now).extensionSeenAt, null);
+  writeFileSync(join(dir, 'extension-seen'), '123');
+  assert.equal(appStatus(dir, now).extensionSeenAt, 123);
+  assert.equal(appStatus(dir, now + 60_000).managed, false); // a launcher that died long ago doesn't count
+  requestClose(dir, now);
+  assert.ok(existsSync(join(dir, 'app-close-request')));
+});

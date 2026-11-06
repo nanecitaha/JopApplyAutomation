@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""One app instead of two terminals: sets up what's missing, starts the servers, watches them, and closes them together.
+
+Double-click "Job Apply.command" to use it. For developers:
+    python3 launcher.py [--stop] [--no-browser] [--server-port N] [--dashboard-port N] [--data-dir DIR] [--config FILE]
+
+Standard library only, so it runs before anything is installed. macOS and Linux.
+"""
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import webbrowser
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+VENV_PYTHON = os.path.join(ROOT, 'server', 'venv', 'bin', 'python')
+MIN_NODE = (22, 13)
+POLL_SECONDS = 2
+MAX_RESTARTS = 3         # in RESTART_WINDOW: more than this means it's broken, and restarting forever hides that
+RESTART_WINDOW = 120
+STOP_GRACE_SECONDS = 6
+MAX_LOG_BYTES = 5_000_000
+LIBREOFFICE = '/Applications/LibreOffice.app/Contents/MacOS/soffice'
+
+
+def write_json(path, data):
+    """Written through a temp file, so the dashboard never reads half of it."""
+    tmp = f'{path}.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def port_in_use(port):
+    with socket.socket() as s:
+        s.settimeout(0.5)
+        return s.connect_ex(('127.0.0.1', port)) == 0
+
+
+def who_uses_port(port):
+    try:
+        out = subprocess.run(['lsof', '-nP', f'-iTCP:{port}', '-sTCP:LISTEN', '-Fpc'], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 'another program'
+    fields = dict((line[0], line[1:]) for line in out.splitlines() if line)
+    return f"{fields.get('c', 'another program')} (process {fields.get('p', '?')})" if fields else 'another program'
+
+
+class Service:
+    """One server: started in its own process group, so closing it also closes anything it started, such as a crawl's Chrome."""
+
+    def __init__(self, name, command, log_path, port=None, cwd=ROOT, env=None, clock=time.time):
+        self.name, self.command, self.log_path, self.port, self.cwd, self.env, self.clock = name, command, log_path, port, cwd, env or {}, clock
+        self.process = None
+        self.restarts = []
+        self.total_restarts = 0
+        self.failed = False
+        self.started_at = None
+
+    def start(self):
+        if os.path.exists(self.log_path) and os.path.getsize(self.log_path) > MAX_LOG_BYTES:
+            os.replace(self.log_path, f'{self.log_path}.old')
+        log = open(self.log_path, 'ab')
+        log.write(f'\n--- started {time.ctime()} ---\n'.encode())
+        log.flush()
+        self.process = subprocess.Popen(self.command, cwd=self.cwd, env={**os.environ, **self.env}, stdout=log, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL, start_new_session=True)
+        log.close()
+        self.started_at = self.clock()
+
+    def running(self):
+        return self.process is not None and self.process.poll() is None
+
+    def check(self):
+        """Restarts it if it died. Returns a message if something happened."""
+        if self.failed or self.running():
+            return None
+        code = self.process.returncode
+        now = self.clock()
+        self.restarts = [t for t in self.restarts if now - t < RESTART_WINDOW]
+        if len(self.restarts) >= MAX_RESTARTS:
+            self.failed = True
+            return f'{self.name} keeps stopping (code {code}), so it was left off. See {self.log_path}'
+        self.restarts.append(now)
+        self.total_restarts += 1
+        self.start()
+        return f'{self.name} stopped (code {code}) and was restarted.'
+
+    def signal_group(self, sig):
+        if self.process is None:
+            return
+        try:
+            os.killpg(self.process.pid, sig)  # the process leads its own group, so its children are included
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def group_alive(self):
+        if self.process is None:
+            return False
+        try:
+            os.killpg(self.process.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def status(self):
+        state = 'failed' if self.failed else 'running' if self.running() else 'stopped'
+        return {'name': self.name, 'pid': self.process.pid if self.process else None, 'state': state, 'port': self.port,
+                'restarts': self.total_restarts, 'startedAt': self.started_at, 'log': self.log_path}
+
+
+def stop_all(services, sleep=time.sleep, grace=STOP_GRACE_SECONDS):
+    """Asks everything to stop, then forces whatever is left. Returns the names that had to be forced."""
+    for service in services:
+        service.signal_group(signal.SIGTERM)
+    deadline = time.time() + grace
+    while time.time() < deadline and any(s.group_alive() for s in services):
+        for service in services:
+            if service.process is not None:
+                service.process.poll()  # reap it, or it counts as alive forever
+        sleep(0.1)
+    forced = [s.name for s in services if s.group_alive()]
+    for service in services:
+        if service.group_alive():
+            service.signal_group(signal.SIGKILL)
+    for service in services:
+        if service.process is not None:
+            try:
+                service.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+    return forced
+
+
+class Lock:
+    """Only one copy at a time. A lock left by a crash, whose process is gone, doesn't count."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def holder(self):
+        try:
+            with open(self.path, encoding='utf-8') as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return data if pid_alive(data.get('pid', -1)) else None
+
+    def take(self, **extra):
+        write_json(self.path, {'pid': os.getpid(), **extra})
+
+    def release(self):
+        try:
+            os.remove(self.path)
+        except FileNotFoundError:
+            pass
+
+
+def tell(message, dialog):
+    """In the terminal, and in a dialog when someone double-clicked and may not be looking at a terminal."""
+    print(message, flush=True)
+    if dialog and sys.platform == 'darwin':
+        text = message.replace('\\', '\\\\').replace('"', '\\"')
+        subprocess.run(['osascript', '-e', f'display dialog "{text}" with title "Job Apply" buttons {{"OK"}} default button "OK"'], capture_output=True, check=False)
+
+
+def node_problem():
+    node = shutil.which('node')
+    if not node:
+        return 'Node.js is not installed. Install the LTS version from https://nodejs.org and open this again.'
+    try:
+        version = subprocess.run([node, '-v'], capture_output=True, text=True, timeout=10).stdout.strip().lstrip('v').split('.')
+        if tuple(int(v) for v in version[:2]) < MIN_NODE:
+            return f'Node.js is too old ({".".join(version)}). Install the LTS version from https://nodejs.org and open this again.'
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 'Node.js could not be checked. Install the LTS version from https://nodejs.org and open this again.'
+    return None
+
+
+def first_run_setup():
+    """Installs what's missing. Later runs skip all of it."""
+    if not os.path.exists(VENV_PYTHON):
+        print('First run: setting up Python. This takes a minute or two...', flush=True)
+        subprocess.run([sys.executable, '-m', 'venv', os.path.join(ROOT, 'server', 'venv')], check=True)
+    requirements = os.path.join(ROOT, 'server', 'requirements.txt')
+    stamp = os.path.join(ROOT, 'server', 'venv', '.requirements-installed')
+    if not os.path.exists(stamp) or os.path.getmtime(stamp) < os.path.getmtime(requirements):
+        print('Installing Python packages...', flush=True)
+        subprocess.run([VENV_PYTHON, '-m', 'pip', 'install', '-q', '-r', requirements], check=True)
+        with open(stamp, 'w', encoding='utf-8'):
+            pass
+    if not os.path.isdir(os.path.join(ROOT, 'finder', 'node_modules')):
+        print('Installing the job finder...', flush=True)
+        subprocess.run(['npm', 'ci', '--silent'], cwd=os.path.join(ROOT, 'finder'), check=True)
+    os.makedirs(os.path.join(ROOT, 'private'), exist_ok=True)
+    config = os.path.join(ROOT, 'private', 'config.json')
+    if not os.path.exists(config):
+        shutil.copy(os.path.join(ROOT, 'config.example.json'), config)
+
+
+def setup_checks(config_path):
+    """What's still missing for applying to work. Shown on the dashboard, so nobody has to read a log."""
+    with open(config_path, encoding='utf-8') as f:
+        config = json.load(f)
+    def resolve(key):
+        value = config.get(key) or ''
+        return value if os.path.isabs(value) else os.path.join(ROOT, value)
+    env_file = os.path.join(ROOT, 'private', '.env')
+    has_key = bool(os.environ.get('ANTHROPIC_API_KEY'))
+    if os.path.exists(env_file):
+        with open(env_file, encoding='utf-8') as f:
+            has_key = has_key or any(line.strip().startswith('ANTHROPIC_API_KEY=') and line.split('=', 1)[1].strip() for line in f)
+    return [
+        {'name': 'Resume template', 'ok': os.path.exists(resolve('template_path')), 'help': f"Add it at {config.get('template_path')}"},
+        {'name': 'Backup resume', 'ok': os.path.exists(resolve('backup_resume_path')), 'help': f"Add it at {config.get('backup_resume_path')}"},
+        {'name': 'Anthropic API key', 'ok': has_key, 'help': 'Add ANTHROPIC_API_KEY=your-key to private/.env, then close and reopen the app'},
+        {'name': 'LibreOffice (makes PDFs)', 'ok': os.path.exists(LIBREOFFICE) or bool(shutil.which('soffice')), 'help': 'Install it from https://www.libreoffice.org'},
+    ]
+
+
+def wait_for_ports(services, timeout=45, sleep=time.sleep):
+    """Returns the services not answering yet when time ran out."""
+    deadline = time.time() + timeout
+    waiting = [s for s in services if s.port]
+    while waiting and time.time() < deadline:
+        waiting = [s for s in waiting if not port_in_use(s.port)]
+        if waiting:
+            sleep(0.25)
+    return waiting
+
+
+def is_our_process(pid):
+    """Process numbers get reused, so a number alone isn't proof. Its command must be one of this project's servers."""
+    try:
+        command = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return os.path.join(ROOT, 'server', 'server.py') in command or os.path.join(ROOT, 'finder', 'src', 'cli.js') in command
+
+
+def stop_leftovers(status_path, sleep=time.sleep):
+    """If the launcher was killed outright, its servers are still running and would block the ports. Returns how many it stopped."""
+    try:
+        with open(status_path, encoding='utf-8') as f:
+            pids = [s['pid'] for s in json.load(f).get('services', []) if s.get('pid')]
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    ours = [pid for pid in pids if pid_alive(pid) and is_our_process(pid)]
+    for pid in ours:
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for _ in range(40):
+        if not any(pid_alive(pid) and is_our_process(pid) for pid in ours):
+            break
+        sleep(0.1)
+    return len(ours)
+
+
+def show_extension_help(data_dir):
+    """Chrome no longer lets a program install an unpacked extension, so this is the one step a person does, once."""
+    if os.path.exists(os.path.join(data_dir, 'extension-seen')) or sys.platform != 'darwin':
+        return False
+    subprocess.run(['open', '-a', 'Google Chrome', 'chrome://extensions'], capture_output=True, check=False)
+    subprocess.run(['open', '-R', os.path.join(ROOT, 'filler', 'manifest.json')], capture_output=True, check=False)
+    print('\nOne setup step: in Chrome, on the Extensions page that just opened:\n'
+          '  1. Turn on Developer mode, at the top right.\n'
+          '  2. Click "Load unpacked" and choose the "filler" folder shown in Finder.\n'
+          '  3. Click the extension icon to open its side panel.\n'
+          'Chrome remembers it, so this is only needed once.\n', flush=True)
+    return True
+
+
+def stop_running(lock):
+    holder = lock.holder()
+    if not holder:
+        print('Job Apply is not running.')
+        return 0
+    os.kill(holder['pid'], signal.SIGTERM)
+    for _ in range(int((STOP_GRACE_SECONDS + 5) / 0.2)):
+        if not pid_alive(holder['pid']):
+            print('Job Apply is closed.')
+            return 0
+        time.sleep(0.2)
+    print('Job Apply did not close in time.')
+    return 1
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Start, watch and close Job Apply.')
+    parser.add_argument('--stop', action='store_true', help='close the running app')
+    parser.add_argument('--no-browser', action='store_true', help="don't open anything or show dialogs")
+    parser.add_argument('--server-port', type=int, default=5070)
+    parser.add_argument('--dashboard-port', type=int, default=4173)
+    parser.add_argument('--data-dir', default=os.path.join(ROOT, 'data'))
+    parser.add_argument('--config', default=os.path.join(ROOT, 'private', 'config.json'))
+    args = parser.parse_args(argv)
+    dialog = not args.no_browser
+
+    data_dir = os.path.abspath(args.data_dir)
+    os.makedirs(os.path.join(data_dir, 'logs'), exist_ok=True)
+    lock = Lock(os.path.join(data_dir, 'app.lock'))
+    status_path = os.path.join(data_dir, 'app-status.json')
+    close_request = os.path.join(data_dir, 'app-close-request')
+    dashboard_url = f'http://127.0.0.1:{args.dashboard_port}/'
+
+    if args.stop:
+        return stop_running(lock)
+
+    holder = lock.holder()
+    if holder:
+        print('Job Apply is already running. Opening it.')
+        if not args.no_browser:
+            webbrowser.open(holder.get('url', dashboard_url))
+        return 0
+
+    problem = node_problem()
+    if problem:
+        tell(problem, dialog)
+        return 1
+    try:
+        first_run_setup()
+    except (OSError, subprocess.SubprocessError) as e:
+        tell(f'Setup could not finish: {e}. Check your internet connection and try again.', dialog)
+        return 1
+
+    stop_leftovers(status_path)
+    for name, port in (('The server', args.server_port), ('The dashboard', args.dashboard_port)):
+        if port_in_use(port):
+            tell(f'{name} needs port {port}, but {who_uses_port(port)} is using it. Close that program, then open Job Apply again.', dialog)
+            return 1
+
+    lock.take(url=dashboard_url)
+    try:
+        os.remove(close_request)
+    except FileNotFoundError:
+        pass
+    logs = os.path.join(data_dir, 'logs')
+    services = [
+        Service('Server', [VENV_PYTHON, os.path.join(ROOT, 'server', 'server.py')], os.path.join(logs, 'server.log'), port=args.server_port,
+                env={'PORT': str(args.server_port), 'JOB_APPLY_CONFIG': os.path.abspath(args.config), 'PYTHONUNBUFFERED': '1'}),
+        Service('Dashboard', ['node', os.path.join(ROOT, 'finder', 'src', 'cli.js'), 'ui', '--no-open', '--port', str(args.dashboard_port), '--db', os.path.join(data_dir, 'jobs.db')],
+                os.path.join(logs, 'dashboard.log'), port=args.dashboard_port, cwd=os.path.join(ROOT, 'finder'), env={'NODE_NO_WARNINGS': '1'}),
+    ]
+
+    stopping = {'reason': None}
+    def request_stop(signum, _frame):
+        stopping['reason'] = signal.Signals(signum).name
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, request_stop)  # Ctrl+C, the Stop script, or the terminal window being closed
+
+    started = time.time()
+    def publish():
+        write_json(status_path, {'pid': os.getpid(), 'startedAt': started, 'updatedAt': time.time(), 'url': dashboard_url,
+                                 'services': [s.status() for s in services], 'checks': setup_checks(args.config)})
+
+    try:
+        for service in services:
+            service.start()
+        publish()
+        slow = wait_for_ports(services)
+        if slow:
+            print(f"Still waiting for: {', '.join(s.name for s in slow)}. Its log is in {logs}", flush=True)
+        else:
+            print(f'Job Apply is running at {dashboard_url}\nLeave this window open. Use "Close app" on the dashboard, or press Ctrl+C here, to close it.', flush=True)
+        if not args.no_browser:
+            webbrowser.open(dashboard_url)
+            show_extension_help(data_dir)
+
+        while not stopping['reason'] and not os.path.exists(close_request):
+            for service in services:
+                message = service.check()
+                if message:
+                    print(f'{time.strftime("%H:%M:%S")} {message}', flush=True)
+            publish()
+            time.sleep(POLL_SECONDS)
+    finally:
+        print('Closing Job Apply...', flush=True)
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)  # a second Ctrl+C mustn't leave things half closed
+        forced = stop_all(services)
+        if forced:
+            print(f"Had to force these closed: {', '.join(forced)}", flush=True)
+        for path in (status_path, close_request):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+        lock.release()
+        print('Job Apply is closed. You can close this window.', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

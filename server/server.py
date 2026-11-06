@@ -3,6 +3,7 @@ import json
 import uuid
 import re
 import subprocess
+import time
 from flask import Flask, g, request, jsonify, send_file
 from flask_cors import CORS
 from docx import Document
@@ -60,12 +61,27 @@ def close_db(_):
     if conn is not None:
         conn.close()
 
+_extension_noted_at = 0
+
+def note_extension_seen():
+    """So the dashboard can say whether the extension is set up. Written at most once a minute."""
+    global _extension_noted_at
+    now = time.time()
+    if now - _extension_noted_at > 60:
+        _extension_noted_at = now
+        path = os.path.join(os.path.dirname(DB_PATH), 'extension-seen')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as f:
+            f.write(str(now))
+
 @app.before_request
 def only_the_extension():
     host = (request.host or '').rsplit(':', 1)[0]
     origin = request.headers.get('Origin', '')
     if host not in LOCAL_HOSTS or (origin and not origin.startswith('chrome-extension://')):
         return jsonify({"error": "Forbidden"}), 403
+    if origin:
+        note_extension_seen()
 
 def sanitize_filename(name):
     return re.sub(r'[<>:"/\\|?*]', '', name).strip().replace(" ", "_")

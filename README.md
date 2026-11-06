@@ -18,6 +18,7 @@ Paths below are relative to this folder.
 | Folder | What it is |
 |---|---|
 | `finder/` | Node: finds jobs and runs the dashboard. Written to be moved to Python later. |
+| `launcher.py` | Starts, watches and closes everything. `Job Apply.command` and `Close Job Apply.command` run it. |
 | `server/` | Python (Flask): queue, batches, resume, AI, answer bank. |
 | `filler/` | Chrome extension: side panel, form filling, Manual/Auto switch. |
 | `db/schema.sql` | The tables. Both Node and Python read this file. |
@@ -27,27 +28,23 @@ Paths below are relative to this folder.
 
 ## Setup
 
-Needs Node 22.13+, Python 3.10+, Chrome and LibreOffice (for PDFs; the path in `server/server.py` is for macOS).
+You need Python 3, Node.js 22.13 or newer, Google Chrome and LibreOffice (it makes the PDFs). The app runs on macOS. Its launcher should also work on Linux, but that hasn't been tested, and Windows isn't supported yet.
 
-```bash
-cd finder && npm ci && cd ..
-python3 -m venv server/venv
-server/venv/bin/pip install -r server/requirements.txt
-mkdir -p private && cp config.example.json private/config.json
-```
+Double-click **Job Apply**. The first time, it installs what it needs, which takes a few minutes.
 
-Then add your own files to `private/`:
+The dashboard then lists what's still missing at the top:
 
-| File | What |
+| File in `private/` | What |
 |---|---|
-| `config.json` | Set `file_name`. Paths are relative to this folder. |
 | `Template.docx` | Your resume with `{{JOB_DETAILS}}` where the tech stack goes. |
 | `resume-backup.pdf` | Your general resume. Used when tailoring fails, and it's what the AI reads about you. |
 | `.env` | `ANTHROPIC_API_KEY=your-key` |
 | `answer-style.md` | Optional. Samples of your writing, so AI answers sound like you. |
 | `answer-bank.json` | Optional. Load it with `server/venv/bin/python server/import_bank.py private/answer-bank.json`. |
 
-Load the extension: `chrome://extensions` → Developer mode → Load unpacked → the `filler` folder.
+`private/config.json` is created for you. Set `file_name` in it to your resume's file name.
+
+**The extension is one step you do yourself, once.** Chrome doesn't let programs install an unpacked extension. The first start opens `chrome://extensions` and shows the folder: turn on Developer mode, click **Load unpacked**, and choose `filler`. Chrome remembers it. The dashboard's setup list clears this item once the side panel has been opened.
 
 ## Setting up for a new person
 
@@ -61,7 +58,18 @@ Each person's answers differ, so nothing carries over. **Whoever sets this up, i
 
 ## Running
 
-Two terminals, from this folder:
+**Start:** double-click **Job Apply**. It starts the server and dashboard, opens the dashboard, and restarts anything that crashes. If something keeps crashing, it stops trying and the dashboard shows that. Keep its window open.
+
+**Close:** use one of these. Each one also stops anything the app started, such as a running search:
+- **Close app** at the top of the dashboard
+- double-click **Close Job Apply**
+- press Ctrl+C in the app's window, or close that window
+
+Logs are in `data/logs/`. Opening it a second time just brings up the dashboard.
+
+If it says a port is in use, another program has it, most often servers started by hand. Close that program and open Job Apply again.
+
+**For developers:** `launcher.py --help` lists the options. To run the parts by hand:
 
 ```bash
 PORT=5070 server/venv/bin/python server/server.py
@@ -70,8 +78,6 @@ PORT=5070 server/venv/bin/python server/server.py
 ```bash
 cd finder && npm run ui
 ```
-
-The dashboard opens at http://127.0.0.1:4173/.
 
 **First time on Greenhouse search:** sign in once, in the window this opens, then quit that Chrome.
 
@@ -131,6 +137,10 @@ Form and job text comes from other people's sites and may try to instruct the AI
 - Every answer is checked before use: exact option match, length limit, no links or emails that aren't yours, no markup, and no claim that a person wrote it or that no AI was used.
 
 ## Tests
+
+```bash
+python3 -m unittest test_launcher
+```
 
 ```bash
 cd finder && npm test

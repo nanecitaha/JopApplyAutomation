@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,29 @@ import '../../filler/lib/match.js'; // the filler's question normalizer, so appr
 const PAGE = join(dirname(fileURLToPath(import.meta.url)), 'ui.html');
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const PAGE_LIMIT = 200;
+
+// The launcher writes its status beside the database, and watches for a request to close there.
+const STALE_AFTER_MS = 15_000;
+export function appStatus(dataDir, now = Date.now()) {
+  let status;
+  try {
+    status = JSON.parse(readFileSync(join(dataDir, 'app-status.json'), 'utf8'));
+  } catch {
+    return { managed: false };
+  }
+  if (now - status.updatedAt * 1000 > STALE_AFTER_MS) return { managed: false };
+  let extensionSeenAt = null;
+  try {
+    extensionSeenAt = Number(readFileSync(join(dataDir, 'extension-seen'), 'utf8')) || null;
+  } catch { /* not set up yet */ }
+  return { managed: true, ...status, extensionSeenAt };
+}
+
+export function requestClose(dataDir, now = Date.now()) {
+  if (!appStatus(dataDir, now).managed) throw fail(409, 'This dashboard was started by hand, so close it from its terminal.');
+  writeFileSync(join(dataDir, 'app-close-request'), new Date(now).toISOString());
+  return { closing: true };
+}
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const hostnameOf = (value) => {
@@ -377,6 +400,8 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
       return boardsView(db);
     },
     'POST /api/run/stop': () => runner.stop(),
+    'GET /api/app': () => appStatus(dirname(config.dbPath ?? '.')),
+    'POST /api/app/close': () => requestClose(dirname(config.dbPath ?? '.')),
     'GET /api/apply': () => applyView(db),
     'POST /api/settings': ({ body }) => saveSettings(db, body),
     'GET /api/applications': ({ query }) => listApplications(db, query),

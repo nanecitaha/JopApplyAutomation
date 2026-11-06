@@ -94,6 +94,14 @@
   <div class="row" id="schedule" aria-label="Daily discovery schedule"></div>
 </header>
 <main>
+  <section class="panel" id="app-box" hidden>
+    <div class="row" style="justify-content:space-between">
+      <div class="row" id="app-services"></div>
+      <button class="btn ghost" id="app-close">Close app</button>
+    </div>
+    <div id="app-setup"></div>
+  </section>
+
   <section><div class="tiles" id="tiles"></div></section>
 
   <details class="panel" data-section="apply" open>
@@ -663,6 +671,27 @@ async function renderSchedule() {
     info.error && el('span', { class: 'err' }, info.error));
 }
 
+/* ---------- the app: what's running, what's missing, and closing it ---------- */
+let appClosing = false;
+async function loadApp() {
+  const app = await api('/api/app');
+  $('#app-box').hidden = !app.managed;
+  if (!app.managed) return;
+  fill($('#app-services'), app.services.map((s) => el('span', { title: `Log: ${s.log}` },
+    el('span', { class: `dot${s.state === 'running' ? ' on' : ''}` }),
+    `${s.name}: ${s.state === 'running' ? `running (process ${s.pid})` : s.state === 'failed' ? 'keeps stopping, see its log' : 'restarting'}${s.restarts ? `, restarted ${s.restarts}x` : ''}`)));
+  const missing = app.checks.filter((c) => !c.ok);
+  if (!app.extensionSeenAt) missing.push({ name: 'Filler extension', help: 'In chrome://extensions, turn on Developer mode, click Load unpacked and choose the filler folder, then open its side panel' });
+  fill($('#app-setup'), missing.length ? el('div', { style: 'margin-top:10px' }, el('b', {}, 'Still needed to apply:'),
+    el('ul', { style: 'margin:4px 0 0' }, missing.map((c) => el('li', {}, `${c.name}: ${c.help}`)))) : null);
+}
+$('#app-close').addEventListener('click', attempt(async () => {
+  if (!confirm('Close Job Apply? This stops the server, the dashboard and any running search. Finish or stop any batch in the filler panel first.')) return;
+  appClosing = true;
+  await api('/api/app/close', {});
+  document.body.replaceChildren(el('main', {}, el('section', { class: 'panel' }, el('h1', {}, 'Job Apply is closed'), el('p', { class: 'muted' }, 'You can close this tab. Open "Job Apply" again to start it.'))));
+}));
+
 /* ---------- collapsible sections, remembered in this browser ---------- */
 function readSections() { try { return JSON.parse(localStorage.getItem('sections')) || {}; } catch { return {}; } }
 const sectionState = readSections();
@@ -688,10 +717,12 @@ $('#next').addEventListener('click', () => { offset += PAGE_SIZE; loadJobs(); })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#detail').hidden = true; });
 
 (async function init() {
-  await attempt(async () => { await Promise.all([loadSummary(), loadJobs(), renderSchedule(), loadSearches(), loadBoards(), loadApply(), loadApplications(), loadReview()]); })();
+  await attempt(async () => { await Promise.all([loadSummary(), loadJobs(), renderSchedule(), loadSearches(), loadBoards(), loadApply(), loadApplications(), loadReview(), loadApp()]); })();
   let tick = 0;
   const loop = async () => {
+    if (appClosing) return;
     try {
+      loadApp();
       const running = await refreshRun();
       if (!running && ++tick % 8 === 0) { loadSummary(); loadApply(); loadApplications(); loadReview(); }
     } catch { /* the server went away; keep trying */ }
