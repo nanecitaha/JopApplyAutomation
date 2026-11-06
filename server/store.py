@@ -15,6 +15,8 @@ DEFAULT_SETTINGS = {
     'ai_model': 'claude-haiku-5-5',
     'daily_limit': 50,
     'per_company_daily_limit': 2,
+    'skip_citizen_required': False,    # set per person: see "Setting up for a new person" in the README
+    'skip_clearance_required': False,
     'standard_answers': '',       # your positions, in your words; the AI applies them to similar questions
 }
 
@@ -86,19 +88,41 @@ def save_tech_stack(conn, job_url, stack):
     conn.commit()
 
 
-# Jobs only U.S. citizens can get. "Citizens or permanent residents" isn't one of them, because a green card qualifies.
-CITIZEN_ONLY = re.compile(r"(must|required to|need to|have to) (be|hold|have) (a |an )?(u\.?s\.?|united states) citizen|(u\.?s\.?|united states) citizen(s|ship)?( status)? (is |are )?(required|only|needed|mandatory)|requires? (u\.?s\.?|united states) citizenship|(only|exclusively) (u\.?s\.?|united states) citizens", re.I)
-MAYBE = re.compile(r'\b(may|might|certain|some|could|preferred)\b', re.I)
-GREEN_CARD_OK = re.compile(r'permanent resident|green card|lawful(ly)? resident|\blpr\b', re.I)
+# Jobs some applicants can't get. Each person sets whether these apply to them, on the dashboard.
+with open(os.path.join(ROOT, 'db', 'job-rules.json'), encoding='utf-8') as f:
+    _RULES = {k: re.compile(v, re.I) for k, v in json.load(f).items() if not k.startswith('_')}
+
+
+def _sentences(text):
+    return re.split(r'(?<=[.!?\n])\s+', re.sub(r'\bU\.S\.(A\.)?', 'US', text or ''))
 
 
 def requires_citizenship(text):
-    """The sentence that limits this job to citizens, or None."""
-    # "U.S." would otherwise end the sentence. "Certain programs may require..." isn't a limit on this job.
-    plain = re.sub(r'\bU\.S\.(A\.)?', 'US', text or '')
-    for sentence in re.split(r'(?<=[.!?\n])\s+', plain):
-        if CITIZEN_ONLY.search(sentence) and not GREEN_CARD_OK.search(sentence) and not MAYBE.search(sentence):
+    """The sentence that limits this job to citizens, or None. "Citizens or permanent residents" doesn't count."""
+    for sentence in _sentences(text):
+        if _RULES['citizen'].search(sentence) and not _RULES['citizen_exception'].search(sentence) and not _RULES['maybe'].search(sentence):
             return sentence.strip()[:200]
+    return None
+
+
+def requires_clearance(text):
+    """The sentence that requires a security clearance, or None. "A clearance is a plus" doesn't count."""
+    for sentence in _sentences(text):
+        if _RULES['clearance'].search(sentence) and not _RULES['maybe'].search(sentence):
+            return sentence.strip()[:200]
+    return None
+
+
+def skip_reason(settings, text):
+    """Why this person's settings rule out a job with this text, or None."""
+    if settings.get('skip_citizen_required'):
+        sentence = requires_citizenship(text)
+        if sentence:
+            return f'U.S. citizens only: {sentence}'
+    if settings.get('skip_clearance_required'):
+        sentence = requires_clearance(text)
+        if sentence:
+            return f'Security clearance required: {sentence}'
     return None
 
 
@@ -130,7 +154,7 @@ def queue_stats(conn):
         WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply')
           AND j.ats IN ({placeholders}) AND j.apply_url LIKE 'http%'""", QUEUE_ATS).fetchall()
     matching = [r for r in rows if title_matches(r['title'], settings['title_include'], settings['title_exclude'])]
-    ready = [r for r in matching if r['description'] and not requires_citizenship(r['description'])]
+    ready = [r for r in matching if r['description'] and not skip_reason(settings, r['description'])]
     ready.sort(key=lambda r: (r['status'] != 'ReadyToApply', r['first_seen']))
     waiting = [r for r in matching if not r['description']]
     return {'ready': ready, 'waiting_description': len(waiting), 'settings': settings,

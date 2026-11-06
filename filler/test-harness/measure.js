@@ -7,7 +7,7 @@ const M = globalThis.JAFMatch;
 const questions = require(path.resolve(questionsFile));
 const bank = require(path.resolve(bankFile)).entries;
 
-const SENSITIVE = /social security|\bssn\b|date of birth|birth ?date|\bdob\b|driver'?s licen[cs]e|passport/i;
+const SENSITIVE = M.SENSITIVE;
 const CHOICE = new Set(['select', 'radio', 'buttons', 'checkbox']);
 const rows = {};
 const unmatched = {};

@@ -343,10 +343,92 @@ test('Crawl and Discover fetch descriptions afterwards, and Describe alone does 
   f.close();
 });
 
-test('the queue line leaves out citizen-only jobs, with the same rule as the server', async () => {
-  const { requiresCitizenship } = await import('../src/ui.js');
+test('citizen and clearance limits use the same rules as the server, and follow each person\'s settings', async () => {
+  const { applyView, requiresCitizenship, requiresClearance, saveSettings } = await import('../src/ui.js');
+  const { openDb } = await import('../src/db.js');
   assert.ok(requiresCitizenship('Great job. You must be a U.S. citizen.'));
-  assert.ok(requiresCitizenship('This position requires U.S. citizenship pursuant to a contract.'));
   assert.ok(!requiresCitizenship('Applicants must be U.S. citizens or permanent residents.'));
+  assert.ok(requiresClearance('Must have an active TS/SCI clearance.'));
+  assert.ok(!requiresClearance('A security clearance is a plus.'));
   assert.ok(!requiresCitizenship(null));
+  const db = await openDb(':memory:');
+  const job = (n, description) => {
+    const url = `https://job-boards.greenhouse.io/acme/jobs/${n}`;
+    db.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES (?, 'greenhouse', 'acme', 'Software Engineer', 'us', ?, 'x', 'x')`).run(url, url);
+    db.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, description);
+  };
+  job(1, 'Plain job.');
+  job(2, 'You must be a U.S. citizen.');
+  job(3, 'Must have an active TS/SCI clearance.');
+  saveSettings(db, { titleInclude: 'software engineer' });
+  assert.equal(applyView(db).queueReady, 3);
+  saveSettings(db, { skipCitizen: true });
+  assert.equal(applyView(db).queueReady, 2);
+  saveSettings(db, { skipClearance: true });
+  assert.equal(applyView(db).queueReady, 1);
+});
+
+/* ---------- editing answers and reapplying ---------- */
+async function applicationFixture(appStatus, jobStatus, { description = 'text', title = 'Software Engineer' } = {}) {
+  const { openDb: open } = await import('../src/db.js');
+  const { saveSettings } = await import('../src/ui.js');
+  const db = await open(':memory:');
+  saveSettings(db, { titleInclude: 'software engineer' });
+  db.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen, status) VALUES ('u', 'greenhouse', 'a', ?, 'us', 'u', 'x', 'x', ?)`).run(title, jobStatus);
+  db.prepare("INSERT INTO job_details (url, description) VALUES ('u', ?)").run(description);
+  db.prepare(`INSERT INTO applications (id, job_url, company, status, started_at) VALUES (1, 'u', 'Acme', ?, 'x')`).run(appStatus);
+  return db;
+}
+
+test('reapply puts a job first in the queue, but never one that may already be sent', async () => {
+  const { applicationDetail, listApplications, reapply } = await import('../src/ui.js');
+  for (const [app, job] of [['needs_human', 'NeedsHuman'], ['skipped', 'Skipped'], ['abandoned', 'New']]) {
+    const db = await applicationFixture(app, job);
+    assert.equal(applicationDetail(db, 1).canReapply, true, app);
+    reapply(db, { id: 1 });
+    assert.equal(db.prepare("SELECT status FROM jobs WHERE url = 'u'").get().status, 'ReadyToApply');
+    assert.equal(listApplications(db, new URLSearchParams())[0].canReapply, false);
+  }
+  for (const [app, job] of [['applied', 'Applied'], ['unconfirmed', 'Unconfirmed'], ['submitting', 'Unconfirmed'], ['needs_human', 'Applied'], ['needs_human', 'Unconfirmed']]) {
+    const db = await applicationFixture(app, job);
+    assert.equal(applicationDetail(db, 1).canReapply, false, `${app}/${job}`);
+    assert.throws(() => reapply(db, { id: 1 }), /already be with the employer/);
+    assert.equal(db.prepare("SELECT status FROM jobs WHERE url = 'u'").get().status, job);
+  }
+});
+
+test('reapply reopens a closed job, refuses citizen-only ones, and warns when batches would ignore it', async () => {
+  const { reapply } = await import('../src/ui.js');
+  const closed = await applicationFixture('closed', 'New');
+  closed.exec("UPDATE jobs SET closed_at = 'x'");
+  reapply(closed, { id: 1 });
+  assert.equal(closed.prepare("SELECT closed_at FROM jobs WHERE url = 'u'").get().closed_at, null);
+  const citizen = await applicationFixture('skipped', 'Skipped', { description: 'You must be a U.S. citizen.' });
+  (await import('../src/ui.js')).saveSettings(citizen, { skipCitizen: true });
+  assert.throws(() => reapply(citizen, { id: 1 }), /U\.S\. citizens/);
+  const other = await applicationFixture('skipped', 'Skipped', { title: 'Designer' });
+  assert.match(reapply(other, { id: 1 }).warning, /job titles/);
+});
+
+test('editing an answer saves it to the bank, but SSN and driver\'s license answers are refused', async () => {
+  const { applicationDetail, editAnswer } = await import('../src/ui.js');
+  const db = await applicationFixture('needs_human', 'NeedsHuman');
+  const add = (id, question, answer = '') => db.prepare(`INSERT INTO application_answers (id, application_id, question, options, answer, source, required, created_at) VALUES (?, 1, ?, '["Yes","No"]', ?, 'none', 1, 'x')`).run(id, question, answer);
+  add(1, 'Have you ever held a license with a regulatory agency?');
+  add(2, 'Social Security Number');
+  add(3, "Driver's License Number");
+  editAnswer(db, { id: 1, answer: ' No ' });
+  const entry = JSON.parse(db.prepare('SELECT data FROM answer_bank').get().data);
+  assert.equal(entry.answer, 'No');
+  assert.deepEqual(entry.aliases, [globalThis.JAFMatch.normalize('Have you ever held a license with a regulatory agency?')]);
+  assert.deepEqual(entry.options, ['Yes', 'No']);
+  editAnswer(db, { id: 1, answer: 'Yes' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM answer_bank').get().n, 1);
+  assert.equal(JSON.parse(db.prepare('SELECT data FROM answer_bank').get().data).answer, 'Yes');
+  for (const id of [2, 3]) assert.throws(() => editAnswer(db, { id, answer: '123' }), /never stored/);
+  assert.throws(() => editAnswer(db, { id: 1, answer: ' ' }), /Enter an answer/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM answer_bank').get().n, 1);
+  const detail = applicationDetail(db, 1);
+  assert.equal(detail.answers[0].correctedAnswer, 'Yes');
+  assert.equal(detail.answers[1].sensitive, true);
 });

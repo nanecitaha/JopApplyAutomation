@@ -91,20 +91,36 @@ class Queue(Base):
         self.assertFalse(store.title_matches('Hardware Engineer', ['ware engineer'], []))
 
 
-class CitizenOnly(Base):
+class JobLimits(Base):
     def test_citizen_only_jobs_are_detected_but_green_card_friendly_ones_are_not(self):
         for text in ['You must be a U.S. citizen to apply.', 'US citizenship is required.', 'This position requires U.S. citizenship pursuant to a government contract.', 'Open to United States citizens only.']:
             self.assertTrue(store.requires_citizenship(text), text)
         for text in ['Applicants must be U.S. citizens or permanent residents.', 'All applicants must be U.S. Citizens or U.S. Permanent Residents (Green Card holders).', 'Citizenship is not required.', 'Global citizen mindset.', 'We build software.', 'Certain programs may require US citizenship.']:
             self.assertIsNone(store.requires_citizenship(text), text)
 
-    def test_they_leave_the_queue_and_the_form_check_finds_them(self):
-        good = add_job(self.conn, 1)
-        add_job(self.conn, 2, description='Great job. You must be a U.S. citizen.')
-        self.assertEqual([r['url'] for r in store.queue_stats(self.conn)['ready']], [good])
-        r = self.web.post('/job-check', json={'questions': ['Email', 'This position requires U.S. citizenship. Are you a citizen?']}).get_json()
-        self.assertTrue(r['citizenOnly'])
-        self.assertIsNone(self.web.post('/job-check', json={'questions': ['Email']}).get_json()['citizenOnly'])
+    def test_clearance_jobs_are_detected_but_a_nice_to_have_is_not(self):
+        for text in ['Must have an active TS/SCI clearance.', 'This role requires a Secret clearance.', 'Active security clearance required.', 'You must be able to obtain a Top Secret clearance.', 'Ability to obtain a security clearance.', 'Top Secret clearance is required.']:
+            self.assertTrue(store.requires_clearance(text), text)
+        for text in ['A security clearance is a plus.', 'Security clearance preferred.', 'Some projects may require a clearance.', 'We clear out the backlog.', 'Security Clearance Type', 'Do you have a TS/SCI with Polygraph Security Clearance?', 'We build software.']:
+            self.assertIsNone(store.requires_clearance(text), text)
+
+    def test_each_person_chooses_whether_these_jobs_are_skipped(self):
+        plain = add_job(self.conn, 1)
+        citizen = add_job(self.conn, 2, description='Great job. You must be a U.S. citizen.')
+        clearance = add_job(self.conn, 3, description='Great job. Must have an active TS/SCI clearance.')
+        ready = lambda: {r['url'] for r in store.queue_stats(self.conn)['ready']}
+        self.assertEqual(ready(), {plain, citizen, clearance})  # a citizen with clearance gets them all
+        store.set_setting(self.conn, 'skip_citizen_required', True)
+        self.assertEqual(ready(), {plain, clearance})
+        store.set_setting(self.conn, 'skip_clearance_required', True)
+        self.assertEqual(ready(), {plain})
+
+    def test_the_form_check_follows_the_settings(self):
+        question = 'This position requires U.S. citizenship. Are you a citizen?'
+        self.assertIsNone(self.web.post('/job-check', json={'questions': [question]}).get_json()['skipReason'])
+        store.set_setting(self.conn, 'skip_citizen_required', True)
+        self.assertIn('citizens only', self.web.post('/job-check', json={'questions': ['Email', question]}).get_json()['skipReason'])
+        self.assertIsNone(self.web.post('/job-check', json={'questions': ['Email']}).get_json()['skipReason'])
 
 
 class Batches(Base):
@@ -395,6 +411,16 @@ class Answers(Base):
         r, client = self.ask([{**q, 'section': 'Work experience'}])
         self.assertEqual(r['1']['status'], 'unknown')
         client.messages.create.assert_not_called()
+
+    def test_only_license_numbers_are_blocked_not_every_license_question(self):
+        for text in ["Driver's License Number", 'Drivers license', 'Driver license #', 'Driving licence number', 'DL number', 'Do you have a license? Enter your DL number']:
+            r, client = self.ask([{'id': '1', 'question': text, 'kind': 'text'}])
+            self.assertEqual(r['1']['status'], 'restricted', text)
+            client.messages.create.assert_not_called()
+        for text in ['Have you ever held a license with a regulatory agency (e.g. FINRA or SEC)?', "Do you have a valid driver's license?"]:
+            r, client = self.ask([{'id': '1', 'question': text, 'kind': 'select', 'options': ['Yes', 'No']}], ('1', 'answered', 'Yes'))
+            self.assertEqual(r['1']['answer'], 'Yes', text)
+            client.messages.create.assert_called_once()
 
     def test_date_pieces_never_reach_the_ai(self):
         for text in ['Start date month', 'End date year', 'Start Date - Date Month', 'Month']:

@@ -1,0 +1,7 @@
+{
+  "_about": "Which jobs count as limited to citizens or clearance holders. Read by server/store.py and finder/src/ui.js, so both agree. Patterns are case-insensitive.",
+  "citizen": "(must|required to|need to|have to) (be|hold|have) (a |an )?(u\\.?s\\.?|united states) citizen|(u\\.?s\\.?|united states) citizen(s|ship)?( status)? (is |are )?(required|only|needed|mandatory)|requires? (u\\.?s\\.?|united states) citizenship|(only|exclusively) (u\\.?s\\.?|united states) citizens",
+  "citizen_exception": "permanent resident|green card|lawful(ly)? resident|\\blpr\\b",
+  "clearance": "(must|required to|need to|have to) (have|hold|possess|maintain|obtain|be able to obtain)[^.]{0,60}clearance|(active|current|ability to obtain|able to obtain|eligible to obtain|eligibility for|obtain and maintain)[^.]{0,40}(security clearance|secret clearance|ts/sci|top secret)|requires?[^.]{0,60}(security clearance|secret clearance|ts/sci|top secret)|(security clearance|secret clearance|ts/sci|top secret)[^.]{0,30}(is |are )?(required|needed|mandatory)",
+  "maybe": "\\b(may|might|certain|some|could|preferred|a plus|nice to have|bonus|not required)\\b"
+}

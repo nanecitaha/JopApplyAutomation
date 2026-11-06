@@ -306,6 +306,15 @@
     ['disability', 'Disability status (EEO)', ['disability status', 'do you have a disability', 'disability'], 'Decline to self-identify', DECLINE]
   ];
 
+  // Never stored, never filled, never sent to the AI.
+  const ID_FIELD = /social security|\bssn\b|date of birth|birth ?date|\bdob\b|passport|routing number|account number|bank account|credit card/i;
+  const DRIVER_LICENSE = /driver.?s? licen[cs]e|driving licen[cs]e|\bdl\b/i;
+  // "Do you have a valid driver's license?" is yes or no. Only the license's own details are private.
+  const LICENSE_DETAIL = /number|\bno\b\.?|#|\bstate\b|expir|issued/i;
+  const HAS_LICENSE = /\b(do|does|have|has|are|is|can|valid|possess|hold)\b/i;
+  const isDriverLicenseDetail = q => DRIVER_LICENSE.test(q) && (LICENSE_DETAIL.test(q) || !HAS_LICENSE.test(q));
+  const SENSITIVE = { test: q => ID_FIELD.test(q) || isDriverLicenseDetail(String(q)) };
+
   // A piece of a date with no meaning of its own: "Start date month", "End date - Date Year", "Month".
   const isDatePart = q => /^((start|end|from|to|graduation)( date)?( date)? )?(month|year|day)$/.test(normalize(q).replace(/\bdate date\b/, 'date'));
 
@@ -327,5 +336,5 @@
     nickname: 'preferred_name' };
 
   g.JAFMatch = { normalize, tokens, similarity, conflicts, matchQuestion, bestOption, extractTechStack, seedBank,
-    topicOf, isJunkEntry, isDatePart, AUTOCOMPLETE, TECH };
+    topicOf, isJunkEntry, isDatePart, SENSITIVE, AUTOCOMPLETE, TECH };
 })(globalThis);

@@ -105,6 +105,7 @@ function seed() {
   entry('edu', 'Start date month', ['start date month'], 'January');
   entry('follow', 'Follow up question', ['follow up question'], 'Okay');
   entry('month', 'Preferred shift', ['preferred shift'], 'Night'); // an answer the dropdown can't take: a failed fill
+  d.prepare("INSERT INTO settings (key, value) VALUES ('skip_citizen_required', 'true')").run();
   d.prepare("INSERT INTO settings (key, value) VALUES ('standard_answers', ?)").run(JSON.stringify('In-office work: I agree to in-office policies.'));
   entry('sponsorship', 'Require sponsorship?', ['will you now or in the future require sponsorship'], 'No');
   d.close();

@@ -53,7 +53,16 @@
   .muted { color: var(--muted); }
   .err { color: var(--bad); }
   .scroll { overflow-x: auto; }
-  summary { cursor: pointer; }
+  details.panel > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
+  details.panel > summary::-webkit-details-marker { display: none; }
+  details.panel > summary::before { content: '\25B8'; color: var(--muted); transition: transform .12s; }
+  details.panel[open] > summary::before { transform: rotate(90deg); }
+  details.panel > summary > * { flex: 1; }
+  details.panel > summary h2 { margin: 0; }
+  details.panel[open] > summary { margin-bottom: 10px; }
+  .answer-row { border-top: 1px solid var(--line); padding: 8px 0; display: grid; gap: 4px; }
+  .answer-row.blank > b::after { content: ' (needs an answer)'; color: var(--bad); font-weight: 400; }
+  .answer-row .row { justify-content: space-between; }
   td.url { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #searches tr, #boards tr { cursor: default; }
   #searches tr:hover, #boards tr:hover { background: transparent; }
@@ -61,6 +70,7 @@
   textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; width: 100%; }
   .settings { display: grid; gap: 10px; }
   .settings label { display: grid; gap: 4px; }
+  .settings .row label.check { font-weight: 400; }
   .settings .row label { display: flex; align-items: center; gap: 6px; }
   .meter { height: 8px; background: var(--chip); border-radius: 4px; overflow: hidden; }
   #spend-bar { height: 100%; width: 0; background: var(--accent); }
@@ -86,8 +96,8 @@
 <main>
   <section><div class="tiles" id="tiles"></div></section>
 
-  <section class="panel">
-    <h2>What to apply to</h2>
+  <details class="panel" data-section="apply" open>
+    <summary><h2>What to apply to</h2></summary>
     <div class="row">
       <button class="btn needs-idle" id="find-jobs">Find new jobs</button>
       <span class="muted" id="find-status">Runs your boards and saved searches, then fetches the descriptions.</span>
@@ -96,6 +106,10 @@
     <form class="settings" id="settings-form">
       <label>Job titles to apply to <span class="muted">(comma separated)</span><textarea id="set-include" rows="2" placeholder="software engineer, backend engineer, full stack developer"></textarea></label>
       <label>Titles to skip<textarea id="set-exclude" rows="2" placeholder="manager, intern, principal"></textarea></label>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="set-skip-citizen"> Skip jobs that require U.S. citizenship</label>
+        <label class="check"><input type="checkbox" id="set-skip-clearance"> Skip jobs that require a security clearance</label>
+      </div>
       <label>Standard answers <span class="muted">(your position on legal, pay and work questions; the AI applies these to similar questions, and leaves these topics to you without them)</span><textarea id="set-standard" rows="7" placeholder="Target salary: ...&#10;Work authorization: ...&#10;In-office work: ...&#10;Non-compete: ...&#10;Background check and drug screen: ...&#10;Privacy notices, terms and certifying my answers are true: ..."></textarea></label>
       <div class="row">
         <label>Spending limit $ <input type="number" id="set-limit" min="0" step="0.5"></label>
@@ -105,35 +119,35 @@
         <button class="btn" type="submit">Save</button>
       </div>
     </form>
-  </section>
+  </details>
 
-  <section class="panel">
-    <h2>AI spending</h2>
+  <details class="panel" data-section="spend" open>
+    <summary><h2>AI spending</h2></summary>
     <div class="meter"><div id="spend-bar"></div></div>
     <p id="spend-line"></p>
     <p class="muted" id="spend-detail"></p>
-  </section>
+  </details>
 
-  <section class="panel">
-    <div class="row" style="justify-content:space-between"><h2>Applications</h2>
+  <details class="panel" data-section="applications" open>
+    <summary>    <div class="row" style="justify-content:space-between"><h2>Applications</h2>
       <select id="app-status"><option value="">All</option><option value="applied">Applied</option><option value="needs_human">Needs you</option><option value="unconfirmed">Unconfirmed</option><option value="skipped">Skipped</option></select>
-    </div>
+    </div></summary>
     <div class="scroll">
       <table>
-        <thead><tr><th>Job</th><th>Mode</th><th>Result</th><th>Resume</th><th>When</th></tr></thead>
+        <thead><tr><th>Job</th><th>Mode</th><th>Result</th><th>Resume</th><th>When</th><th></th></tr></thead>
         <tbody id="applications"></tbody>
       </table>
     </div>
-  </section>
+  </details>
 
-  <section class="panel">
-    <h2>AI answers to review <span class="muted" id="review-count"></span></h2>
+  <details class="panel" data-section="review" open>
+    <summary><h2>AI answers to review <span class="muted" id="review-count"></span></h2></summary>
     <p class="muted">Approve or correct an answer to save it to your answer bank. Until then, the AI writes a new answer each time this question appears.</p>
     <div id="review"></div>
-  </section>
+  </details>
 
-  <section class="panel">
-    <h2>Run</h2>
+  <details class="panel" data-section="run" open>
+    <summary><h2>Run</h2></summary>
     <div class="runs">
       <div class="run-card">
         <b>Discover</b>
@@ -165,10 +179,10 @@
     <div class="row" style="margin-top:8px"><button class="btn ghost" id="stop" disabled>Stop</button></div>
     <pre class="log" id="log" aria-live="polite">Nothing has run yet.</pre>
     <p class="muted" id="history"></p>
-  </section>
+  </details>
 
-  <section class="panel">
-    <div class="row" style="justify-content:space-between"><h2>Saved searches</h2><button class="btn needs-idle" id="run-all">Run all saved searches</button></div>
+  <details class="panel" data-section="searches" open>
+    <summary><div class="row" style="justify-content:space-between"><h2>Saved searches</h2><button class="btn needs-idle" id="run-all">Run all saved searches</button></div></summary>
     <p class="muted" id="search-help">A saved search is a site's search page (the search terms are in the URL). Crawls open your Chrome, so close other windows that use the dedicated profile first.</p>
     <div class="scroll">
       <table>
@@ -184,11 +198,10 @@
       <button class="btn" type="submit" id="s-save">Add search</button>
       <button class="btn ghost" type="button" id="s-cancel" hidden>Cancel edit</button>
     </form>
-  </section>
+  </details>
 
-  <section class="panel">
-    <details id="boards-box">
-      <summary><h2 style="display:inline">Company boards <span class="muted" id="boards-count"></span></h2></summary>
+  <details class="panel" data-section="boards">
+    <summary><h2>Company boards <span class="muted" id="boards-count"></span></h2></summary>
       <p class="muted">Boards are polled by Discover through the sites' public job APIs. Removing a board stops polling it; its jobs stay in the table.</p>
       <div class="scroll">
         <table>
@@ -200,11 +213,10 @@
         <input type="url" id="b-url" placeholder="https://jobs.lever.co/acme  or  https://boards.greenhouse.io/acme" size="52" required>
         <button class="btn" type="submit">Add board</button>
       </form>
-    </details>
-  </section>
+  </details>
 
-  <section class="panel">
-    <h2>Jobs</h2>
+  <details class="panel" data-section="jobs" open>
+    <summary><h2>Jobs</h2></summary>
     <div class="row" id="filters">
       <input type="search" id="f-q" placeholder="Search title, company, location" size="30">
       <select id="f-scope">
@@ -223,7 +235,7 @@
       </table>
     </div>
     <div class="pager"><span id="count"></span><button class="btn ghost" id="prev">Prev</button><button class="btn ghost" id="next">Next</button></div>
-  </section>
+  </details>
 </main>
 
 <aside id="detail" hidden></aside>
@@ -522,13 +534,15 @@ async function loadApply() {
     $('#set-include').value = s.title_include.join(', ');
     $('#set-exclude').value = s.title_exclude.join(', ');
     $('#set-standard').value = s.standard_answers;
+    $('#set-skip-citizen').checked = s.skip_citizen_required;
+    $('#set-skip-clearance').checked = s.skip_clearance_required;
     $('#set-limit').value = s.spend_limit_usd;
     $('#set-daily').value = s.daily_limit;
     $('#set-company').value = s.per_company_daily_limit;
     fill($('#set-model'), view.models.map((m) => el('option', { value: m, selected: m === s.ai_model }, m)));
   }
   $('#queue-line').textContent = s.title_include.length
-    ? `${view.queueReady} job(s) ready to apply to (US only, open, not big tech).${view.queueNeedsDescription ? ` ${view.queueNeedsDescription} more need a description: run Describe.` : ''}`
+    ? `${view.queueReady} job(s) ready to apply to (US only, open, not big tech, and not ruled out by the boxes below).${view.queueNeedsDescription ? ` ${view.queueNeedsDescription} more need a description: run Describe.` : ''}`
     : 'Add job titles below. Nothing is queued until you do.';
   const share = s.spend_limit_usd ? Math.min(view.spent / s.spend_limit_usd, 1) : 1;
   $('#spend-bar').style.width = `${share * 100}%`;
@@ -543,12 +557,25 @@ async function loadApply() {
 $('#settings-form').addEventListener('submit', (e) => {
   e.preventDefault();
   attempt(async () => {
-    await api('/api/settings', { titleInclude: $('#set-include').value, titleExclude: $('#set-exclude').value, standardAnswers: $('#set-standard').value, spendLimit: $('#set-limit').value,
+    await api('/api/settings', { titleInclude: $('#set-include').value, titleExclude: $('#set-exclude').value, standardAnswers: $('#set-standard').value, skipCitizen: $('#set-skip-citizen').checked, skipClearance: $('#set-skip-clearance').checked, spendLimit: $('#set-limit').value,
       dailyLimit: $('#set-daily').value, perCompanyLimit: $('#set-company').value, model: $('#set-model').value });
     toast('Saved.');
     await loadApply();
   })();
 });
+
+// Applied and Unconfirmed jobs never get this, so nothing can be sent to an employer twice from here.
+function reapplyControl(app, after) {
+  if (app.jobStatus === 'ReadyToApply' && !['applied', 'unconfirmed'].includes(app.status)) return el('span', { class: 'chip' }, 'Next in queue');
+  if (!app.canReapply) return null;
+  return el('button', { class: 'btn ghost small', onclick: attempt(async () => {
+    if (!confirm(`Put ${app.company ?? 'this job'} at the front of the queue? Your next batch will apply to it, and Auto will submit it.`)) return;
+    const { warning } = await api('/api/reapply', { id: app.id });
+    toast(warning ?? 'Queued first. Press Start in the filler panel to apply.');
+    await Promise.all([loadApplications(), loadApply(), loadSummary(), loadJobs()]);
+    after?.();
+  }) }, 'Reapply');
+}
 
 async function loadApplications() {
   const status = $('#app-status').value;
@@ -558,9 +585,31 @@ async function loadApplications() {
     el('td', {}, a.mode ?? ''),
     el('td', {}, RESULT_NAMES[a.status] ?? a.status, a.reason && el('div', { class: 'muted' }, a.reason)),
     el('td', {}, a.resumeSource === 'backup' ? 'Backup' : a.resumeSource === 'tailored' ? 'Tailored' : ''),
-    el('td', { class: 'muted' }, clock(a.startedAt)))) : el('tr', {}, el('td', { colspan: 5, class: 'muted' }, 'No applications yet.')));
+    el('td', { class: 'muted' }, clock(a.startedAt)),
+    el('td', { onclick: (e) => e.stopPropagation() }, reapplyControl(a)))) : el('tr', {}, el('td', { colspan: 6, class: 'muted' }, 'No applications yet.')));
 }
 $('#app-status').addEventListener('change', attempt(loadApplications));
+
+const answerRank = (a) => ((a.correctedAnswer ?? a.answer) ? 2 : a.required ? 0 : 1);
+function answerEditor(a) {
+  const value = a.correctedAnswer ?? a.answer ?? '';
+  const needs = !value && a.required;
+  if (a.sensitive) return el('div', { class: 'answer-row' }, el('b', {}, a.question), el('div', { class: 'muted' }, 'Never stored. Enter this on the form yourself.'));
+  const listId = `options-${a.id}`;
+  const box = a.kind === 'textarea' ? el('textarea', { rows: 3 }, value) : el('input', { type: 'text', value, style: 'width:100%', list: a.options.length ? listId : undefined });
+  const saved = el('span', { class: 'muted' }, a.correctedAnswer != null ? 'Your answer' : SOURCE_NAMES[a.source] ?? a.source);
+  return el('div', { class: `answer-row${needs ? ' blank' : ''}` },
+    el('b', {}, a.question, a.required ? ' *' : ''),
+    a.note && el('div', { class: 'muted' }, a.note),
+    box,
+    a.options.length ? el('datalist', { id: listId }, a.options.map((o) => el('option', { value: o }))) : null,
+    el('div', { class: 'row' }, saved, el('button', { class: 'btn small', onclick: attempt(async () => {
+      await api('/api/answer', { id: a.id, answer: box.value });
+      saved.textContent = 'Your answer';
+      toast('Saved to your answer bank.');
+      await loadReview();
+    }) }, 'Save')));
+}
 
 const SOURCE_NAMES = { bank_exact: 'Bank', bank_fuzzy: 'Bank, close match', bank_topic: 'Bank, same topic', ai: 'AI', site: 'Site', manual: 'You', none: 'Blank' };
 async function showApplication(id) {
@@ -572,11 +621,10 @@ async function showApplication(id) {
     el('h3', {}, app.title ?? ''), el('div', {}, app.company ?? ''),
     app.reason && el('div', { class: 'err', style: 'margin-top:6px' }, app.reason),
     link && el('div', { style: 'margin:8px 0' }, el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, 'Open the application')),
+    el('div', { class: 'row', style: 'margin:8px 0' }, reapplyControl(app, () => showApplication(id))),
     el('h2', { style: 'margin-top:14px' }, 'Questions and answers'),
-    app.answers.length ? el('table', {}, el('tbody', {}, app.answers.map((a) => el('tr', { style: 'cursor:default' },
-      el('td', {}, a.question, a.required ? ' *' : '', a.note && el('div', { class: 'muted' }, a.note)),
-      el('td', {}, a.correctedAnswer ?? a.answer ?? ''),
-      el('td', { class: 'muted' }, SOURCE_NAMES[a.source] ?? a.source))))) : el('div', { class: 'muted' }, 'Nothing was logged.'));
+    el('p', { class: 'muted' }, 'Saving an answer puts it in your answer bank, so it applies the next time this question appears. It doesn\u2019t change anything already sent.'),
+    app.answers.length ? [...app.answers].sort((a, b) => answerRank(a) - answerRank(b)).map((a) => answerEditor(a)) : el('div', { class: 'muted' }, 'Nothing was logged.'));
   $('#detail').hidden = false;
 }
 
@@ -613,6 +661,19 @@ async function renderSchedule() {
     el('button', { class: 'btn ghost', onclick: call('set') }, 'Save time'),
     el('button', { class: 'btn', onclick: call(info.on ? 'off' : 'on') }, info.on ? 'Turn off' : 'Turn on'),
     info.error && el('span', { class: 'err' }, info.error));
+}
+
+/* ---------- collapsible sections, remembered in this browser ---------- */
+function readSections() { try { return JSON.parse(localStorage.getItem('sections')) || {}; } catch { return {}; } }
+const sectionState = readSections();
+for (const box of document.querySelectorAll('details[data-section]')) {
+  if (box.dataset.section in sectionState) box.open = sectionState[box.dataset.section];
+  box.addEventListener('toggle', () => {
+    sectionState[box.dataset.section] = box.open;
+    try { localStorage.setItem('sections', JSON.stringify(sectionState)); } catch { /* it just won't be remembered */ }
+  });
+  // Buttons and menus in a section's title do their own job and don't fold the section.
+  box.querySelector('summary').addEventListener('click', (e) => { if (e.target.closest('button, select, input, a')) e.preventDefault(); });
 }
 
 /* ---------- wiring ---------- */

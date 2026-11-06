@@ -82,8 +82,10 @@ for (const [q, banned, options] of MUST_NOT) {
 }
 for (const q of ['Start date month', 'End date year', 'Start Date - Date Month', 'Month', 'Graduation year']) check(M.isDatePart(q), `"${q}" is a date part`);
 for (const q of ['Earliest start date', 'How many years of experience?', 'Start date']) check(!M.isDatePart(q), `"${q}" is not a date part`);
+for (const q of ["Driver's License Number", 'Drivers license', 'DL number', 'Driver license #', 'Do you have a driver license? If yes, enter the number', 'Social Security Number', 'SSN', 'Date of birth', 'Passport number', 'Bank account']) check(M.SENSITIVE.test(q), `"${q}" is sensitive`);
+for (const q of ['Have you ever held a license with a regulatory agency?', 'Software license compliance experience', 'Do you hold a CPA license?', "Do you have a valid driver's license?", 'Do you possess a current driver license?']) check(!M.SENSITIVE.test(q), `"${q}" is not sensitive`);
 check(M.isJunkEntry(bank.l_select), '"Select" should be a junk entry');
 check(!M.isJunkEntry(bank.email), 'email should not be a junk entry');
 
-console.log(failures ? `${failures} failure(s)` : `All ${MUST.length + MUST_NOT.length + 10} checks passed.`);
+console.log(failures ? `${failures} failure(s)` : `All ${MUST.length + MUST_NOT.length + 25} checks passed.`);
 process.exit(failures ? 1 : 0);

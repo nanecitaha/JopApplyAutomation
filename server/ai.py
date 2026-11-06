@@ -98,10 +98,20 @@ def extract_tech_stack(conn, jd, prompt_path, job_url=None):
 
 # ---------- form answers ----------
 # Never sent to the AI, and neither are your bank answers on them. Only your bank fills these.
+# "Do you have a valid driver's license?" is yes or no. Only the license's own details are private.
+DRIVER_LICENSE = re.compile(r"driver.?s? licen[cs]e|driving licen[cs]e|\bdl\b", re.I)
+LICENSE_DETAIL = re.compile(r"number|\bno\b\.?|#|\bstate\b|expir|issued", re.I)
+HAS_LICENSE = re.compile(r"\b(do|does|have|has|are|is|can|valid|possess|hold)\b", re.I)
+
+
+def is_private_id(text):
+    return bool(NEVER_AI.search(text)) or bool(DRIVER_LICENSE.search(text) and (LICENSE_DETAIL.search(text) or not HAS_LICENSE.search(text)))
+
+
 DEMOGRAPHIC = re.compile(r'gender|\bsex\b|sexual|transgender|pronoun|\brace\b|ethnic|hispanic|latin[oa]|veteran|disab|\bage\b|how old', re.I)
 DECLINE_OPTION = re.compile(r"decline|prefer not|don.t wish|do not wish|choose not|not to answer|not to disclose|rather not|opt out", re.I)
 NEVER_AI = re.compile(
-    DEMOGRAPHIC.pattern + r'|social security|\bssn\b|date of birth|birth ?date|\bdob\b|licen[cs]e|passport|routing number|account number|bank account|credit card', re.I)
+    DEMOGRAPHIC.pattern + r'|social security|\bssn\b|date of birth|birth ?date|\bdob\b|passport|routing number|account number|bank account|credit card', re.I)
 
 # Facts only you can state. The AI may answer these only by applying something you've written down, and it's never
 # asked unless you've written something on that topic. Legal statements count only from your standard answers, because a
@@ -220,7 +230,7 @@ def facts_from_bank(bank):
         question, answer = (entry.get('q') or '').strip(), str(entry.get('answer') or '').strip()
         if not question or not answer or len(answer) > 800:
             continue
-        if NEVER_AI.search(question) or any(t.search(question) for t in LEGAL_TOPICS) or CONTACT_FACT.search(question) or PLACEHOLDER_ENTRY.match(question):
+        if is_private_id(question) or any(t.search(question) for t in LEGAL_TOPICS) or CONTACT_FACT.search(question) or PLACEHOLDER_ENTRY.match(question):
             continue
         lines.append(f'- {question}: {answer}')
     return '\n'.join(lines)
@@ -302,7 +312,7 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
             # Your bank didn't fill it, and declining says nothing about you. No AI is involved.
             choice = next(o for o in q['options'] if DECLINE_OPTION.search(str(o)))
             results[q['id']] = {'status': 'answered', 'answer': choice, 'reason': 'Declined: your answer bank has no answer that fits.'}
-        elif NEVER_AI.search(text):
+        elif is_private_id(text):
             results[q['id']] = {'status': 'restricted', 'answer': '', 'reason': 'This topic only uses your answer bank.'}
         else:
             topics = stated_topics(text)

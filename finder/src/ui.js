@@ -106,7 +106,7 @@ export function jobDetail(db, url) {
 
 /* ---------- applying: settings, spending, and what was answered ---------- */
 const AI_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
-const SETTING_DEFAULTS = { title_include: [], title_exclude: [], spend_limit_usd: 5, ai_model: AI_MODELS[0], daily_limit: 50, per_company_daily_limit: 2, standard_answers: '' };
+const SETTING_DEFAULTS = { title_include: [], title_exclude: [], spend_limit_usd: 5, ai_model: AI_MODELS[0], daily_limit: 50, per_company_daily_limit: 2, standard_answers: '', skip_citizen_required: false, skip_clearance_required: false };
 
 export function readSettings(db) {
   const stored = Object.fromEntries(db.prepare('SELECT key, value FROM settings').all().map((r) => [r.key, JSON.parse(r.value)]));
@@ -128,6 +128,8 @@ export function saveSettings(db, body) {
   if ('dailyLimit' in body) clean.daily_limit = Math.floor(positive(body.dailyLimit, 'Daily limit'));
   if ('perCompanyLimit' in body) clean.per_company_daily_limit = Math.floor(positive(body.perCompanyLimit, 'Per-company limit'));
   if ('standardAnswers' in body) clean.standard_answers = String(body.standardAnswers ?? '').trim().slice(0, 5000);
+  if ('skipCitizen' in body) clean.skip_citizen_required = Boolean(body.skipCitizen);
+  if ('skipClearance' in body) clean.skip_clearance_required = Boolean(body.skipClearance);
   if ('model' in body) {
     if (!AI_MODELS.includes(body.model)) throw fail(400, `Model must be one of: ${AI_MODELS.join(', ')}.`);
     clean.ai_model = body.model;
@@ -137,11 +139,15 @@ export function saveSettings(db, body) {
   return readSettings(db);
 }
 
-// Same rule as requires_citizenship in server/store.py: jobs only U.S. citizens can get don't count as queued.
-const CITIZEN_ONLY = /(must|required to|need to|have to) (be|hold|have) (a |an )?(u\.?s\.?|united states) citizen|(u\.?s\.?|united states) citizen(s|ship)?( status)? (is |are )?(required|only|needed|mandatory)|requires? (u\.?s\.?|united states) citizenship|(only|exclusively) (u\.?s\.?|united states) citizens/i;
-const GREEN_CARD_OK = /permanent resident|green card|lawful(ly)? resident|\blpr\b/i;
-const MAYBE = /\b(may|might|certain|some|could|preferred)\b/i;
-export const requiresCitizenship = (text) => (text ?? '').replace(/\bU\.S\.(A\.)?/g, 'US').split(/(?<=[.!?\n])\s+/).some((s) => CITIZEN_ONLY.test(s) && !GREEN_CARD_OK.test(s) && !MAYBE.test(s));
+// The same rules as server/store.py, from the one file both read.
+const RULES = Object.fromEntries(Object.entries(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'job-rules.json'), 'utf8')))
+  .filter(([key]) => !key.startsWith('_')).map(([key, pattern]) => [key, new RegExp(pattern, 'i')]));
+const sentences = (text) => (text ?? '').replace(/\bU\.S\.(A\.)?/g, 'US').split(/(?<=[.!?\n])\s+/);
+export const requiresCitizenship = (text) => sentences(text).some((s) => RULES.citizen.test(s) && !RULES.citizen_exception.test(s) && !RULES.maybe.test(s));
+export const requiresClearance = (text) => sentences(text).some((s) => RULES.clearance.test(s) && !RULES.maybe.test(s));
+const ruledOut = (settings, text) => (settings.skip_citizen_required && requiresCitizenship(text) ? 'limited to U.S. citizens' : settings.skip_clearance_required && requiresClearance(text) ? 'requires a security clearance' : null);
+
+const wordsIn = (term, title) => new RegExp(`(?<![a-z0-9])${term.toLowerCase().replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(title.toLowerCase());
 
 export function applyView(db) {
   const settings = readSettings(db);
@@ -149,11 +155,9 @@ export function applyView(db) {
   const byPurpose = db.prepare('SELECT purpose, model, COUNT(*) AS calls, SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(cost_usd) AS cost FROM ai_usage GROUP BY purpose, model').all();
   const counts = Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS n FROM applications GROUP BY status').all().map((r) => [r.status, r.n]));
   const submitted = (counts.applied ?? 0) + (counts.unconfirmed ?? 0);
-  const include = settings.title_include;
-  const words = (t) => new RegExp(`(?<![a-z0-9])${t.toLowerCase().replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`);
-  const matches = (title) => include.some((t) => words(t).test(title.toLowerCase())) && !settings.title_exclude.some((t) => words(t).test(title.toLowerCase()));
+  const matches = (title) => settings.title_include.some((t) => wordsIn(t, title)) && !settings.title_exclude.some((t) => wordsIn(t, title));
   const queueRows = db.prepare(`SELECT j.title, d.description, (d.description IS NOT NULL AND d.description <> '') AS described FROM jobs j LEFT JOIN job_details d ON d.url = j.url
-    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever') AND j.apply_url LIKE 'http%'`).all().filter((r) => matches(r.title) && !requiresCitizenship(r.description));
+    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever') AND j.apply_url LIKE 'http%'`).all().filter((r) => matches(r.title) && !ruledOut(settings, r.description));
   return {
     settings,
     models: AI_MODELS,
@@ -168,18 +172,21 @@ export function applyView(db) {
   };
 }
 
+const APPLICATION_COLUMNS = `a.id, a.company, a.title, a.mode, a.status, a.reason, a.resume_source AS resumeSource, a.apply_url AS applyUrl, a.started_at AS startedAt, j.status AS jobStatus`;
+
 export function listApplications(db, query) {
   const status = query.get('status');
-  const where = status ? 'WHERE status = ?' : '';
-  return db.prepare(`SELECT id, company, title, mode, status, reason, resume_source AS resumeSource, apply_url AS applyUrl, started_at AS startedAt
-    FROM applications ${where} ORDER BY id DESC LIMIT 100`).all(...(status ? [status] : []));
+  const where = status ? 'WHERE a.status = ?' : '';
+  return db.prepare(`SELECT ${APPLICATION_COLUMNS} FROM applications a LEFT JOIN jobs j ON j.url = a.job_url ${where} ORDER BY a.id DESC LIMIT 100`)
+    .all(...(status ? [status] : [])).map((a) => ({ ...a, canReapply: canReapply(a.status, a.jobStatus) }));
 }
 
 export function applicationDetail(db, id) {
-  const application = db.prepare('SELECT id, company, title, mode, status, reason, resume_source AS resumeSource, apply_url AS applyUrl, started_at AS startedAt FROM applications WHERE id = ?').get(Number(id));
+  const application = db.prepare(`SELECT ${APPLICATION_COLUMNS} FROM applications a LEFT JOIN jobs j ON j.url = a.job_url WHERE a.id = ?`).get(Number(id));
   if (!application) throw fail(404, 'No such application.');
-  const answers = db.prepare('SELECT id, question, kind, answer, source, required, note, review, corrected_answer AS correctedAnswer FROM application_answers WHERE application_id = ? ORDER BY id').all(Number(id));
-  return { ...application, answers };
+  const answers = db.prepare('SELECT id, question, kind, options, answer, source, required, note, review, corrected_answer AS correctedAnswer FROM application_answers WHERE application_id = ? ORDER BY id').all(Number(id))
+    .map((a) => ({ ...a, options: JSON.parse(a.options || '[]'), sensitive: globalThis.JAFMatch.SENSITIVE.test(a.question) }));
+  return { ...application, canReapply: canReapply(application.status, application.jobStatus), answers };
 }
 
 export function pendingAnswers(db) {
@@ -187,10 +194,29 @@ export function pendingAnswers(db) {
     WHERE a.review = 'pending' ORDER BY a.id DESC LIMIT 100`).all();
 }
 
-// Your review of an AI answer. Approving or correcting it puts it in the answer bank, written as yours, so the filler uses it next time.
-export function reviewAnswer(db, { id, action, answer }, now = new Date()) {
-  const row = db.prepare('SELECT id, question, answer, kind, options FROM application_answers WHERE id = ?').get(Number(id));
+const answerRow = (db, id) => {
+  const row = db.prepare('SELECT id, question, answer, kind, options, application_id AS applicationId FROM application_answers WHERE id = ?').get(Number(id));
   if (!row) throw fail(404, 'No such answer.');
+  return row;
+};
+
+// Writes an answer to the bank as yours, on the entry with this wording if there is one, so the filler uses it from now on.
+function saveToBank(db, row, answer, now) {
+  const alias = globalThis.JAFMatch.normalize(row.question);
+  const stamp = now.getTime();
+  const existing = db.prepare('SELECT data FROM answer_bank').all().map((r) => JSON.parse(r.data)).find((e) => (e.aliases ?? []).includes(alias));
+  const entry = existing
+    ? { ...existing, answer, updatedAt: stamp }
+    : { id: `reviewed_${row.id}`, q: row.question, aliases: [alias], notAliases: [], answer, hints: [], verify: false, options: JSON.parse(row.options || '[]'), uses: 0, createdAt: stamp, updatedAt: stamp };
+  db.prepare(`INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET q = excluded.q, answer = excluded.answer, data = excluded.data, updated_at = excluded.updated_at`)
+    .run(entry.id, entry.q, entry.answer, JSON.stringify(entry), now.toISOString());
+  return entry;
+}
+
+// Your review of an AI answer. Approving or correcting it puts it in the answer bank, written as yours.
+export function reviewAnswer(db, { id, action, answer }, now = new Date()) {
+  const row = answerRow(db, id);
   if (action === 'reject') {
     db.prepare("UPDATE application_answers SET review = 'rejected' WHERE id = ?").run(row.id);
     return { ok: true };
@@ -198,17 +224,40 @@ export function reviewAnswer(db, { id, action, answer }, now = new Date()) {
   if (!['approve', 'correct'].includes(action)) throw fail(400, 'Action must be approve, correct or reject.');
   const finalAnswer = action === 'correct' ? String(answer ?? '').trim() : row.answer;
   if (!finalAnswer) throw fail(400, 'Enter the corrected answer.');
-  const alias = globalThis.JAFMatch.normalize(row.question);
-  const stamp = now.getTime();
-  const existing = db.prepare('SELECT id, data FROM answer_bank').all().map((r) => JSON.parse(r.data)).find((e) => (e.aliases ?? []).includes(alias));
-  const entry = existing
-    ? { ...existing, answer: finalAnswer, updatedAt: stamp }
-    : { id: `reviewed_${row.id}`, q: row.question, aliases: [alias], notAliases: [], answer: finalAnswer, hints: [], verify: false, options: JSON.parse(row.options || '[]'), uses: 0, createdAt: stamp, updatedAt: stamp };
-  db.prepare(`INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET q = excluded.q, answer = excluded.answer, data = excluded.data, updated_at = excluded.updated_at`)
-    .run(entry.id, entry.q, entry.answer, JSON.stringify(entry), now.toISOString());
+  const entry = saveToBank(db, row, finalAnswer, now);
   db.prepare('UPDATE application_answers SET review = ?, corrected_answer = ? WHERE id = ?').run(action === 'correct' ? 'corrected' : 'approved', action === 'correct' ? finalAnswer : null, row.id);
   return { ok: true, entryId: entry.id };
+}
+
+// Your answer to any question on an application, from its details. It applies from the next time this question appears.
+export function editAnswer(db, { id, answer }, now = new Date()) {
+  const row = answerRow(db, id);
+  if (globalThis.JAFMatch.SENSITIVE.test(row.question)) throw fail(400, 'SSN, driver\'s license and similar answers are never stored. Enter them on the form yourself.');
+  const finalAnswer = String(answer ?? '').trim();
+  if (!finalAnswer) throw fail(400, 'Enter an answer.');
+  if (finalAnswer.length > 5000) throw fail(400, 'That answer is too long.');
+  const entry = saveToBank(db, row, finalAnswer, now);
+  db.prepare("UPDATE application_answers SET corrected_answer = ?, review = CASE WHEN review IS NULL THEN NULL ELSE 'corrected' END WHERE id = ?").run(finalAnswer, row.id);
+  return { ok: true, entryId: entry.id };
+}
+
+// Applied and Unconfirmed may already be with the employer, so those can never be sent again from here.
+const NEVER_REAPPLY = new Set(['applied', 'unconfirmed', 'submitting', 'in_progress']);
+const JOB_BUSY = new Set(['Applied', 'Unconfirmed', 'Applying', 'ReadyToApply']);
+const canReapply = (appStatus, jobStatus) => !NEVER_REAPPLY.has(appStatus) && !JOB_BUSY.has(jobStatus);
+
+// Puts a job at the front of the queue. The next batch started in the filler takes it first.
+export function reapply(db, { id }) {
+  const app = db.prepare('SELECT a.status, a.job_url AS url, j.status AS jobStatus, j.title, d.description FROM applications a JOIN jobs j ON j.url = a.job_url LEFT JOIN job_details d ON d.url = j.url WHERE a.id = ?').get(Number(id));
+  if (!app) throw fail(404, 'No such application.');
+  if (NEVER_REAPPLY.has(app.status) || app.jobStatus === 'Applied' || app.jobStatus === 'Unconfirmed') throw fail(409, 'This job may already be with the employer, so it can\'t be sent again.');
+  if (app.jobStatus === 'Applying') throw fail(409, 'This job is in a running batch.');
+  const limit = ruledOut(readSettings(db), app.description);
+  if (limit) throw fail(409, `This job ${limit}, so your settings skip it.`);
+  db.prepare("UPDATE jobs SET status = 'ReadyToApply', closed_at = NULL WHERE url = ?").run(app.url);
+  const { title_include: include, title_exclude: exclude } = readSettings(db);
+  const hit = (list) => list.some((t) => wordsIn(t, app.title));
+  return { ok: true, warning: hit(include) && !hit(exclude) ? null : 'Its title doesn\'t match your job titles, so batches won\'t pick it up until you change them.' };
 }
 
 // Checks a saved search with the same rules the Crawl button uses (real URL, a crawler for its site, sane max-jobs).
@@ -334,6 +383,8 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     'GET /api/application': ({ query }) => applicationDetail(db, query.get('id')),
     'GET /api/review': () => pendingAnswers(db),
     'POST /api/review': ({ body }) => reviewAnswer(db, body, now()),
+    'POST /api/answer': ({ body }) => editAnswer(db, body, now()),
+    'POST /api/reapply': ({ body }) => reapply(db, body),
     'GET /api/schedule': () => scheduleInfo(schedule),
     'POST /api/schedule': async ({ body }) => {
       if (!['on', 'off', 'set'].includes(body.action)) throw fail(400, 'Action must be on, off or set.');

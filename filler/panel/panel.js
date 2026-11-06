@@ -141,10 +141,10 @@ async function fillPage(tab) {
   const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6 });
   items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
   await fillAgainIfNeeded();
-  // Before paying for AI answers: a form limited to U.S. citizens gets skipped in a batch.
+  // Before paying for AI answers: a form this person can't qualify for gets skipped in a batch.
   if (currentJob) {
     const check = await jobApi('/job-check', { questions: items.map(i => i.question) });
-    if (check.citizenOnly) { renderResults(); return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, citizenOnly: check.citizenOnly }; }
+    if (check.skipReason) { renderResults(); return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, skipReason: check.skipReason }; }
   }
   if (settings.useAi && !blocked) {
     await askAi();
@@ -601,7 +601,7 @@ async function applyToCurrent(tab) {
   batch.resumeSource = result.resume.source;
   batch.answers = await formState();
 
-  if (result.citizenOnly) return { outcome: 'skipped', reason: `U.S. citizens only: ${result.citizenOnly}` };
+  if (result.skipReason) return { outcome: 'skipped', reason: result.skipReason };
   const closed = result.blockers.find(b => /looks closed/.test(b.text));
   if (closed) return { outcome: 'closed', reason: closed.text };
   if (currentMode() === 'manual') {

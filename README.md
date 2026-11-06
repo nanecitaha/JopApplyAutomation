@@ -49,6 +49,16 @@ Then add your own files to `private/`:
 
 Load the extension: `chrome://extensions` → Developer mode → Load unpacked → the `filler` folder.
 
+## Setting up for a new person
+
+Each person's answers differ, so nothing carries over. **Whoever sets this up, including an AI agent, must ask the person these before their first run:**
+
+1. **Are you a U.S. citizen?** Turn on "Skip jobs that require U.S. citizenship" on the dashboard unless they are. Off by default.
+2. **Do you hold a security clearance, or can you get one?** Turn on "Skip jobs that require a security clearance" unless they do. Off by default.
+3. **Standard answers:** work authorization, target salary, in-office and relocation, non-compete, background check, driver's license, consents. Write each in their words. Never copy another person's answers.
+4. **Their own files:** resume, template, API key and answer bank.
+
+
 ## Running
 
 Two terminals, from this folder:
@@ -84,11 +94,11 @@ A batch stops by itself when:
 - no jobs are left (it says so; run the scraper),
 - spending reaches the limit.
 
-**Back on the dashboard:** check Applications for results and each job's answers. Under "AI answers to review", approve or correct AI answers. Only then do they go into the answer bank.
+**Back on the dashboard:** check Applications for results. Click a job to see its answers and edit any of them; saving puts the answer in your bank for next time, without changing anything already sent. **Reapply** puts a job back at the front of the queue. It isn't offered for `Applied` or `Unconfirmed` jobs, which may already be with the employer. Under "AI answers to review", approve or correct AI answers. Only then do they go into the answer bank.
 
 ## What gets queued
 
-US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching your titles, with a description. Jobs with an unknown region stay in the database marked `unknown` and aren't queued.
+US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching your titles, with a description, and not ruled out by your citizenship and clearance boxes. Jobs with an unknown region stay in the database marked `unknown` and aren't queued.
 
 ## Job statuses
 
@@ -113,7 +123,8 @@ Form and job text comes from other people's sites and may try to instruct the AI
 
 - Form text reaches the model only as marked data, and the model has no tools.
 - Questions that try to instruct the AI are flagged and never sent to it.
-- Demographic and ID questions are never sent, and neither are your bank answers on them. Only your bank fills them.
+- Demographic and ID questions (SSN, driver's license number, passport, date of birth, bank details) are never sent, and neither are your bank answers on them. Other license questions, such as FINRA, CPA or "do you have a valid driver's license?", are ordinary questions.
+- Only your bank fills demographic questions, or you if the form asks for an ID.
 - Legal, pay and work-status questions go to the AI only when you've written your position down, and it may only apply that. Legal ones count only from **Standard answers** on the dashboard.
 - Contact details from the bank aren't sent. Your resume is, and it includes whatever it says.
 - The AI may only answer from your resume and bank. If those don't support an answer, it returns "unknown".

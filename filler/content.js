@@ -8,7 +8,7 @@
   let seq = 0;
   let armed = false;
 
-  const SENSITIVE = /social security|\bssn\b|date of birth|birth ?date|\bdob\b|driver'?s licen[cs]e|passport|routing number|account number|bank account|credit card/i;
+  const SENSITIVE = M.SENSITIVE;
   const PLACEHOLDER = /^(select|choose|please select|pick|--|start typing|search|type to search)\b/i;
   const COLORS = { filled: '#16a34a', fuzzy: '#eab308', site: '#3b82f6', 'site-fuzzy': '#eab308', needs: '#ef4444',
     unknown: '#ef4444', failed: '#f97316', manual: '#16a34a', ai: '#9333ea' };
