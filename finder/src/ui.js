@@ -137,6 +137,12 @@ export function saveSettings(db, body) {
   return readSettings(db);
 }
 
+// Same rule as requires_citizenship in server/store.py: jobs only U.S. citizens can get don't count as queued.
+const CITIZEN_ONLY = /(must|required to|need to|have to) (be|hold|have) (a |an )?(u\.?s\.?|united states) citizen|(u\.?s\.?|united states) citizen(s|ship)?( status)? (is |are )?(required|only|needed|mandatory)|requires? (u\.?s\.?|united states) citizenship|(only|exclusively) (u\.?s\.?|united states) citizens/i;
+const GREEN_CARD_OK = /permanent resident|green card|lawful(ly)? resident|\blpr\b/i;
+const MAYBE = /\b(may|might|certain|some|could|preferred)\b/i;
+export const requiresCitizenship = (text) => (text ?? '').replace(/\bU\.S\.(A\.)?/g, 'US').split(/(?<=[.!?\n])\s+/).some((s) => CITIZEN_ONLY.test(s) && !GREEN_CARD_OK.test(s) && !MAYBE.test(s));
+
 export function applyView(db) {
   const settings = readSettings(db);
   const spent = db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total, COUNT(*) AS calls FROM ai_usage').get();
@@ -146,8 +152,8 @@ export function applyView(db) {
   const include = settings.title_include;
   const words = (t) => new RegExp(`(?<![a-z0-9])${t.toLowerCase().replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`);
   const matches = (title) => include.some((t) => words(t).test(title.toLowerCase())) && !settings.title_exclude.some((t) => words(t).test(title.toLowerCase()));
-  const queueRows = db.prepare(`SELECT j.title, (d.description IS NOT NULL AND d.description <> '') AS described FROM jobs j LEFT JOIN job_details d ON d.url = j.url
-    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever') AND j.apply_url LIKE 'http%'`).all().filter((r) => matches(r.title));
+  const queueRows = db.prepare(`SELECT j.title, d.description, (d.description IS NOT NULL AND d.description <> '') AS described FROM jobs j LEFT JOIN job_details d ON d.url = j.url
+    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever') AND j.apply_url LIKE 'http%'`).all().filter((r) => matches(r.title) && !requiresCitizenship(r.description));
   return {
     settings,
     models: AI_MODELS,

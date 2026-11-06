@@ -91,6 +91,22 @@ class Queue(Base):
         self.assertFalse(store.title_matches('Hardware Engineer', ['ware engineer'], []))
 
 
+class CitizenOnly(Base):
+    def test_citizen_only_jobs_are_detected_but_green_card_friendly_ones_are_not(self):
+        for text in ['You must be a U.S. citizen to apply.', 'US citizenship is required.', 'This position requires U.S. citizenship pursuant to a government contract.', 'Open to United States citizens only.']:
+            self.assertTrue(store.requires_citizenship(text), text)
+        for text in ['Applicants must be U.S. citizens or permanent residents.', 'All applicants must be U.S. Citizens or U.S. Permanent Residents (Green Card holders).', 'Citizenship is not required.', 'Global citizen mindset.', 'We build software.', 'Certain programs may require US citizenship.']:
+            self.assertIsNone(store.requires_citizenship(text), text)
+
+    def test_they_leave_the_queue_and_the_form_check_finds_them(self):
+        good = add_job(self.conn, 1)
+        add_job(self.conn, 2, description='Great job. You must be a U.S. citizen.')
+        self.assertEqual([r['url'] for r in store.queue_stats(self.conn)['ready']], [good])
+        r = self.web.post('/job-check', json={'questions': ['Email', 'This position requires U.S. citizenship. Are you a citizen?']}).get_json()
+        self.assertTrue(r['citizenOnly'])
+        self.assertIsNone(self.web.post('/job-check', json={'questions': ['Email']}).get_json()['citizenOnly'])
+
+
 class Batches(Base):
     def test_fewer_jobs_than_asked_says_so_and_stops(self):
         add_job(self.conn, 1)
@@ -343,6 +359,61 @@ class Answers(Base):
         with mock.patch.object(ai, 'client_factory', lambda: client):
             ai.answer_questions(self.conn, [{'id': '1', 'question': 'Describe your work', 'kind': 'text'}], RESUME, 'jd', style='MY-VOICE-SAMPLE')
         self.assertIn('MY-VOICE-SAMPLE', client.messages.create.call_args.kwargs['system'])
+
+    def test_a_demographic_question_with_a_decline_option_is_declined_without_ai(self):
+        q = {'id': '1', 'question': 'Please identify your race', 'kind': 'combo', 'options': ['White', 'Asian', 'I do not wish to answer']}
+        r, client = self.ask([q])
+        self.assertEqual(r['1']['answer'], 'I do not wish to answer')
+        client.messages.create.assert_not_called()
+        r, _ = self.ask([{**q, 'options': ['White', 'Asian']}])
+        self.assertEqual(r['1']['status'], 'restricted')
+        ssn, _ = self.ask([{'id': '1', 'question': 'Social Security Number', 'kind': 'text', 'options': ['Decline']}])
+        self.assertEqual(ssn['1']['status'], 'restricted')
+
+    def test_the_start_date_helper_finds_the_monday_three_weeks_out(self):
+        from datetime import date
+        self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 5)))  # a Thursday
+        self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 2)))  # a Monday
+        self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 8)))  # a Sunday
+
+    def test_bot_checks_never_reach_the_ai(self):
+        for text in ['To ensure you are not a BOT please list the primary colors.', 'Prove you are human: what is 2 + 2?']:
+            r, client = self.ask([{'id': '1', 'question': text, 'kind': 'text'}])
+            self.assertEqual(r['1']['status'], 'human_check', text)
+            client.messages.create.assert_not_called()
+
+    def test_general_consent_does_not_cover_biometrics(self):
+        store.set_setting(self.conn, 'standard_answers', 'Privacy notices and terms: I agree and consent.')
+        r, client = self.ask([{'id': '1', 'question': 'Do you consent to biometric identity verification?', 'kind': 'select', 'options': ['Yes', 'No']}])
+        self.assertEqual(r['1']['status'], 'needs_standard')
+        client.messages.create.assert_not_called()
+
+    def test_education_dates_come_from_standard_answers_only_under_education(self):
+        store.set_setting(self.conn, 'standard_answers', 'Education: Test University, August 2015 to May 2019.')
+        q = {'id': '1', 'question': 'Start date month', 'kind': 'combo', 'options': ['August', 'May'], 'section': 'Education'}
+        self.assertEqual(self.ask([q], ('1', 'answered', 'August'))[0]['1']['answer'], 'August')
+        r, client = self.ask([{**q, 'section': 'Work experience'}])
+        self.assertEqual(r['1']['status'], 'unknown')
+        client.messages.create.assert_not_called()
+
+    def test_date_pieces_never_reach_the_ai(self):
+        for text in ['Start date month', 'End date year', 'Start Date - Date Month', 'Month']:
+            r, client = self.ask([{'id': '1', 'question': text, 'kind': 'combo', 'options': ['November']}])
+            self.assertEqual(r['1']['status'], 'unknown', text)
+            client.messages.create.assert_not_called()
+
+    def test_linkedin_is_not_a_website_answer(self):
+        q = {'id': '1', 'question': 'Website', 'kind': 'text'}
+        self.assertIsNone(ai.check_answer(q, 'https://linkedin.com/in/example', RESUME))
+        self.assertEqual(ai.check_answer({**q, 'question': 'LinkedIn or website'}, 'https://linkedin.com/in/example', RESUME), 'https://linkedin.com/in/example')
+
+    def test_saved_date_pieces_are_not_facts_and_the_section_is_sent(self):
+        store.upsert_bank(self.conn, [{'id': 'a', 'q': 'Start Date - Date Month', 'answer': 'SECRET-12'}, {'id': 'b', 'q': 'End date year', 'answer': 'SECRET-2019'}, {'id': 'c', 'q': 'Years of C#?', 'answer': '7'}])
+        _, client = self.ask([{'id': '1', 'question': 'Describe your degree', 'kind': 'text', 'section': 'Education'}], ('1', 'unknown', ''))
+        kwargs = client.messages.create.call_args.kwargs
+        self.assertNotIn('SECRET', kwargs['system'])
+        self.assertIn('Years of C#?: 7', kwargs['system'])
+        self.assertIn('"section": "Education"', kwargs['messages'][0]['content'])
 
     def test_own_links_are_allowed(self):
         r, _ = self.ask([{'id': '1', 'question': 'Your profile page', 'kind': 'text'}], ('1', 'answered', 'https://linkedin.com/in/example'))

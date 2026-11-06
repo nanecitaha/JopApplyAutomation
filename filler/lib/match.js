@@ -306,6 +306,9 @@
     ['disability', 'Disability status (EEO)', ['disability status', 'do you have a disability', 'disability'], 'Decline to self-identify', DECLINE]
   ];
 
+  // A piece of a date with no meaning of its own: "Start date month", "End date - Date Year", "Month".
+  const isDatePart = q => /^((start|end|from|to|graduation)( date)?( date)? )?(month|year|day)$/.test(normalize(q).replace(/\bdate date\b/, 'date'));
+
   function seedBank() {
     const entries = {};
     const now = Date.now();
@@ -324,5 +327,5 @@
     nickname: 'preferred_name' };
 
   g.JAFMatch = { normalize, tokens, similarity, conflicts, matchQuestion, bestOption, extractTechStack, seedBank,
-    topicOf, isJunkEntry, AUTOCOMPLETE, TECH };
+    topicOf, isJunkEntry, isDatePart, AUTOCOMPLETE, TECH };
 })(globalThis);

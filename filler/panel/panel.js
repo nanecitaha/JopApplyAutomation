@@ -141,6 +141,11 @@ async function fillPage(tab) {
   const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6 });
   items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
   await fillAgainIfNeeded();
+  // Before paying for AI answers: a form limited to U.S. citizens gets skipped in a batch.
+  if (currentJob) {
+    const check = await jobApi('/job-check', { questions: items.map(i => i.question) });
+    if (check.citizenOnly) { renderResults(); return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, citizenOnly: check.citizenOnly }; }
+  }
   if (settings.useAi && !blocked) {
     await askAi();
     // An answer can reveal a follow-up question, so look once more.
@@ -192,6 +197,7 @@ async function askAi() {
     for (const blank of res.items || []) {
       let it = items.find(i => i.frameId === frameId && i.fid === blank.fid);
       if (!it) { it = { ...blank, frameId, status: 'unknown' }; items.push(it); }
+      it.section = blank.section;
       if (it.asked) continue; // once per question, so filling again never pays twice
       if (it.status === 'filled' || it.status === 'fuzzy' || it.status === 'site' || it.status === 'site-fuzzy') it.status = 'failed'; // said it filled, but it's empty
       open.push(it);
@@ -208,7 +214,7 @@ async function askAi() {
     if (read && read.options.length) it.options = read.options.length >= 100 ? [] : read.options;
   }
   const r = await jobApi('/ai/answer', { url: (currentJob && currentJob.jobUrl) || currentPageUrl, jd: $('jdOverride').value.trim(),
-    questions: open.map(it => ({ id: key(it), question: it.question, kind: it.kind, options: it.options })) });
+    questions: open.map(it => ({ id: key(it), question: it.question, kind: it.kind, options: it.options, section: it.section })) });
   if (!r.answers || r.ok === false) {
     $('ai').append(h('div', { class: 'blocker warn' }, `⚠ AI: ${r.message || 'no reply.'} These questions need you.`));
     open.forEach(it => { it.aiNote = 'The AI could not be asked.'; });
@@ -561,6 +567,11 @@ async function batchLoop() {
     batch.answers = null;
     batch.resumeSource = null;
     if (batch.stop) continue;
+    if (outcome.reason) {
+      batchMsg(`${job.company || ''}: ${outcome.reason}`);
+      $('resume').prepend(h('div', { class: 'blocker warn' }, `⚠ ${job.company || ''} - ${job.title}: ${outcome.outcome}. ${outcome.reason}`));
+      await sleep(4000); // long enough to read before the next job opens in this tab
+    }
     if (outcome.submitted && currentMode() === 'auto') {
       status(`Waiting ${settings.autoDelay}s before the next job…`);
       await sleep(settings.autoDelay * 1000);
@@ -590,6 +601,7 @@ async function applyToCurrent(tab) {
   batch.resumeSource = result.resume.source;
   batch.answers = await formState();
 
+  if (result.citizenOnly) return { outcome: 'skipped', reason: `U.S. citizens only: ${result.citizenOnly}` };
   const closed = result.blockers.find(b => /looks closed/.test(b.text));
   if (closed) return { outcome: 'closed', reason: closed.text };
   if (currentMode() === 'manual') {
@@ -639,11 +651,16 @@ async function autoSubmit() {
     if (!wasConfirmed && anyConfirmed(checks)) return { outcome: 'applied', reason: null, submitted: true };
     const block = checks.flatMap(c => c.blockers || []).find(b => b.level === 'block');
     if (block) return { outcome: 'needs_human', reason: `After Submit: ${block.text}`, submitted: true };
+    if (waited >= 2000 && checks.some(c => c.formBlank && c.hasSubmit && !c.alerts)) // visible errors mean the site rejected it, handled below
+      // Real applications have come through after a page like this, so it's never reported as not sent.
+      return { outcome: 'unconfirmed', reason: "The page reloaded a blank form after Submit. It may still have gone through, so check your email before submitting again.", submitted: true };
     const url = (await chrome.tabs.get(batch.tabId)).url;
     if (waited >= 6000 && url === startUrl && checks.some(c => c.errors > 0 && c.hasSubmit))
       return { outcome: 'needs_human', reason: 'The site rejected the form: it shows errors.', submitted: true };
   }
-  return { outcome: 'unconfirmed', reason: 'Submit was clicked, but no confirmation appeared. Check this one yourself.', submitted: true };
+  // Enough detail to tell later what the page actually did.
+  const end = (await pageChecks()).filter(c => c.text).map(c => `${c.url} : ${c.text}`).join(' | ').replace(/\s+/g, ' ').slice(0, 400);
+  return { outcome: 'unconfirmed', reason: `Submit was clicked, but no confirmation appeared. It may still have gone through, so check your email before submitting again. Page: ${end}`, submitted: true };
 }
 
 // Waits while you check the form. You submit it yourself; a confirmation page counts as Applied.

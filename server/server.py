@@ -178,6 +178,15 @@ def ai_answer():
         return jsonify({"ok": False, "message": str(e), "answers": {}})
     return jsonify({"ok": True, "answers": answers})
 
+# For the filler: does this form limit the job to U.S. citizens? Batches skip those.
+@app.route('/job-check', methods=['POST'])
+def job_check():
+    for question in (request.json or {}).get('questions', []):
+        sentence = store.requires_citizenship(str(question))
+        if sentence:
+            return jsonify({"citizenOnly": sentence})
+    return jsonify({"citizenOnly": None})
+
 @app.route('/spend', methods=['GET'])
 def spend():
     conn = db()

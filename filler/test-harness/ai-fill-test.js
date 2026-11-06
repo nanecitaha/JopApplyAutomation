@@ -48,6 +48,10 @@ copy.close();
   if (!sw) sw = await ctx.waitForEvent('serviceworker');
   const extId = sw.url().split('/')[2];
   await sw.evaluate(async base => { await chrome.storage.local.set({ settings: { tailorUrl: base, resumeMode: 'off', useAi: true, autoRun: false, threshold: 0.6, tailorTimeout: 60, displayResumePath: false, autoDelay: 15 } }); }, `http://localhost:${PORT}`);
+  // --unfocused acts like the real side panel: it holds the focus, so the page never gets real focus events.
+  if (argv.includes('--unfocused')) await ctx.addInitScript(() => {
+    for (const type of ['focus', 'blur', 'focusin', 'focusout']) window.addEventListener(type, e => { if (e.isTrusted) e.stopImmediatePropagation(); }, true);
+  });
   const panel = await ctx.newPage();
   await panel.goto(`chrome-extension://${extId}/panel/panel.html`);
   await sleep(1500);
@@ -72,6 +76,7 @@ copy.close();
       const menus = await form.evaluate(() => [...document.querySelectorAll('[role="option"], [class*="__option" i]')].filter(e => e.getClientRects().length).map(e => e.innerText.slice(0, 30)));
       entry.openMenus = menus.length;
       entry.menuText = menus.slice(0, 4);
+
       entry.finalValues = (await panel.evaluate(async () => (await sendAll({ type: 'state' })).flatMap(r => r.res.items || []))).map(f => ({ q: f.question, a: f.answer, source: f.source, required: f.required, sensitive: f.sensitive }));
       await form.screenshot({ path: path.join(OUT, `${report.length + 1}.png`), fullPage: true }).catch(() => {});
     } catch (e) { entry.error = e.message; }

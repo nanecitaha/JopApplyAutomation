@@ -25,12 +25,12 @@ def create(**kwargs):
     answers = []
     for q in json.loads(found.group(1)):
         text = q['question'].lower()
-        if text == 'school':
+        if 'preferred shift' in text:
+            answers.append({'id': q['id'], 'status': 'answered', 'answer': 'Evening'})
+        elif text == 'school':
             answers.append({'id': q['id'], 'status': 'answered', 'answer': 'Marmara University'})
         elif text == 'college':
             answers.append({'id': q['id'], 'status': 'answered', 'answer': 'University 7'})
-        elif 'start month' in text:
-            answers.append({'id': q['id'], 'status': 'answered', 'answer': 'March'})
         elif 'years of c#' in text:
             answers.append({'id': q['id'], 'status': 'answered', 'answer': q['options'][-1] if q['options'] else 'NO OPTIONS READ'})
         elif 'in-office' in text:

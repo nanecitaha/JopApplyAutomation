@@ -80,8 +80,10 @@ for (const [q, banned, options] of MUST_NOT) {
   const fits = !m || !options || m.kind === 'exact' || M.bestOption(options, m.entry.answer, m.entry.hints) >= 0;
   check(!(m && fits && banned.includes(m.entry.id)), `"${q}" must not match ${m && m.entry.id}`);
 }
+for (const q of ['Start date month', 'End date year', 'Start Date - Date Month', 'Month', 'Graduation year']) check(M.isDatePart(q), `"${q}" is a date part`);
+for (const q of ['Earliest start date', 'How many years of experience?', 'Start date']) check(!M.isDatePart(q), `"${q}" is not a date part`);
 check(M.isJunkEntry(bank.l_select), '"Select" should be a junk entry');
 check(!M.isJunkEntry(bank.email), 'email should not be a junk entry');
 
-console.log(failures ? `${failures} failure(s)` : `All ${MUST.length + MUST_NOT.length + 2} checks passed.`);
+console.log(failures ? `${failures} failure(s)` : `All ${MUST.length + MUST_NOT.length + 10} checks passed.`);
 process.exit(failures ? 1 : 0);

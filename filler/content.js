@@ -284,12 +284,42 @@
     return opts;
   }
 
+  // The side panel keeps the keyboard focus, so the page gets no real focus events. Widgets like react-select open and
+  // close on those events, so they're sent by hand.
+  const fireFocus = (el, type) => el.dispatchEvent(new FocusEvent(type, { bubbles: type.startsWith('focus'), cancelable: false }));
+
+  // Opens a dropdown without toggling it shut if it's already open. Returns its options.
+  async function openCombo(el) {
+    let opts = visibleOptions(el);
+    if (opts.length) return opts;
+    el.scrollIntoView({ block: 'center' });
+    el.focus();
+    fireFocus(el, 'focusin');
+    click(el);
+    for (let i = 0; i < 8 && !opts.length; i++) { await sleep(150); opts = visibleOptions(el); }
+    if (opts.length) return opts;
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
+    for (let i = 0; i < 8 && !opts.length; i++) { await sleep(150); opts = visibleOptions(el); }
+    return opts;
+  }
+
+  // After choosing: the value must stay, so only the focus goes.
+  async function closeCombo2(f) {
+    f.el.blur();
+    fireFocus(f.el, 'focusout');
+    fireFocus(f.el, 'blur');
+    await sleep(50);
+  }
+
   // Clearing the typed text can reopen the menu, so it comes first.
   async function closeCombo(f) {
     const el = f.el;
     if (el.tagName === 'INPUT') setNative(el, '');
+    await sleep(50);
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
     el.blur();
+    fireFocus(el, 'focusout');
+    fireFocus(el, 'blur');
     await sleep(100);
   }
 
@@ -297,7 +327,7 @@
   function blanks() {
     return { items: collect().filter(f => f.question && !SENSITIVE.test(f.question) && !getValue(f)).map(f => {
       const r = report.get(f.fid) || {};
-      return { fid: f.fid, question: f.question, kind: f.kind, options: f.options || [], required: isRequired(f), entryId: r.entryId || null, filled: r.status || 'unknown', isNew: !report.has(f.fid) };
+      return { fid: f.fid, question: f.question, kind: f.kind, options: f.options || [], required: isRequired(f), entryId: r.entryId || null, filled: r.status || 'unknown', isNew: !report.has(f.fid), section: sectionOf(f.el) };
     }) };
   }
 
@@ -306,11 +336,7 @@
     const f = findField(fid);
     if (!f) return { options: [] };
     if (f.kind !== 'combo') return { options: f.options || [] };
-    f.el.scrollIntoView({ block: 'center' });
-    f.el.focus();
-    click(f.el);
-    let opts = [];
-    for (let i = 0; i < 10 && !opts.length; i++) { await sleep(150); opts = visibleOptions(f.el); }
+    const opts = await openCombo(f.el);
     const options = [...new Set(opts.map(o => clean(txt(o))).filter(Boolean))].slice(0, 100);
     await closeCombo(f);
     return { options };
@@ -320,15 +346,22 @@
   // A loose match here is how "Marmara University" could become the first school with "University" in it.
   async function fillSearchBox(f, answer) {
     const el = f.el;
-    el.scrollIntoView({ block: 'center' });
-    el.focus();
-    click(el);
+    await openCombo(el);
     if (el.tagName === 'INPUT') setNative(el, answer.slice(0, 40));
     const want = M.normalize(answer);
     for (let i = 0; i < 14; i++) {
       await sleep(150);
       const hit = visibleOptions(el).find(o => M.normalize(txt(o)).includes(want));
-      if (hit) { click(hit); await sleep(200); return true; }
+      if (hit) { click(hit); await sleep(200); await closeCombo2(f); return true; }
+    }
+    // A school the list doesn't have: "Other" is the honest choice.
+    if (/\b(school|university|college|institution)\b/i.test(f.question)) {
+      if (el.tagName === 'INPUT') setNative(el, 'Other');
+      for (let i = 0; i < 10; i++) {
+        await sleep(150);
+        const other = visibleOptions(el).find(o => M.normalize(txt(o)) === 'other');
+        if (other) { click(other); await sleep(200); await closeCombo2(f); return true; }
+      }
     }
     await closeCombo(f);
     return false;
@@ -336,9 +369,7 @@
 
   async function fillCombo(f, answer, hints) {
     const el = f.el;
-    el.scrollIntoView({ block: 'center' });
-    el.focus();
-    click(el);
+    await openCombo(el);
     const typed = el.tagName === 'INPUT';
     if (typed) setNative(el, answer.slice(0, 40));
     let opts = [];
@@ -358,6 +389,7 @@
     }
     click(opts[idx]);
     await sleep(200);
+    await closeCombo2(f);
     return true;
   }
 
@@ -393,7 +425,8 @@
       }
       case 'check1': {
         const a = M.normalize(answer);
-        if (/^(yes|y|true|checked|agree|i agree)$/.test(a)) { clickChoice(f.el); return f.el.checked; }
+        // The AI answers a lone checkbox with its label, because that's the option it was shown.
+        if (/^(yes|y|true|checked|agree|i agree)$/.test(a) || (f.options || []).some(o => M.normalize(o) === a)) { clickChoice(f.el); return f.el.checked; }
         return /^(no|n|false|unchecked)$/.test(a); // leave unchecked
       }
       case 'combo': return fillCombo(f, answer, hints);
@@ -534,6 +567,9 @@
       }
       if (SENSITIVE.test(q)) { out.push({ ...base, status: 'sensitive' }); highlight(f, 'unknown'); continue; }
 
+      // "Start date year" means something different on every form, so a saved answer can't be trusted for it.
+      if (M.isDatePart(q)) { report.set(f.fid, { status: getValue(f) ? 'site' : 'unknown', resolved: null }); if (!getValue(f)) highlight(f, 'unknown'); out.push({ ...base, status: getValue(f) ? 'site' : 'unknown', value: getValue(f) }); continue; }
+
       let m = null;
       const acId = M.AUTOCOMPLETE[f.autocomplete && f.autocomplete.split(/\s+/).pop()];
       if (acId && entries[acId]) m = { entry: entries[acId], score: 1, kind: 'exact' };
@@ -628,6 +664,16 @@
   }
 
   // ---------- batches ----------
+  // The closest heading above a field, so "Start date month" under Education isn't read as a job's start date.
+  function sectionOf(el) {
+    if (el.closest('[class*="education" i]')) return 'Education'; // Greenhouse's heading is a plain paragraph
+    let found = '';
+    for (const h of document.querySelectorAll('h1, h2, h3, h4, h5, legend, [role="heading"], [class*="section-header" i], [class*="section__header" i]')) {
+      if (h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING && visible(h) && txt(h).length < 80) found = txt(h);
+    }
+    return found;
+  }
+
   const sourceOf = (r, value) => {
     const same = (a, b) => String(a).replace(/[^a-z0-9]/gi, '').toLowerCase() === String(b).replace(/[^a-z0-9]/gi, '').toLowerCase();
     if (r && r.autoValue && !same(value, r.autoValue)) return 'manual'; // you changed it (a site reformatting a phone number doesn't count)
@@ -666,11 +712,18 @@
   }
 
   const CONFIRMED = /thank you for (applying|submitting|your application)|thanks for applying|application (has been |was |is )?(successfully )?(submitted|received|sent)|we('ve| have) received your application|your application (has been|was) (received|submitted|sent)|successfully (submitted|applied)/i;
+  const CONFIRM_URL = /\/(confirmation|thanks|thank-you|thankyou|application-submitted)(\/|$)/i; // sites word their own thank-you page
   function pageCheck() {
     const body = (document.body ? document.body.innerText : '').slice(0, 30000);
     const errors = [...document.querySelectorAll('[aria-invalid="true"], [role="alert"], input:invalid, select:invalid, textarea:invalid')]
       .filter(e => visible(e) && (e.getAttribute('role') !== 'alert' || txt(e))).length;
-    return { confirmed: CONFIRMED.test(body), errors, blockers: blockers(), hasSubmit: !!findSubmit() };
+    // A form that's blank again after Submit was reloaded, not sent.
+    const fields = collect().filter(f => f.question && f.kind !== 'check1');
+    const empty = fields.filter(f => !getValue(f)).length;
+    // An empty required field counts as an error above, but only a message on the page means the site refused the form.
+    const alerts = [...document.querySelectorAll('[aria-invalid="true"], [role="alert"]')].filter(e => visible(e) && (e.getAttribute('role') !== 'alert' || txt(e))).length;
+    return { confirmed: CONFIRMED.test(body) || CONFIRM_URL.test(location.pathname), errors, alerts, blockers: blockers(), hasSubmit: !!findSubmit(),
+      formBlank: fields.length >= 3 && empty / fields.length > 0.7, url: location.href, text: body.slice(0, 160) };
   }
 
   // Save automatically when you move to the next step or submit.

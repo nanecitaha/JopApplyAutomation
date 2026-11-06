@@ -342,3 +342,11 @@ test('Crawl and Discover fetch descriptions afterwards, and Describe alone does 
   assert.equal(f.spawn.spawned.length, 1);
   f.close();
 });
+
+test('the queue line leaves out citizen-only jobs, with the same rule as the server', async () => {
+  const { requiresCitizenship } = await import('../src/ui.js');
+  assert.ok(requiresCitizenship('Great job. You must be a U.S. citizen.'));
+  assert.ok(requiresCitizenship('This position requires U.S. citizenship pursuant to a contract.'));
+  assert.ok(!requiresCitizenship('Applicants must be U.S. citizens or permanent residents.'));
+  assert.ok(!requiresCitizenship(null));
+});

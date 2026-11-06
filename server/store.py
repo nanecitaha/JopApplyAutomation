@@ -86,6 +86,22 @@ def save_tech_stack(conn, job_url, stack):
     conn.commit()
 
 
+# Jobs only U.S. citizens can get. "Citizens or permanent residents" isn't one of them, because a green card qualifies.
+CITIZEN_ONLY = re.compile(r"(must|required to|need to|have to) (be|hold|have) (a |an )?(u\.?s\.?|united states) citizen|(u\.?s\.?|united states) citizen(s|ship)?( status)? (is |are )?(required|only|needed|mandatory)|requires? (u\.?s\.?|united states) citizenship|(only|exclusively) (u\.?s\.?|united states) citizens", re.I)
+MAYBE = re.compile(r'\b(may|might|certain|some|could|preferred)\b', re.I)
+GREEN_CARD_OK = re.compile(r'permanent resident|green card|lawful(ly)? resident|\blpr\b', re.I)
+
+
+def requires_citizenship(text):
+    """The sentence that limits this job to citizens, or None."""
+    # "U.S." would otherwise end the sentence. "Certain programs may require..." isn't a limit on this job.
+    plain = re.sub(r'\bU\.S\.(A\.)?', 'US', text or '')
+    for sentence in re.split(r'(?<=[.!?\n])\s+', plain):
+        if CITIZEN_ONLY.search(sentence) and not GREEN_CARD_OK.search(sentence) and not MAYBE.search(sentence):
+            return sentence.strip()[:200]
+    return None
+
+
 def title_matches(title, include, exclude):
     def has(term):
         return re.search(r'(?<![a-z0-9])' + re.escape(term.strip().lower()) + r'(?![a-z0-9])', (title or '').lower())
@@ -114,9 +130,10 @@ def queue_stats(conn):
         WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply')
           AND j.ats IN ({placeholders}) AND j.apply_url LIKE 'http%'""", QUEUE_ATS).fetchall()
     matching = [r for r in rows if title_matches(r['title'], settings['title_include'], settings['title_exclude'])]
-    ready = [r for r in matching if r['description']]
+    ready = [r for r in matching if r['description'] and not requires_citizenship(r['description'])]
     ready.sort(key=lambda r: (r['status'] != 'ReadyToApply', r['first_seen']))
-    return {'ready': ready, 'waiting_description': len(matching) - len(ready), 'settings': settings,
+    waiting = [r for r in matching if not r['description']]
+    return {'ready': ready, 'waiting_description': len(waiting), 'settings': settings,
             'titles_set': any(t.strip() for t in settings['title_include'])}
 
 
