@@ -231,6 +231,8 @@ def setup_checks(config_path):
         {'name': 'Resume template', 'ok': os.path.exists(resolve('template_path')), 'help': f"Add it at {config.get('template_path')}"},
         {'name': 'Backup resume', 'ok': os.path.exists(resolve('backup_resume_path')), 'help': f"Add it at {config.get('backup_resume_path')}"},
         {'name': 'Anthropic API key', 'ok': has_key, 'help': 'Add ANTHROPIC_API_KEY=your-key to private/.env, then close and reopen the app'},
+        {'name': 'Home location', 'ok': bool(str(config.get('home_location') or '').strip()),
+         'help': 'Set home_location in private/config.json to where you live, like "Irvine, CA". Remote-only jobs show it on your resume'},
         {'name': 'LibreOffice (makes PDFs)', 'ok': os.path.exists(LIBREOFFICE) or bool(shutil.which('soffice')), 'help': 'Install it from https://www.libreoffice.org'},
     ]
 

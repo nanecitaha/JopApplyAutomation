@@ -42,7 +42,11 @@ The dashboard then lists what's still missing at the top:
 | `answer-style.md` | Optional. Samples of your writing, so AI answers sound like you. |
 | `answer-bank.json` | Optional. Load it with `server/venv/bin/python server/import_bank.py private/answer-bank.json`. |
 
-`private/config.json` is created for you. Set `file_name` in it to your resume's file name.
+`private/config.json` is created for you. In it, set:
+- `file_name`: your resume's file name.
+- `home_location`: where you live, like `Irvine, CA`.
+
+**Location on the resume:** put `{{LOCATION}}` in `Template.docx` where your city goes, in the font you want. A job you'd work in person, hybrid or on-site, gets its own city there, like `Arlington, VA`. A remote-only job gets your `home_location`. If a job offers remote and in-person, the in-person city wins. Anything unclear, such as "Chicago Office" or a location with no city, gets your `home_location`. The panel shows which location each resume used. The form's location questions, like "Location (City)", get the same city, and the AI is told to use it too. That city is never saved to your answer bank, so your home stays your answer for every other job.
 
 **The extension is one step you do yourself, once.** Chrome doesn't let programs install an unpacked extension. The first start opens `chrome://extensions` and shows the folder: turn on Developer mode, click **Load unpacked**, and choose `filler`. Chrome remembers it. The dashboard's setup list clears this item once the side panel has been opened.
 

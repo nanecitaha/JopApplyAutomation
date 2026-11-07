@@ -78,7 +78,7 @@ async function getResume(jd, techStack, page, stackError) {
   const ct = res.headers.get('content-type') || '';
   if (/pdf|octet-stream|officedocument|msword/.test(ct)) {
     const file = await blobToFile(await res.blob(), nameFromDisposition(res) || 'resume.pdf');
-    return { ...file, source: res.headers.get('X-Resume-Source') || 'tailored', note: res.headers.get('X-Resume-Note') || '' };
+    return { ...file, source: res.headers.get('X-Resume-Source') || 'tailored', note: res.headers.get('X-Resume-Note') || '', location: res.headers.get('X-Resume-Location') || '' };
   }
 
   let body = ct.includes('json') ? await res.json() : (await res.text()).trim();
@@ -112,6 +112,8 @@ function downloadResume() {
 
 // ---------- run ----------
 // Fills the given tab and returns what happened, for the batch to decide on.
+let fillOverrides = {}; // bank answers replaced for this page only, like the location of an in-person job
+
 async function fillPage(tab) {
   ['blockers', 'resume', 'summary', 'fuzzy', 'ai', 'ask'].forEach(id => { $(id).textContent = ''; });
   items = [];
@@ -138,7 +140,10 @@ async function fillPage(tab) {
   else if (settings.resumeMode !== 'off' && fieldCount && !uploadFrame) $('resume').append(h('div', { class: 'muted' }, 'No resume upload field on this page.'));
 
   status('Filling fields…');
-  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6 });
+  // An in-person job's resume shows that job's city; the form's location questions must say the same.
+  const place = await jobApi('/job-location', { url: (currentJob && currentJob.jobUrl) || tab.url });
+  fillOverrides = place && place.inPerson && place.formLocation ? { location: place.formLocation } : {};
+  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides });
   items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
   await fillAgainIfNeeded();
   // Before paying for AI answers: a form this person can't qualify for gets skipped in a batch.
@@ -164,7 +169,7 @@ async function fillAgainIfNeeded() {
   status('The form changed. Filling it again…');
   await sleep(1000);
   const answered = items.filter(i => i.status === 'ai' || i.asked);
-  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6 });
+  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides });
   items = fills.flatMap(f => (f.res.items || []).map(it => {
     const known = answered.find(a => a.frameId === f.frameId && a.fid === it.fid);
     return known && it.status !== 'filled' ? known : { ...it, frameId: f.frameId };
@@ -254,6 +259,7 @@ async function doResume(frameId) {
     const file = await getResume(jd, stack, top, stackError);
     setCurrentResume(file, currentPageUrl);
     if (file.source === 'backup') box.append(h('div', { class: 'blocker warn' }, `⚠ Using your backup resume. ${file.note}`));
+    else if (file.location) box.append(h('div', { class: 'muted' }, `Resume location: ${file.location}`));
     status('Uploading the resume and waiting for the site to parse it…');
     const up = await sendFrame(frameId, { type: 'upload', file });
     box.append(h('div', { class: up && up.ok ? 'ok' : 'blocker' }, up ? up.detail : 'Upload failed: attach the resume manually.'));

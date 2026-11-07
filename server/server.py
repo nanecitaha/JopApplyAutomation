@@ -11,10 +11,11 @@ from docx.shared import Pt, RGBColor
 
 import ai
 import store
+from resume_location import job_location
 
 app = Flask(__name__)
 # The server holds your answers and can start applications, so only the filler extension may call it from a browser.
-CORS(app, origins=[r'chrome-extension://.*'], expose_headers=['X-Resume-Source', 'X-Resume-Note'])
+CORS(app, origins=[r'chrome-extension://.*'], expose_headers=['X-Resume-Source', 'X-Resume-Note', 'X-Resume-Location'])
 LOCAL_HOSTS = {'localhost', '127.0.0.1'}
 
 ROOT = store.ROOT
@@ -49,6 +50,9 @@ PLACEHOLDER = config.get("placeholder", "{{JOB_DETAILS}}")
 FONT_SIZE = config.get("font_size_pt", 11)
 FONT_COLOR = config.get("font_color_hex", "000000")
 FILE_NAME = config.get("file_name", "Resume.docx")
+# Where you live, for remote-only jobs. In-person jobs put their own city in the template's {{LOCATION}} instead.
+LOCATION_PLACEHOLDER = config.get("location_placeholder", "{{LOCATION}}")
+HOME_LOCATION = config.get("home_location", "")
 
 def db():
     if 'conn' not in g:
@@ -96,6 +100,42 @@ def replace_and_style_text(paragraph, details):
             except Exception:
                 pass
 
+def replace_keeping_style(paragraph, placeholder, value):
+    """Swaps the placeholder for the value in the template's own font, even when Word split it across several runs."""
+    while placeholder in paragraph.text:
+        runs = paragraph.runs
+        text = ''.join(r.text for r in runs)
+        start = text.index(placeholder)
+        end = start + len(placeholder)
+        pos, first = 0, None
+        for run in runs:
+            run_start, run_end = pos, pos + len(run.text)
+            pos = run_end
+            if run_end <= start or run_start >= end:
+                continue
+            keep_before = run.text[:max(0, start - run_start)] if first is None else ''
+            keep_after = run.text[end - run_start:] if run_end > end else ''
+            if first is None:
+                first = run
+                run.text = keep_before + value + keep_after
+            else:
+                run.text = keep_after
+        if first is None:  # the placeholder is not in any run (a field or hyperlink); leave it rather than loop
+            break
+
+def fill_location(doc, value):
+    paragraphs = list(doc.paragraphs)
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                paragraphs += cell.paragraphs
+    for section in doc.sections:
+        for part in (section.header, section.footer):
+            paragraphs += part.paragraphs
+    for paragraph in paragraphs:
+        if LOCATION_PLACEHOLDER in paragraph.text:
+            replace_keeping_style(paragraph, LOCATION_PLACEHOLDER, value)
+
 def copy_to_clipboard(text):
     process = subprocess.Popen('pbcopy', env={'LANG': 'en_US.UTF-8'}, stdin=subprocess.PIPE)
     process.communicate(text.encode('utf-8'))
@@ -128,6 +168,7 @@ def generate_doc():
             for cell in row.cells:
                 for paragraph in cell.paragraphs:
                     replace_and_style_text(paragraph, details)
+    fill_location(doc, data.get('location') or HOME_LOCATION)
 
     # 4. Save temporary .docx
     temp_docx_path = os.path.join(folder_path, FILE_NAME)
@@ -189,10 +230,18 @@ def ai_answer():
     job = store.find_job(conn, data.get('url', ''))
     jd = (job['description'] if job else '') or data.get('jd', '')
     try:
-        answers = ai.answer_questions(conn, questions, ai.read_resume_text(BACKUP_RESUME), jd, job_url=job['url'] if job else None, style=ai.read_style(STYLE_PATH))
+        place = job_location(job, HOME_LOCATION)
+        location_note = f"For this job, give your location as {place['location']} (it's what this job's resume shows)." if place['inPerson'] else ''
+        answers = ai.answer_questions(conn, questions, ai.read_resume_text(BACKUP_RESUME), jd, job_url=job['url'] if job else None, style=ai.read_style(STYLE_PATH), location_note=location_note)
     except ai.AiUnavailable as e:
         return jsonify({"ok": False, "message": str(e), "answers": {}})
     return jsonify({"ok": True, "answers": answers})
+
+# For the filler: the location the resume shows for this job. An in-person job's city also answers the form's
+# location questions, so the form and the resume agree.
+@app.route('/job-location', methods=['POST'])
+def job_location_route():
+    return jsonify(job_location(store.find_job(db(), (request.json or {}).get('url', '')), HOME_LOCATION))
 
 # For the filler: does this form rule the job out for this person? Batches skip those.
 @app.route('/job-check', methods=['POST'])
@@ -288,12 +337,14 @@ def company_and_role(title):
         return parts[0], parts[1]
     return 'Unknown_Company', title or 'Unknown_Role'
 
-def send_resume(file_path, name, source, note='', data=None):
+def send_resume(file_path, name, source, note='', data=None, location=''):
     if data and data.get('copyPath'):  # the filler's displayResumePath setting
         copy_to_clipboard(file_path)
     response = send_file(file_path, as_attachment=True, download_name=name)
     response.headers['X-Resume-Source'] = source
     response.headers['X-Resume-Note'] = note.encode('ascii', 'ignore').decode()[:200]
+    if location:
+        response.headers['X-Resume-Location'] = location.encode('ascii', 'ignore').decode()[:200]
     return response
 
 def send_backup(data, job_url, company, role, jd, reason):
@@ -319,8 +370,11 @@ def tailor():
     jd = (job['description'] if job else '') or data.get('jd', '')
     if not stack_text:
         return send_backup(data, job_url, company, role, jd, data.get('stackError') or 'No tech stack for this job.')
+    place = job_location(job, HOME_LOCATION)
+    location, location_reason = place['location'], place['reason']
+    print(f"Resume location for {company} - {role}: {location or '(none set)'} ({location_reason})")
     payload = {'company': company, 'role': role, 'details': stack_text, 'jobUrl': job_url,
-               'techStack': stack_text, 'fullJd': jd, 'copyToClipboard': False}
+               'techStack': stack_text, 'fullJd': jd, 'copyToClipboard': False, 'location': location}
     try:
         with app.test_request_context('/generate', method='POST', json=payload):
             folder_path = generate_doc().get_json()['path']
@@ -328,7 +382,7 @@ def tailor():
         return send_backup(data, job_url, company, role, jd, f'Tailoring failed: {e}')
     pdf = os.path.join(folder_path, os.path.splitext(FILE_NAME)[0] + '.pdf')
     if os.path.isfile(pdf):
-        return send_resume(pdf, os.path.basename(pdf), 'tailored', '', data)
+        return send_resume(pdf, os.path.basename(pdf), 'tailored', '', data, f'{location} ({location_reason})' if location else '')
     return send_backup(data, job_url, company, role, jd, 'The tailored PDF was not created.')
 
 @app.route('/test', methods=['GET'])

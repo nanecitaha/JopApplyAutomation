@@ -562,10 +562,17 @@
     return (bank && bank.entries) || {};
   }
 
-  async function fill({ threshold }) {
+  let overridden = new Set(); // bank entries answered differently on this page only
+
+  async function fill({ threshold, overrides }) {
     armed = true;
     clearHighlights();
-    const entries = await getBank();
+    const entries = { ...(await getBank()) };
+    // This page only, never saved: an in-person job's city replaces your home in the "location" answer.
+    overridden = new Set();
+    for (const [id, answer] of Object.entries(overrides || {})) {
+      if (entries[id] && answer) { entries[id] = { ...entries[id], answer: String(answer) }; overridden.add(id); }
+    }
     const fields = collect();
     const out = [];
     for (const f of fields) {
@@ -671,6 +678,7 @@
       if (r && (r.status === 'fuzzy' || r.status === 'site-fuzzy') && !r.resolved) continue; // never save unconfirmed fuzzy matches
       if (r && r.resolved === 'wrong' && r.autoValue && v === r.autoValue) continue; // still holds the rejected auto-fill
       if (r && r.status === 'ai' && v === r.autoValue) continue; // an AI answer goes to the bank only after you approve it
+      if (r && overridden.has(r.entryId)) continue; // holds this job's city, which must not replace your home in the bank
       const linked = r && (r.kind === 'exact' || r.resolved === 'confirm' || (r.status === 'needs' && r.entryId)) ? r.entryId : null;
       items.push({ question: q, answer: v, kind: f.kind, options: f.options || [], entryId: linked, forceNew: !!(r && r.resolved === 'wrong') });
     }

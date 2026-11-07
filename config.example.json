@@ -7,5 +7,7 @@
   "file_name": "Your_Name_Resume.docx",
   "backup_resume_path": "private/resume-backup.pdf",
   "db_path": "data/jobs.db",
-  "prompt_path": "prompts/jd-keyword-extraction-prompt.md"
+  "prompt_path": "prompts/jd-keyword-extraction-prompt.md",
+  "home_location": "",
+  "location_placeholder": "{{LOCATION}}"
 }

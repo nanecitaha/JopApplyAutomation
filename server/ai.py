@@ -292,11 +292,13 @@ def topic_is_covered(topic, standard, facts):
     return bool(topic.search(standard if topic in LEGAL_TOPICS or topic is EDUCATION else standard + '\n' + facts))
 
 
-def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''):
+def answer_questions(conn, questions, resume_text, jd='', job_url=None, style='', location_note=''):
     """questions: [{id, question, kind, options}]. Returns {id: {status, answer, reason}}."""
     bank = store.get_bank(conn)
     facts = facts_from_bank(bank)
     standard = str(store.get_settings(conn).get('standard_answers') or '').strip()
+    if location_note:  # an in-person job: the resume shows that job's city, so the answers must too
+        standard = (standard + '\n' + location_note).strip()
     allowed_text = resume_text + '\n' + facts + '\n' + standard
     results, to_ask = {}, []
     for q in questions:

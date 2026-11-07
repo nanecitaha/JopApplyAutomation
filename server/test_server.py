@@ -485,5 +485,71 @@ class Bank(Base):
         self.assertEqual(self.web.get('/bank').get_json()['entries'], {})
 
 
+
+class ResumeLocation(unittest.TestCase):
+    HOME = 'Irvine, CA'
+
+    def where(self, workplace, location):
+        from resume_location import resume_location
+        return resume_location(workplace, location, self.HOME)[0]
+
+    def test_remote_only_keeps_home_and_in_person_uses_the_job_city(self):
+        self.assertEqual(self.where('remote', 'Remote, USA'), self.HOME)
+        self.assertEqual(self.where('remote', 'Mountain View, CA'), self.HOME)  # the site says remote: its HQ city doesn't count
+        self.assertEqual(self.where('hybrid', 'San Francisco, California, United States'), 'San Francisco, CA')
+        self.assertEqual(self.where('onsite', 'Chicago, IL 60607, United States'), 'Chicago, IL')
+        self.assertEqual(self.where('unknown', 'Seattle, WA'), self.HOME)
+
+    def test_any_in_person_option_wins_over_remote(self):
+        self.assertEqual(self.where('remote', 'Virginia - Remote, Maryland - Hybrid, Washington DC- Hybrid'), 'Washington, DC')
+        self.assertEqual(self.where('onsite', 'Los Angeles, California, United States, Remote'), 'Los Angeles, CA')
+        self.assertEqual(self.where('hybrid', 'Remote; Reston, Virginia, United States'), 'Reston, VA')
+
+    def test_formats_seen_on_job_sites(self):
+        for location, want in [('New York, New York', 'New York, NY'), ('NYC or LA', 'New York, NY'), ('Seattle', 'Seattle, WA'),
+                               ('IL-Bloomington, WI-Sun Prairie; MN-Mankato', 'Mankato, MN'), ('WA - Seattle', 'Seattle, WA'),
+                               ('US VA Herndon', 'Herndon, VA'), ('Boston Massachusetts', 'Boston, MA'), ('Hybrid - Philadelphia', 'Philadelphia, PA'),
+                               ('135 W 26th Street, New York, NY 10001', 'New York, NY'), ('Sunnyvale, CA / Bellevue, WA', 'Sunnyvale, CA'),
+                               ('Washington, District of Columbia, United States', 'Washington, DC'), ('San Francisco, CA (On-site)', 'San Francisco, CA')]:
+            self.assertEqual(self.where('hybrid', location), want, location)
+
+    def test_unclear_places_never_reach_the_resume(self):
+        for location in ['Betterment HQ - New York City', 'Chicago Office', 'Office Location or Remote - USA', 'United States - Hybrid', 'US', '']:
+            self.assertEqual(self.where('onsite', location), self.HOME, location)
+
+    def test_placeholder_split_across_runs_keeps_the_template_font(self):
+        from docx import Document
+        doc = Document()
+        p = doc.add_paragraph()
+        for text, bold in [('Phone | {{LOC', True), ('ATION}} | x', False)]:
+            p.add_run(text).bold = bold
+        server.replace_keeping_style(p, '{{LOCATION}}', 'Austin, TX')
+        self.assertEqual(p.text, 'Phone | Austin, TX | x')
+        self.assertEqual([(r.text, r.bold) for r in p.runs], [('Phone | Austin, TX', True), (' | x', False)])
+        q = doc.add_paragraph('{{LOCATION}} and {{LOCATION}}')
+        server.replace_keeping_style(q, '{{LOCATION}}', 'Irvine, CA')
+        self.assertEqual(q.text, 'Irvine, CA and Irvine, CA')
+
+
+class JobLocationRoute(Base):
+    def test_in_person_jobs_give_the_form_the_resume_city_and_remote_jobs_give_nothing(self):
+        hybrid = add_job(self.conn, 1)
+        self.conn.execute("UPDATE jobs SET workplace = 'hybrid', location = 'Tysons, Virginia' WHERE url = ?", (hybrid,))
+        remote = add_job(self.conn, 2)
+        self.conn.execute("UPDATE jobs SET workplace = 'remote', location = 'Charlotte, NC' WHERE url = ?", (remote,))
+        self.conn.commit()
+        server.HOME_LOCATION = 'Irvine, CA'
+        r = self.web.post('/job-location', json={'url': hybrid}).get_json()
+        self.assertEqual(r, {'location': 'Tysons, VA', 'reason': 'hybrid job', 'inPerson': True, 'formLocation': 'Tysons, Virginia, United States'})
+        r = self.web.post('/job-location', json={'url': remote}).get_json()
+        self.assertEqual((r['location'], r['inPerson'], r['formLocation']), ('Irvine, CA', False, ''))
+        r = self.web.post('/job-location', json={'url': 'https://unknown.example/jobs/9'}).get_json()
+        self.assertEqual((r['location'], r['inPerson']), ('Irvine, CA', False))
+
+    def test_form_wording_for_dc(self):
+        from resume_location import form_location
+        self.assertEqual(form_location('Washington, DC'), 'Washington, District of Columbia, United States')
+        self.assertEqual(form_location('New York, NY'), 'New York, New York, United States')
+
 if __name__ == '__main__':
     unittest.main()
