@@ -246,12 +246,26 @@
       case 'combo': {
         const c = comboContainer(f.el);
         const sv = c.querySelector('[class*="singleValue" i], [class*="single-value" i], [class*="multiValue" i], [class*="multi-value" i], [class*="selected-value" i]');
-        if (sv && txt(sv)) return clean(txt(sv));
+        if (sv && txt(sv)) return dialCodeCountry(sv) || clean(txt(sv));
         const v = f.el.tagName === 'INPUT' ? f.el.value.trim() : txt(f.el);
         return v && !PLACEHOLDER.test(v) ? clean(v) : '';
       }
     }
     return '';
+  }
+
+  // A phone country picker shows only a flag and "+1" once chosen. Read the country from the flag ("iti__us"), so "+1" is
+  // never logged or saved to the bank as the answer to "Country".
+  function dialCodeCountry(sv) {
+    if (!/^\+\d{1,4}$/.test(clean(txt(sv)))) return '';
+    const flag = sv.querySelector('[class*="iti__flag"]');
+    const code = flag && /(?:^|\s)iti__([a-z]{2})(?:\s|$)/.exec(flag.className);
+    if (!code) return '';
+    try {
+      return new Intl.DisplayNames(['en'], { type: 'region' }).of(code[1].toUpperCase()) || '';
+    } catch (e) {
+      return '';
+    }
   }
 
   // ---------- filling ----------

@@ -84,8 +84,15 @@ for (const q of ['Start date month', 'End date year', 'Start Date - Date Month',
 for (const q of ['Earliest start date', 'How many years of experience?', 'Start date']) check(!M.isDatePart(q), `"${q}" is not a date part`);
 for (const q of ["Driver's License Number", 'Drivers license', 'DL number', 'Driver license #', 'Do you have a driver license? If yes, enter the number', 'Social Security Number', 'SSN', 'Date of birth', 'Passport number', 'Bank account']) check(M.SENSITIVE.test(q), `"${q}" is sensitive`);
 for (const q of ['Have you ever held a license with a regulatory agency?', 'Software license compliance experience', 'Do you hold a CPA license?', "Do you have a valid driver's license?", 'Do you possess a current driver license?']) check(!M.SENSITIVE.test(q), `"${q}" is not sensitive`);
+// Phone country pickers: "United States" must pick the US, not "U.S. Virgin Islands", in either style of list.
+const PHONE_GH = ['American Samoa+1', 'Canada+1', 'U.S. Virgin Islands+1', 'United Kingdom+44', 'United States+1'];
+const PHONE_WD = ['American Samoa (+1)', 'U.S. Virgin Islands (+1)', 'United States of America (+1)'];
+for (const [opts, answer, want] of [[PHONE_GH, 'United States', 'United States+1'], [PHONE_GH, 'United States of America', 'United States+1'], [PHONE_GH, '+1', 'United States+1'],
+  [PHONE_WD, 'United States', 'United States of America (+1)'], [['Afghanistan', 'United States', 'U.S. Virgin Islands'], 'United States', 'United States'], [PHONE_GH, 'Canada', 'Canada+1']]) {
+  check(opts[M.bestOption(opts, answer, [])] === want, `"${answer}" should pick ${want}, got ${opts[M.bestOption(opts, answer, [])]}`);
+}
 check(M.isJunkEntry(bank.l_select), '"Select" should be a junk entry');
 check(!M.isJunkEntry(bank.email), 'email should not be a junk entry');
 
-console.log(failures ? `${failures} failure(s)` : `All ${MUST.length + MUST_NOT.length + 25} checks passed.`);
+console.log(failures ? `${failures} failure(s)` : `All ${MUST.length + MUST_NOT.length + 31} checks passed.`);
 process.exit(failures ? 1 : 0);

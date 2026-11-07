@@ -223,8 +223,11 @@
     options.forEach((o, i) => {
       const t = normalize(o);
       if (!t) return;
+      // Phone country pickers list "United States+1" or "United States of America (+1)": the name alone must match exactly,
+      // or "United States" loses to "U.S. Virgin Islands+1".
+      const name = normalize(String(o).replace(/\s*\(?\+\d{1,4}\)?\s*$/, ''));
       let s = 0;
-      if (t === a) s = 1;
+      if (t === a || (name && name !== t && name === a)) s = 1;
       else if (isYes && YES_RE.test(t) && !NO_RE.test(t)) s = 0.95;
       else if (isNo && NO_RE.test(t)) s = 0.95;
       else if (t.startsWith(a + ' ') || a.startsWith(t + ' ')) s = 0.9;
