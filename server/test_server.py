@@ -526,6 +526,8 @@ class ResumeLocation(unittest.TestCase):
         server.replace_keeping_style(p, '{{LOCATION}}', 'Austin, TX')
         self.assertEqual(p.text, 'Phone | Austin, TX | x')
         self.assertEqual([(r.text, r.bold) for r in p.runs], [('Phone | Austin, TX', True), (' | x', False)])
+        server.fill_location(doc, 'Irvine, CA')
+        self.assertTrue(all(s.header.is_linked_to_previous and s.footer.is_linked_to_previous for s in doc.sections))  # no empty header added
         q = doc.add_paragraph('{{LOCATION}} and {{LOCATION}}')
         server.replace_keeping_style(q, '{{LOCATION}}', 'Irvine, CA')
         self.assertEqual(q.text, 'Irvine, CA and Irvine, CA')

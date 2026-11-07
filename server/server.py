@@ -131,7 +131,9 @@ def fill_location(doc, value):
                 paragraphs += cell.paragraphs
     for section in doc.sections:
         for part in (section.header, section.footer):
-            paragraphs += part.paragraphs
+            # Reading an absent header makes python-docx add an empty one, which takes space and can add a page.
+            if not part.is_linked_to_previous:
+                paragraphs += part.paragraphs
     for paragraph in paragraphs:
         if LOCATION_PLACEHOLDER in paragraph.text:
             replace_keeping_style(paragraph, LOCATION_PLACEHOLDER, value)
