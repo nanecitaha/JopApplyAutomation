@@ -31,16 +31,73 @@ async function waitForDevtools(port, child, timeoutMs = 20_000) {
   throw new Error("Chrome did not start for the crawler. Is its window still open from an earlier run (the profile can only be used by one Chrome)? Close it and try again.");
 }
 
-// Sign-in step: a completely normal Chrome window, with no automation attached, because Google refuses to sign in
-// to browsers that tools control. The session is saved in the profile folder and reused by crawls.
-// Resolves when you close the window.
-export function loginChrome({ profileDir, url }) {
+// Sign-in step: a normal Chrome window with no automation attached, because Google refuses to sign in to browsers that
+// tools control. Chrome only gets a local debugging port, which is used to read the list of open tabs (their addresses)
+// and, at the end, to ask Chrome to close. Nothing ever attaches to the pages. The session is saved in the profile folder.
+// Returns 'signed-in' (a tab left the sign-in pages), 'closed' (the person closed Chrome or every tab) or 'timeout'.
+export async function signInChrome({ profileDir, url, isSignedIn, needsLogin, timeoutMs = 15 * 60_000, pollMs = 1500, settleMs = 3000, spawnImpl = spawn, fetchImpl = fetch }) {
   mkdirSync(profileDir, { recursive: true });
-  const child = spawn(CHROME_PATH, [...baseArgs(profileDir), url], { stdio: 'ignore' });
-  return new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('exit', resolve);
-  });
+  const port = await freePort();
+  const child = spawnImpl(CHROME_PATH, [...baseArgs(profileDir), `--remote-debugging-port=${port}`, url], { stdio: 'ignore' });
+  child.once('error', () => {});
+  const exited = new Promise((resolve) => (child.exitCode !== null ? resolve() : child.once('exit', resolve)));
+  // If the run is stopped from the dashboard, don't leave this Chrome open: it would lock the profile for the next run.
+  const onSignal = () => {
+    child.kill('SIGTERM');
+    process.exit(143);
+  };
+  process.once('SIGTERM', onSignal);
+  process.once('SIGINT', onSignal);
+  const pause = (ms) => Promise.race([new Promise((r) => setTimeout(r, ms)), exited]);
+  try {
+    const deadline = Date.now() + timeoutMs;
+    let sawPage = false;
+    let sawSignIn = false;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) return 'closed';
+      let pages = null;
+      try {
+        pages = (await (await fetchImpl(`http://127.0.0.1:${port}/json/list`)).json()).filter((t) => t.type === 'page');
+      } catch {
+        // Chrome is still starting, or just closed.
+      }
+      if (pages) {
+        const urls = pages.map((p) => p.url).filter((u) => /^https?:/.test(u));
+        if (urls.some((u) => needsLogin(u))) sawSignIn = true;
+        // Only after the sign-in page has shown, so the search page Chrome opens on isn't mistaken for "signed in".
+        if (sawSignIn && urls.some((u) => !needsLogin(u) && isSignedIn(u))) {
+          await pause(settleMs); // let the site finish setting its cookies
+          return 'signed-in';
+        }
+        if (pages.length) sawPage = true;
+        else if (sawPage) return 'closed';
+      }
+      await pause(pollMs);
+    }
+    return 'timeout';
+  } finally {
+    process.off('SIGTERM', onSignal);
+    process.off('SIGINT', onSignal);
+    await closeChrome(child, port, exited, fetchImpl);
+  }
+}
+
+// Asks Chrome to close normally, so it saves the session and the next start isn't a "didn't shut down correctly" one.
+async function closeChrome(child, port, exited, fetchImpl) {
+  if (child.exitCode !== null) return;
+  try {
+    const { webSocketDebuggerUrl } = await (await fetchImpl(`http://127.0.0.1:${port}/json/version`)).json();
+    const socket = new WebSocket(webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      socket.onopen = resolve;
+      socket.onerror = reject;
+    });
+    socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+  } catch {
+    child.kill('SIGTERM');
+  }
+  const done = await Promise.race([exited.then(() => true), new Promise((r) => setTimeout(() => r(false), 10_000))]);
+  if (!done) child.kill('SIGKILL');
 }
 
 // Crawl step: starts Chrome on the same profile with a local debugging port and attaches Playwright to it.

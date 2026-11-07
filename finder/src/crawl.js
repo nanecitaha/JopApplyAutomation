@@ -1,38 +1,59 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { loadBigTech } from './config.js';
-import { loginChrome, openChrome } from './crawlers/browser.js';
+import { openChrome, signInChrome } from './crawlers/browser.js';
 import { crawlerNames, findCrawler } from './crawlers/index.js';
-import { inspectSearch, runCrawl } from './crawlers/run.js';
+import { LoginRequiredError, inspectSearch, runCrawl } from './crawlers/run.js';
 import { describeReason } from './crawlers/scroll.js';
 import { openDb, recordCrawled } from './db.js';
 
 const USAGE = `Usage:
-  node src/cli.js crawl --login "<search URL>"     Open Chrome once to sign in; the session is kept for later runs
+  node src/cli.js crawl --login "<search URL>"     Sign in ahead of time (a crawl also opens the sign-in page itself when needed)
   node src/cli.js crawl "<search URL>" [--max-jobs N] [--max-scrolls N] [--json out.json] [--headless]
   node src/cli.js crawl --inspect "<search URL>"   Save a markup summary (data/inspect.json) for writing a site's selectors`;
 
+// The dashboard watches for this line to tell the person to sign in, so keep the start of it unchanged.
+export const SIGN_IN_LINE = 'Sign in needed:';
+
 // Entry point for the "crawl" command: picks the site's crawler from the URL and runs it in the dedicated Chrome profile.
-export async function crawlCommand({ url, values, config }) {
+// If the site wants a sign-in, it opens the sign-in page in a normal Chrome window, waits for the person to sign in,
+// then runs the search again. Nobody has to use a terminal for it.
+export async function crawlCommand({ url, values, config, deps = { openChrome, signInChrome } }) {
   if (!url) return console.log(USAGE);
   const crawler = findCrawler(url);
   if (!crawler) throw new Error(`No crawler for ${new URL(url).hostname} yet. Supported: ${crawlerNames().join(', ')}.`);
 
-  if (values.login) return login(url, config);
+  if (values.login) return signIn({ url, crawler, config, deps });
 
-  const session = await openChrome({ profileDir: config.crawl.profileDir, headless: Boolean(values.headless) });
+  const attempt = async () => {
+    const session = await deps.openChrome({ profileDir: config.crawl.profileDir, headless: Boolean(values.headless) });
+    try {
+      if (values.inspect) return await inspect({ url, crawler, context: session.context, config });
+      await crawl({ url, crawler, context: session.context, values, config });
+    } finally {
+      await session.close();
+    }
+  };
+
   try {
-    if (values.inspect) return await inspect({ url, crawler, context: session.context, config });
-    await crawl({ url, crawler, context: session.context, values, config });
-  } finally {
-    await session.close();
+    return await attempt();
+  } catch (e) {
+    if (!(e instanceof LoginRequiredError) || !crawler.signedIn) throw e;
+    const outcome = await signIn({ url: e.landedOn, crawler, config, deps });
+    if (outcome === 'timeout') throw new Error(`Nobody signed in to ${crawler.name} within 15 minutes, so this search was skipped. Run it again when you're ready to sign in.`);
+    console.log(outcome === 'signed-in' ? 'Signed in. Running the search again.' : 'The sign-in window was closed. Running the search again.');
+  }
+  try {
+    return await attempt();
+  } catch (e) {
+    if (e instanceof LoginRequiredError) throw new Error(`Still not signed in to ${crawler.name}, so this search was skipped. Run it again and finish signing in, in the Chrome window that opens.`);
+    throw e;
   }
 }
 
-async function login(url, config) {
-  console.log(`A normal Chrome window is opening. Sign in there (any method, including Google), open the search page to confirm it loads, then QUIT that Chrome (Cmd+Q while its window is active; closing the window alone leaves Chrome running).\nThe session is kept in ${config.crawl.profileDir}`);
-  await loginChrome({ profileDir: config.crawl.profileDir, url });
-  console.log('Window closed. Next: node src/cli.js crawl --inspect "<search URL>"');
+async function signIn({ url, crawler, config, deps }) {
+  console.log(`${SIGN_IN_LINE} ${crawler.name} wants you to sign in. Sign in in the Chrome window that just opened, with any method, including Google. This continues by itself once you're signed in.`);
+  return deps.signInChrome({ profileDir: config.crawl.profileDir, url, isSignedIn: crawler.signedIn ?? (() => false), needsLogin: crawler.needsLogin ?? (() => false) });
 }
 
 async function inspect({ url, crawler, context, config }) {

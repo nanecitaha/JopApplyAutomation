@@ -3,7 +3,8 @@ import { scrollUntilEnd } from './scroll.js';
 
 export class LoginRequiredError extends Error {
   constructor(crawler, landedOn) {
-    super(`${crawler} sent the browser to a sign-in page (${landedOn}). Sign in once with: node src/cli.js crawl --login "<the same search URL>"`);
+    super(`${crawler} needs you to sign in (it sent the browser to ${landedOn}).`);
+    this.landedOn = landedOn;
   }
 }
 

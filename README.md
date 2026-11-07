@@ -79,7 +79,7 @@ PORT=5070 server/venv/bin/python server/server.py
 cd finder && npm run ui
 ```
 
-**First time on Greenhouse search:** sign in once, in the window this opens, then quit that Chrome.
+To sign in to Greenhouse ahead of time, without running a search:
 
 ```bash
 cd finder && node src/cli.js crawl --login "https://my.greenhouse.io/jobs/search?query=engineer"
@@ -92,6 +92,7 @@ cd finder && node src/cli.js crawl --login "https://my.greenhouse.io/jobs/search
 2. Under **Standard answers**, write your position on salary, work authorization, in-office work, non-compete, background checks and consents.
 3. Add Greenhouse keywords under Saved searches, or company board URLs for Lever, Ashby and Greenhouse under Company boards.
 4. Click **Find new jobs**. It runs your boards and saved searches, then fetches the descriptions.
+   The first time a Greenhouse search runs, a Chrome window opens on Greenhouse's sign-in page, and the dashboard says it's waiting for you. Sign in there, with any method, including Google. The window closes by itself and the search continues. The sign-in is kept for later searches, until Greenhouse signs you out.
 
 **In the filler panel:** choose a count and press Start. It always opens on Manual. Switch to Auto Submit when you want it to send forms itself; a switch during a batch applies from that point on.
 

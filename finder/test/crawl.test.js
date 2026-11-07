@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { scrollStep } from '../src/shared/page.js';
 import { loadBigTech, loadConfig } from '../src/config.js';
-import { openChrome } from '../src/crawlers/browser.js';
+import { EventEmitter } from 'node:events';
+import { openChrome, signInChrome } from '../src/crawlers/browser.js';
+import { crawlCommand, SIGN_IN_LINE } from '../src/crawl.js';
 import { greenhouseMy, normalize, parsePosted } from '../src/crawlers/greenhouseMy.js';
 import { crawlerNames, findCrawler } from '../src/crawlers/index.js';
 import { LoginRequiredError, runCrawl } from '../src/crawlers/run.js';
@@ -79,7 +81,7 @@ function fakeContext({ landOn, jobs = [] }) {
 
 test('runCrawl stops with a clear message when the site sends the browser to sign-in', async () => {
   const context = fakeContext({ landOn: 'https://my.greenhouse.io/users/sign_in' });
-  await assert.rejects(runCrawl({ url: 'https://my.greenhouse.io/jobs/search?query=SDET', crawler: greenhouseMy, context, sleep: noSleep }), (e) => e instanceof LoginRequiredError && /crawl --login/.test(e.message));
+  await assert.rejects(runCrawl({ url: 'https://my.greenhouse.io/jobs/search?query=SDET', crawler: greenhouseMy, context, sleep: noSleep }), (e) => e instanceof LoginRequiredError && /needs you to sign in/.test(e.message) && e.landedOn === 'https://my.greenhouse.io/users/sign_in');
 });
 
 test('runCrawl returns jobs in the shared shape with source and search URL', async () => {
@@ -161,4 +163,111 @@ test('normalize maps a portal job link to the public board URL, which joins the 
   recordCrawled(db, [{ ...job, company: 'Everpure', location: 'Bangalore, KA', source: 'my.greenhouse.io', searchUrl: 's' }], ctx);
   const row = db.prepare('SELECT ats, board, region, posting_id, workplace FROM jobs').get();
   assert.deepEqual({ ...row }, { ats: 'greenhouse', board: 'purestorage', region: 'non_us', posting_id: '8130107', workplace: 'remote' });
+});
+
+// ---------- signing in from a crawl, with no terminal ----------
+const SEARCH = 'https://my.greenhouse.io/jobs/search?query=SDET';
+const SIGN_IN = 'https://my.greenhouse.io/users/sign_in?return_to=%2Fjobs%2Fsearch';
+
+test('greenhouseMy.signedIn is true on the portal and false on its sign-in pages and other sites', () => {
+  assert.equal(greenhouseMy.signedIn(SEARCH), true);
+  assert.equal(greenhouseMy.signedIn(SIGN_IN), false);
+  assert.equal(greenhouseMy.signedIn('https://my.greenhouse.io/users/verify'), false);
+  assert.equal(greenhouseMy.signedIn('https://accounts.google.com/signin'), false);
+});
+
+function crawlSetup(contexts, signInOutcome) {
+  const dir = mkdtempSync(join(tmpdir(), 'auto-apply-signin-'));
+  const cfg = { ...config, dbPath: join(dir, 'jobs.db'), crawl: { ...config.crawl, profileDir: join(dir, 'profile'), minDelayMs: 0, maxDelayMs: 0, idleRounds: 1 } };
+  const calls = { open: 0, signIn: [] };
+  const deps = {
+    openChrome: async () => ({ context: contexts[calls.open++], close: async () => {} }),
+    signInChrome: async (args) => {
+      calls.signIn.push(args);
+      return signInOutcome;
+    },
+  };
+  return { cfg, calls, deps };
+}
+
+async function quietly(fn) {
+  const lines = [];
+  const log = console.log;
+  console.log = (...args) => lines.push(args.join(' '));
+  try {
+    return { result: await fn(), lines };
+  } catch (error) {
+    return { error, lines };
+  } finally {
+    console.log = log;
+  }
+}
+
+test('a crawl that hits the sign-in page opens it for the person, then runs the search again and saves the jobs', async () => {
+  const { cfg, calls, deps } = crawlSetup([fakeContext({ landOn: SIGN_IN }), fakeContext({ landOn: SEARCH, jobs: [{ url: url(42), title: 'SDET' }] })], 'signed-in');
+  const { error, lines } = await quietly(() => crawlCommand({ url: SEARCH, values: {}, config: cfg, deps }));
+  assert.equal(error, undefined);
+  assert.equal(calls.open, 2);
+  assert.equal(calls.signIn.length, 1);
+  assert.equal(calls.signIn[0].url, SIGN_IN); // opens the sign-in page the site chose, so it returns to the search
+  assert.equal(calls.signIn[0].profileDir, cfg.crawl.profileDir);
+  assert.ok(lines.some((line) => line.startsWith(SIGN_IN_LINE)));
+  assert.ok(lines.some((line) => line.startsWith('Signed in. Running the search again.')));
+  const db = await openDb(cfg.dbPath);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM jobs').get().n, 1);
+});
+
+test('a crawl reports plainly when nobody signs in, or the sign-in did not take', async () => {
+  const timedOut = crawlSetup([fakeContext({ landOn: SIGN_IN })], 'timeout');
+  const first = await quietly(() => crawlCommand({ url: SEARCH, values: {}, config: timedOut.cfg, deps: timedOut.deps }));
+  assert.match(first.error.message, /Nobody signed in .* within 15 minutes/);
+  assert.equal(timedOut.calls.open, 1);
+
+  const stillOut = crawlSetup([fakeContext({ landOn: SIGN_IN }), fakeContext({ landOn: SIGN_IN })], 'closed');
+  const second = await quietly(() => crawlCommand({ url: SEARCH, values: {}, config: stillOut.cfg, deps: stillOut.deps }));
+  assert.match(second.error.message, /Still not signed in/);
+  assert.equal(stillOut.calls.signIn.length, 1); // asks once per run, never in a loop
+  assert.doesNotMatch(second.error.message, /node src|terminal/i);
+});
+
+// Fake Chrome for signInChrome: each poll of the tab list returns the next entry; killing it makes it exit.
+function fakeChrome(tabLists) {
+  const child = Object.assign(new EventEmitter(), { exitCode: null, signals: [] });
+  child.kill = (signal) => {
+    child.signals.push(signal);
+    child.exitCode = 0;
+    child.emit('exit', 0);
+  };
+  let poll = 0;
+  const fetchImpl = async (address) => {
+    if (address.endsWith('/json/version')) throw new Error('no socket in tests'); // falls back to SIGTERM
+    const list = tabLists[Math.min(poll++, tabLists.length - 1)];
+    if (list === 'starting') throw new Error('not listening yet');
+    return { json: async () => list.map((u) => ({ type: 'page', url: u })) };
+  };
+  return { child, fetchImpl, spawnImpl: () => child };
+}
+
+const signInArgs = (fake, extra = {}) => ({
+  profileDir: mkdtempSync(join(tmpdir(), 'auto-apply-signin-')), url: SIGN_IN, isSignedIn: greenhouseMy.signedIn, needsLogin: greenhouseMy.needsLogin,
+  pollMs: 1, settleMs: 0, spawnImpl: fake.spawnImpl, fetchImpl: fake.fetchImpl, ...extra,
+});
+
+test('signInChrome waits for the sign-in page first, so the search page Chrome opens on is not taken as signed in', async () => {
+  const fake = fakeChrome(['starting', [SEARCH], [SIGN_IN], [SIGN_IN], ['https://accounts.google.com/o/oauth2'], [SEARCH]]);
+  assert.equal(await signInChrome(signInArgs(fake)), 'signed-in');
+  assert.deepEqual(fake.child.signals, ['SIGTERM']); // closes its Chrome so the crawl can use the profile
+});
+
+test('signInChrome treats closing every tab, or quitting Chrome, as done, and gives up after its time limit', async () => {
+  const closedTabs = fakeChrome([[SIGN_IN], []]);
+  assert.equal(await signInChrome(signInArgs(closedTabs)), 'closed');
+
+  const quit = fakeChrome([[SIGN_IN]]);
+  setTimeout(() => quit.child.kill('quit'), 20);
+  assert.equal(await signInChrome(signInArgs(quit)), 'closed');
+
+  const idle = fakeChrome([[SIGN_IN]]);
+  assert.equal(await signInChrome(signInArgs(idle, { timeoutMs: 30 })), 'timeout');
+  assert.deepEqual(idle.signals ?? idle.child.signals, ['SIGTERM']);
 });

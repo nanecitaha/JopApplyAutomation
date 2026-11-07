@@ -66,6 +66,11 @@ export const greenhouseMy = {
   source: 'my.greenhouse.io',
   match: (url) => url.hostname === 'my.greenhouse.io' && url.pathname.startsWith('/jobs'),
   needsLogin: (finalUrl) => new URL(finalUrl).pathname.startsWith('/users/sign_in'),
+  // After signing in, Greenhouse leaves its sign-in pages (/users/...) for the portal.
+  signedIn: (pageUrl) => {
+    const u = new URL(pageUrl);
+    return u.hostname === 'my.greenhouse.io' && !u.pathname.startsWith('/users');
+  },
   collect: collectJobLinks,
   normalize,
 };

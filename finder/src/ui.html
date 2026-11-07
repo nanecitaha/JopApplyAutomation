@@ -44,6 +44,7 @@
   .status-line { margin: 12px 0 0; color: var(--muted); }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); margin-right: 6px; }
   .dot.on { background: var(--ok); } .dot.busy { background: var(--warn); }
+  .attention { color: var(--warn); font-weight: 600; }
   table { width: 100%; border-collapse: collapse; }
   th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--line); }
   td { padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -417,12 +418,19 @@ async function refreshRun() {
   for (const button of document.querySelectorAll('.needs-idle')) button.disabled = busy || (button.id === 'run-all' && !searchCount);
   $('#stop').disabled = !run.running;
   const status = $('#run-status');
-  if (run.running) fill(status, el('span', { class: 'dot busy' }), `Running ${run.label}, started ${clock(run.startedAt)}`);
+  // A search that needs a sign-in waits for the person; say so plainly instead of looking stuck.
+  const lastLine = [...run.lines].reverse().find((line) => line.trim());
+  const signingIn = run.running && Boolean(lastLine?.startsWith('Sign in needed:'));
+  const signInText = `${lastLine?.split(':')[1]?.replace(/ wants you to sign in.*/, '').trim() || 'The site'} needs you to sign in. Use the Chrome window that just opened. This continues by itself once you're signed in.`;
+  status.classList.toggle('attention', signingIn);
+  if (signingIn) fill(status, el('span', { class: 'dot busy' }), signInText);
+  else if (run.running) fill(status, el('span', { class: 'dot busy' }), `Running ${run.label}, started ${clock(run.startedAt)}`);
   else if (run.result) fill(status, el('span', { class: `dot${run.result.code === 0 ? ' on' : ''}` }), `${run.result.stopped ? 'Stopped' : run.result.code === 0 ? 'Finished' : 'Failed'}: ${run.label} at ${clock(run.result.endedAt)}`);
   else fill(status, el('span', { class: 'dot' }), 'Idle.');
   if (run.task === 'findJobs') {
     const steps = run.lines.filter((line) => line.includes('$ node')).length;
-    $('#find-status').textContent = run.running ? `Finding jobs: step ${steps}. Chrome may open; leave it until this finishes.`
+    $('#find-status').classList.toggle('attention', signingIn);
+    $('#find-status').textContent = signingIn ? signInText : run.running ? `Finding jobs: step ${steps}. Chrome may open; leave it until this finishes.`
       : run.result?.stopped ? 'Stopped.' : run.result?.code === 0 ? `Finished ${clock(run.result.endedAt)}.` : `Finished with errors ${clock(run.result?.endedAt)}. See the log under Run.`;
   }
   if (wasRunning && !run.running) { loadSummary(); loadJobs(); loadSearches(); loadBoards(); loadApply(); }
