@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crawlerNames } from './crawlers/index.js';
 import { boardLabel, platformName } from './boards.js';
@@ -210,7 +210,41 @@ export function applicationDetail(db, id) {
   if (!application) throw fail(404, 'No such application.');
   const answers = db.prepare('SELECT id, question, kind, options, answer, source, required, note, review, corrected_answer AS correctedAnswer FROM application_answers WHERE application_id = ? ORDER BY id').all(Number(id))
     .map((a) => ({ ...a, options: JSON.parse(a.options || '[]'), sensitive: globalThis.JAFMatch.SENSITIVE.test(a.question) }));
-  return { ...application, canReapply: canReapply(application.status, application.jobStatus), answers };
+  const resume = findResume(db, application.id);
+  return { ...application, canReapply: canReapply(application.status, application.jobStatus), answers, resume: resume && { source: resume.source } };
+}
+
+// ---------- the resume that went with an application ----------
+// A tailored resume is a folder holding one PDF; a backup row points straight at the backup PDF.
+function pdfAt(path) {
+  if (!path || !existsSync(path)) return null;
+  if (statSync(path).isFile()) return path.toLowerCase().endsWith('.pdf') ? path : null;
+  const pdf = readdirSync(path).find((name) => name.toLowerCase().endsWith('.pdf'));
+  return pdf ? join(path, pdf) : null;
+}
+
+// The resume made closest in time to this application. A job applied to twice has a resume per attempt.
+export function findResume(db, id) {
+  const app = db.prepare('SELECT job_url, started_at FROM applications WHERE id = ?').get(Number(id));
+  if (!app?.job_url) return null;
+  const started = Date.parse(app.started_at);
+  const rows = db.prepare('SELECT folder_path, source, created_at FROM resumes WHERE job_url = ?').all(app.job_url)
+    .sort((a, b) => Math.abs(Date.parse(a.created_at) - started) - Math.abs(Date.parse(b.created_at) - started));
+  for (const row of rows) {
+    const file = pdfAt(row.folder_path);
+    if (file) return { file, source: row.source };
+  }
+  return null;
+}
+
+// Only PDFs inside the resume folders are ever served, whatever a database row says.
+function resumeFile(db, id, allowedDirs) {
+  const resume = findResume(db, id);
+  if (!resume) throw fail(404, 'No resume was saved for this application.');
+  const real = realpathSync(resume.file);
+  const inside = allowedDirs.filter(existsSync).map((dir) => realpathSync(dir)).some((dir) => real.startsWith(dir + sep));
+  if (!inside) throw fail(403, 'That resume is outside the resume folders.');
+  return real;
 }
 
 export function pendingAnswers(db) {
@@ -342,7 +376,8 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
 
 // The dashboard is a local tool with buttons that run commands and change statuses, so it only answers requests addressed to
 // localhost (blocks DNS rebinding), and POSTs must be same-origin JSON (a web page on another site cannot send those).
-export function createApp({ db, config, runner, schedule, readPage = () => readFileSync(PAGE, 'utf8'), now = () => new Date() }) {
+export function createApp({ db, config, runner, schedule, readPage = () => readFileSync(PAGE, 'utf8'), now = () => new Date(),
+  resumeDirs = [join(dirname(config.dbPath ?? '.'), 'resumes'), join(dirname(config.root ?? '.'), 'private')] }) {
   const routes = {
     'GET /api/summary': () => ({ ...summary(db, { now: now() }), runs: runner.recent() }),
     'GET /api/jobs': ({ query }) => listJobs(db, query),
@@ -426,6 +461,13 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
       if (!LOCAL_HOSTS.has(hostnameOf(req.headers.host ?? ''))) throw fail(403, 'Forbidden host.');
       const url = new URL(req.url, 'http://localhost');
       if (req.method === 'GET' && url.pathname === '/') return send(res, 200, readPage(), 'text/html; charset=utf-8');
+      // Opens in Chrome's PDF viewer ("inline"), not as a download.
+      if (req.method === 'GET' && url.pathname === '/api/application/resume') {
+        const file = resumeFile(db, url.searchParams.get('id'), resumeDirs);
+        const name = basename(file).replace(/[^\w.-]/g, '_');
+        res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${name}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(readFileSync(file));
+      }
       const route = routes[`${req.method} ${url.pathname}`];
       if (!route) throw fail(404, 'Not found.');
       let body = {};

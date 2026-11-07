@@ -451,3 +451,56 @@ test('the app status comes from the launcher, and closing only works when the la
   requestClose(dir, now);
   assert.ok(existsSync(join(dir, 'app-close-request')));
 });
+
+test('View resume opens the resume sent with each application in the browser, and only files in the resume folders', async () => {
+  const { mkdirSync, writeFileSync: write } = await import('node:fs');
+  const { createApp } = await import('../src/ui.js');
+  const { openDb } = await import('../src/db.js');
+  const db = await openDb(':memory:');
+  const root = mkdtempSync(join(tmpdir(), 'auto-apply-resume-'));
+  const resumes = join(root, 'resumes');
+  const privateDir = join(root, 'private');
+  const pdf = (folder, text) => {
+    mkdirSync(folder, { recursive: true });
+    write(join(folder, 'My Resume.pdf'), `%PDF-1.4 ${text}`);
+    return folder;
+  };
+  const first = pdf(join(resumes, 'Acme_Engineer_aaaa1111'), 'first try');
+  const second = pdf(join(resumes, 'Acme_Engineer_bbbb2222'), 'second try');
+  mkdirSync(privateDir, { recursive: true });
+  write(join(privateDir, 'resume-backup.pdf'), '%PDF-1.4 backup');
+  const outside = pdf(join(root, 'elsewhere'), 'secret');
+  const app = (id, url, started) => db.prepare("INSERT INTO applications (id, job_url, company, title, status, started_at) VALUES (?, ?, 'Acme', 'Engineer', 'applied', ?)").run(id, url, started);
+  const resume = (url, folder, source, created) => db.prepare("INSERT INTO resumes (job_url, folder_path, source, created_at) VALUES (?, ?, ?, ?)").run(url, folder, source, created);
+  app(1, 'u1', '2026-11-05T10:00:00Z'); // applied twice: each attempt gets its own resume
+  app(2, 'u1', '2026-11-06T10:00:00Z');
+  resume('u1', first, 'tailored', '2026-11-05T09:59:00Z');
+  resume('u1', second, 'tailored', '2026-11-06T10:01:00Z');
+  app(3, 'u3', '2026-11-05T10:00:00Z');
+  resume('u3', join(privateDir, 'resume-backup.pdf'), 'backup', '2026-11-05T10:00:05Z');
+  app(4, 'u4', '2026-11-05T10:00:00Z'); // nothing saved
+  app(5, 'u5', '2026-11-05T10:00:00Z');
+  resume('u5', outside, 'tailored', '2026-11-05T10:00:05Z');
+
+  const server = createApp({ db, config: { dbPath: join(root, 'jobs.db'), root: join(root, 'finder') }, runner: {}, schedule: async () => '', readPage: () => '' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const get = (id) => fetch(`${base}/api/application/resume?id=${id}`);
+    const one = await get(1);
+    assert.equal(one.status, 200);
+    assert.equal(one.headers.get('content-type'), 'application/pdf');
+    assert.match(one.headers.get('content-disposition'), /^inline; filename="My_Resume\.pdf"$/); // opens in the viewer, not as a download
+    assert.match(await one.text(), /first try/);
+    assert.match(await (await get(2)).text(), /second try/);
+    assert.match(await (await get(3)).text(), /backup/);
+    assert.equal((await get(4)).status, 404);
+    assert.equal((await get(5)).status, 403); // a row pointing outside the resume folders is never served
+    assert.equal((await get(99)).status, 404);
+    const detail = await (await fetch(`${base}/api/application?id=3`)).json();
+    assert.deepEqual(detail.resume, { source: 'backup' });
+    assert.equal((await (await fetch(`${base}/api/application?id=4`)).json()).resume, null);
+  } finally {
+    server.close();
+  }
+});

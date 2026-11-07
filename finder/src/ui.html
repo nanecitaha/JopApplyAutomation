@@ -32,6 +32,9 @@
   button, input, select { font: inherit; color: inherit; }
   button.btn { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 7px; padding: 6px 12px; cursor: pointer; }
   button.btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
+  a.btn-link { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); text-decoration: none; font-size: 13px; white-space: nowrap; }
+  a.btn-link:hover { border-color: var(--accent); color: var(--accent); }
+  a.btn-link svg { width: 14px; height: 14px; }
   button.btn:disabled { opacity: .45; cursor: default; }
   input, select { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; }
   input[type=number] { width: 80px; }
@@ -626,13 +629,25 @@ function answerEditor(a) {
 }
 
 const SOURCE_NAMES = { bank_exact: 'Bank', bank_fuzzy: 'Bank, close match', bank_topic: 'Bank, same topic', ai: 'AI', site: 'Site', manual: 'You', none: 'Blank' };
+// Opens the resume that went with this application in a new tab, in Chrome's PDF viewer.
+function resumeLink(app) {
+  const link = el('a', { class: 'btn-link', href: `/api/application/resume?id=${encodeURIComponent(app.id)}`, target: '_blank', rel: 'noopener',
+    title: app.resume.source === 'backup' ? 'Your backup resume was sent with this one, because tailoring failed' : 'The tailored resume sent with this application' },
+  app.resume.source === 'backup' ? 'View resume (backup)' : 'View resume');
+  link.insertAdjacentHTML('afterbegin', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>');
+  return link;
+}
+
 async function showApplication(id) {
   const app = await api(`/api/application?id=${id}`).catch((e) => { toast(e.message); });
   if (!app) return;
   const link = safeHref(app.applyUrl);
   fill($('#detail'),
     el('div', { class: 'row', style: 'justify-content:space-between' }, el('span', { class: 'muted' }, `${RESULT_NAMES[app.status] ?? app.status} · ${app.mode ?? ''}`), el('button', { class: 'btn ghost', onclick: () => { $('#detail').hidden = true; } }, 'Close')),
-    el('h3', {}, app.title ?? ''), el('div', {}, app.company ?? ''),
+    el('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:10px' },
+      el('h3', { style: 'margin:0' }, app.title ?? ''),
+      app.resume && resumeLink(app)),
+    el('div', {}, app.company ?? ''),
     app.reason && el('div', { class: 'err', style: 'margin-top:6px' }, app.reason),
     link && el('div', { style: 'margin:8px 0' }, el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, 'Open the application')),
     el('div', { class: 'row', style: 'margin:8px 0' }, reapplyControl(app, () => showApplication(id))),
