@@ -88,7 +88,7 @@ cd finder && node src/cli.js crawl --login "https://my.greenhouse.io/jobs/search
 ## Using it
 
 **On the dashboard:**
-1. Under "What to apply to", enter job titles. Nothing is queued until you do.
+1. Under "What to apply to", enter job titles. Leave it empty to apply to every title. Words under "Titles to skip" still rule jobs out.
 2. Under **Standard answers**, write your position on salary, work authorization, in-office work, non-compete, background checks and consents.
 3. Add Greenhouse keywords under Saved searches, or company board URLs for Lever, Ashby and Greenhouse under Company boards.
 4. Click **Find new jobs**. It runs your boards and saved searches, then fetches the descriptions.
@@ -105,7 +105,7 @@ A batch stops by itself when:
 
 ## What gets queued
 
-US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching your titles, with a description, and not ruled out by your citizenship and clearance boxes. Jobs with an unknown region stay in the database marked `unknown` and aren't queued.
+US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching your titles (any title if none are set), with a description, and not ruled out by your citizenship and clearance boxes. Jobs with an unknown region stay in the database marked `unknown` and aren't queued.
 
 ## Job statuses
 

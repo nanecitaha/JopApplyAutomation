@@ -284,7 +284,9 @@ test('settings are validated, and the queue line only counts matching US jobs', 
   job(3, 'Software Engineer', 'non_us', 'text');
   job(4, 'Engineering Manager', 'us', 'text');
   job(5, 'Software Engineer, Manager', 'us', 'text');
-  assert.equal(applyView(db).queueReady, 0);
+  assert.equal(applyView(db).queueReady, 3); // no titles set: every US job with a description counts
+  saveSettings(db, { titleExclude: 'manager' });
+  assert.equal(applyView(db).queueReady, 1); // skip words still apply
   saveSettings(db, { titleInclude: 'software engineer, c#', titleExclude: 'manager', spendLimit: 5 });
   saveSettings(db, { standardAnswers: ' Non-compete: none ' });
   const view = applyView(db);

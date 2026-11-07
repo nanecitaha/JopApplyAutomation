@@ -166,10 +166,6 @@ const setTitles = () => {
     // The switch starts on Manual every time.
     check(await panel.evaluate(() => document.querySelector('input[name="mode"]:checked').value) === 'manual', 'the switch starts on Manual');
 
-    // No titles: nothing can start.
-    await start(3, 'manual');
-    await waitFor(async () => /titles/.test(await msg()), 'the no-titles message', 10000);
-    check(/titles/.test(await msg()), 'without job titles a batch refuses to start', await msg());
     setTitles();
 
     // ---------- Manual: fills, waits, never clicks Submit ----------

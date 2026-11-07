@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlsplit
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DEFAULT_SETTINGS = {
-    'title_include': [],          # no titles set means an empty queue, so nothing is applied to by accident
+    'title_include': [],          # no titles set means every title counts; the other filters still apply
     'title_exclude': [],
     'spend_limit_usd': 5,
     'ai_model': 'claude-haiku-5-5',
@@ -127,9 +127,11 @@ def skip_reason(settings, text):
 
 
 def title_matches(title, include, exclude):
+    """With no titles to include, every title counts. Excluded words still rule a job out."""
     def has(term):
         return re.search(r'(?<![a-z0-9])' + re.escape(term.strip().lower()) + r'(?![a-z0-9])', (title or '').lower())
-    return any(has(t) for t in include if t.strip()) and not any(has(t) for t in exclude if t.strip())
+    include = [t for t in include if t.strip()]
+    return (not include or any(has(t) for t in include)) and not any(has(t) for t in exclude if t.strip())
 
 
 def _day_start():
@@ -157,8 +159,7 @@ def queue_stats(conn):
     ready = [r for r in matching if r['description'] and not skip_reason(settings, r['description'])]
     ready.sort(key=lambda r: (r['status'] != 'ReadyToApply', r['first_seen']))
     waiting = [r for r in matching if not r['description']]
-    return {'ready': ready, 'waiting_description': len(waiting), 'settings': settings,
-            'titles_set': any(t.strip() for t in settings['title_include'])}
+    return {'ready': ready, 'waiting_description': len(waiting), 'settings': settings}
 
 
 def next_eligible(conn):
@@ -187,8 +188,6 @@ def capped_ready_count(conn, stats):
 
 
 def empty_queue_message(stats):
-    if not stats['titles_set']:
-        return 'No job titles are set. Add the titles you want on the dashboard first.'
     if stats['ready']:
         return 'The remaining jobs are held back by the per-company limit for now. Try again tomorrow or run the scraper.'
     if stats['waiting_description']:

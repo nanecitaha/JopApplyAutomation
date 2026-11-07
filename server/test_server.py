@@ -78,12 +78,15 @@ class Queue(Base):
         ready = add_job(self.conn, 2, status='ReadyToApply')
         self.assertEqual(store.queue_stats(self.conn)['ready'][0]['url'], ready)
 
-    def test_no_titles_means_empty_queue_and_says_so(self):
-        add_job(self.conn, 1)
+    def test_no_titles_means_every_title_counts_but_skip_words_still_apply(self):
+        url = add_job(self.conn, 1)
         store.set_setting(self.conn, 'title_include', [])
+        self.assertEqual([r['url'] for r in store.queue_stats(self.conn)['ready']], [url])
+        self.assertTrue(store.title_matches('Hotel Manager', [], []))
+        self.assertTrue(store.title_matches('Hotel Manager', ['  '], []))
+        self.assertFalse(store.title_matches('Software Engineer Intern', [], ['intern']))
         r = self.web.post('/batch/start', json={'count': 3, 'mode': 'manual'}).get_json()
-        self.assertFalse(r['ok'])
-        self.assertIn('titles', r['message'])
+        self.assertTrue(r['ok'], r)
 
     def test_title_exclude_wins_and_c_sharp_matches(self):
         self.assertTrue(store.title_matches('Senior C# Developer', ['c#'], []))

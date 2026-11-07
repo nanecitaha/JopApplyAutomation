@@ -170,6 +170,8 @@ export const requiresCitizenship = (text) => sentences(text).some((s) => RULES.c
 export const requiresClearance = (text) => sentences(text).some((s) => RULES.clearance.test(s) && !RULES.maybe.test(s));
 const ruledOut = (settings, text) => (settings.skip_citizen_required && requiresCitizenship(text) ? 'limited to U.S. citizens' : settings.skip_clearance_required && requiresClearance(text) ? 'requires a security clearance' : null);
 
+// With no titles to include, every title counts. Excluded words still rule a job out. Same rule as server/store.py.
+const titleMatches = (settings, title) => (!settings.title_include.length || settings.title_include.some((t) => wordsIn(t, title))) && !settings.title_exclude.some((t) => wordsIn(t, title));
 const wordsIn = (term, title) => new RegExp(`(?<![a-z0-9])${term.toLowerCase().replace(/[.*+?^\${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`).test(title.toLowerCase());
 
 export function applyView(db) {
@@ -178,9 +180,8 @@ export function applyView(db) {
   const byPurpose = db.prepare('SELECT purpose, model, COUNT(*) AS calls, SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(cost_usd) AS cost FROM ai_usage GROUP BY purpose, model').all();
   const counts = Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS n FROM applications GROUP BY status').all().map((r) => [r.status, r.n]));
   const submitted = (counts.applied ?? 0) + (counts.unconfirmed ?? 0);
-  const matches = (title) => settings.title_include.some((t) => wordsIn(t, title)) && !settings.title_exclude.some((t) => wordsIn(t, title));
   const queueRows = db.prepare(`SELECT j.title, d.description, (d.description IS NOT NULL AND d.description <> '') AS described FROM jobs j LEFT JOIN job_details d ON d.url = j.url
-    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever') AND j.apply_url LIKE 'http%'`).all().filter((r) => matches(r.title) && !ruledOut(settings, r.description));
+    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever') AND j.apply_url LIKE 'http%'`).all().filter((r) => titleMatches(settings, r.title) && !ruledOut(settings, r.description));
   return {
     settings,
     models: AI_MODELS,
@@ -278,9 +279,7 @@ export function reapply(db, { id }) {
   const limit = ruledOut(readSettings(db), app.description);
   if (limit) throw fail(409, `This job ${limit}, so your settings skip it.`);
   db.prepare("UPDATE jobs SET status = 'ReadyToApply', closed_at = NULL WHERE url = ?").run(app.url);
-  const { title_include: include, title_exclude: exclude } = readSettings(db);
-  const hit = (list) => list.some((t) => wordsIn(t, app.title));
-  return { ok: true, warning: hit(include) && !hit(exclude) ? null : 'Its title doesn\'t match your job titles, so batches won\'t pick it up until you change them.' };
+  return { ok: true, warning: titleMatches(readSettings(db), app.title) ? null : 'Its title doesn\'t match your job titles, so batches won\'t pick it up until you change them.' };
 }
 
 // Checks a saved search with the same rules the Crawl button uses (real URL, a crawler for its site, sane max-jobs).

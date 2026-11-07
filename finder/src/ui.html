@@ -113,7 +113,7 @@
     </div>
     <p class="muted" id="queue-line"></p>
     <form class="settings" id="settings-form">
-      <label>Job titles to apply to <span class="muted">(comma separated)</span><textarea id="set-include" rows="2" placeholder="software engineer, backend engineer, full stack developer"></textarea></label>
+      <label>Job titles to apply to <span class="muted">(comma separated; leave empty to apply to every title)</span><textarea id="set-include" rows="2" placeholder="software engineer, backend engineer, full stack developer"></textarea></label>
       <label>Titles to skip<textarea id="set-exclude" rows="2" placeholder="manager, intern, principal"></textarea></label>
       <div class="row">
         <label class="check"><input type="checkbox" id="set-skip-citizen"> Skip jobs that require U.S. citizenship</label>
@@ -557,9 +557,7 @@ async function loadApply() {
     $('#set-company').value = s.per_company_daily_limit;
     fill($('#set-model'), view.models.map((m) => el('option', { value: m, selected: m === s.ai_model }, m)));
   }
-  $('#queue-line').textContent = s.title_include.length
-    ? `${view.queueReady} job(s) ready to apply to (US only, open, not big tech, and not ruled out by the boxes below).${view.queueNeedsDescription ? ` ${view.queueNeedsDescription} more need a description: run Describe.` : ''}`
-    : 'Add job titles below. Nothing is queued until you do.';
+  $('#queue-line').textContent = `${view.queueReady} job(s) ready to apply to (US only, open, not big tech, and not ruled out by the boxes below).${view.queueNeedsDescription ? ` ${view.queueNeedsDescription} more need a description: run Describe.` : ''}${s.title_include.length ? '' : ' No job titles are set, so every job title counts.'}`;
   const share = s.spend_limit_usd ? Math.min(view.spent / s.spend_limit_usd, 1) : 1;
   $('#spend-bar').style.width = `${share * 100}%`;
   $('#spend-bar').className = share >= 1 ? 'full' : '';
