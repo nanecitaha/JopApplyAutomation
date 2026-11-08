@@ -11,12 +11,9 @@ export function loadConfig(path = resolve(ROOT, 'private', 'config.json')) {
   const a = config.accounts ?? {};
   return {
     email: a.email ?? '',
-    passwordSource: a.password_source ?? 'keychain', // keychain or env
-    keychainService: a.keychain_service ?? 'job-apply-sites',
     acceptTerms: a.accept_terms === true, // ticking a site's terms box is the owner's decision, so it's off by default
     profileDir: resolve(ROOT, a.profile_dir ?? 'data/accounts-profile'),
     gmailFile: resolve(ROOT, a.gmail_file ?? 'private/gmail.json'),
     dbPath: resolve(ROOT, config.db_path ?? 'data/jobs.db'),
-    envFile: resolve(ROOT, 'private', '.env'),
   };
 }

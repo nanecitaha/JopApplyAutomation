@@ -145,16 +145,17 @@ Form and job text comes from other people's sites and may try to instruct the AI
 
 ## Accounts on application sites
 
-Sites like Workday want an account at each company before you can apply. `accounts/` makes one with your fixed job-site email and password, reads the verification email from Gmail, and records it in the `accounts` table. It works on any sign-up form without site-specific code. It's separate from the filler.
+Sites like Workday want an account at each company before you can apply. `accounts/` makes one with your job-site email and a new random password for that site, reads the verification email from Gmail, and records it in the `accounts` table. It works on any sign-up form without site-specific code. It's separate from the filler.
 
 **Once:**
-1. In `private/config.json`, add `"accounts": { "email": "you@example.com", "password_source": "keychain", "accept_terms": false }`.
-2. Put the password in the macOS Keychain, so it's in no file: `security add-generic-password -s job-apply-sites -a you@example.com -w`. Or set `"password_source": "env"` and add `JOB_SITE_PASSWORD=...` to `private/.env`. Use a password only for job sites. The database never stores it, only where it lives.
-3. Gmail, read-only: create a "Desktop app" OAuth client in Google Cloud with the Gmail API turned on, then run `node accounts/src/cli.js gmail-setup --client-id ... --client-secret ...` and approve in your browser. `gmail-check` tests it.
+1. In `private/config.json`, add `"accounts": { "email": "you@example.com", "accept_terms": false }`.
+2. Gmail, read-only: create a "Desktop app" OAuth client in Google Cloud with the Gmail API turned on, then run `node accounts/src/cli.js gmail-setup --client-id ... --client-secret ...` and approve in your browser. `gmail-check` tests it.
 
-**Use:** `node accounts/src/cli.js create <sign-up or apply page> --company Acme`, and `node accounts/src/cli.js list` to see them.
+**Use:** `node accounts/src/cli.js create <job, apply or sign-up page> --company Acme`, `node accounts/src/cli.js list` to see them, and `node accounts/src/cli.js password <site>` to copy a site's password to the clipboard (`--show` prints it).
 
-What it does on its own: opens "Create account" from a sign-in page, fills email, password and confirm password, fills name and phone from your answer bank, sends the form, and enters the emailed code or opens the emailed link. It stops and leaves the window open for you on a CAPTCHA, a terms box while `accept_terms` is false, a field it can't fill, or a code the site rejects. An email that already has an account is recorded as `exists`.
+**Passwords:** each site gets its own 16-character password with upper and lower case letters, numbers and `! @ # $ %`, which passes Workday's rules and most others. It follows any length or character rules the page states, and if the site refuses it, it makes one that fits the error and tries again, up to 3 times. The password is saved in the `accounts` table in plain text for now, so treat `data/jobs.db` as private; encrypting it is planned.
+
+What it does on its own: from a job page it clicks Apply, then Apply Manually or another guest path if the site has one; a site that then shows the application form with no password is recorded as `not_needed`. A closed job is recorded as `closed` and nothing is made. Otherwise it opens "Create account" from the sign-in page, fills email, password and confirm password, fills name and phone from your answer bank, sends the form, and enters the emailed code or opens the emailed link. It stops and leaves the window open for you on a CAPTCHA, a terms box while `accept_terms` is false, a field it can't fill, or a code the site rejects. An email that already has an account is recorded as `exists`.
 
 ## Tests
 

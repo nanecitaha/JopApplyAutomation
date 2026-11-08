@@ -12,8 +12,6 @@
   "location_placeholder": "{{LOCATION}}",
   "accounts": {
     "email": "",
-    "password_source": "keychain",
-    "keychain_service": "job-apply-sites",
     "accept_terms": false
   }
 }

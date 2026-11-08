@@ -23,16 +23,17 @@ export function findAccount(db, siteKey, email) {
   return db.prepare('SELECT * FROM accounts WHERE site_key = ? AND email = ?').get(siteKey, email) ?? null;
 }
 
-export function saveAccount(db, { siteKey, site = null, company = null, email, passwordRef, status, reason = null, signupUrl = null }) {
+// A null password keeps the one already saved: a later failed try must not lose the password of an account that exists.
+export function saveAccount(db, { siteKey, site = null, company = null, email, password = null, status, reason = null, signupUrl = null }) {
   const stamp = now();
   const verified = status === 'verified' ? stamp : null;
-  db.prepare(`INSERT INTO accounts (site_key, site, company, email, password_ref, status, reason, signup_url, created_at, updated_at, verified_at)
+  db.prepare(`INSERT INTO accounts (site_key, site, company, email, password, status, reason, signup_url, created_at, updated_at, verified_at)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT (site_key, email) DO UPDATE SET site = COALESCE(excluded.site, site), company = COALESCE(excluded.company, company),
-                password_ref = excluded.password_ref, status = excluded.status, reason = excluded.reason,
+                password = COALESCE(excluded.password, password), status = excluded.status, reason = excluded.reason,
                 signup_url = COALESCE(excluded.signup_url, signup_url), updated_at = excluded.updated_at,
                 verified_at = COALESCE(excluded.verified_at, verified_at)`)
-    .run(siteKey, site, company, email, passwordRef, status, reason, signupUrl, stamp, stamp, verified);
+    .run(siteKey, site, company, email, password, status, reason, signupUrl, stamp, stamp, verified);
   return findAccount(db, siteKey, email);
 }
 

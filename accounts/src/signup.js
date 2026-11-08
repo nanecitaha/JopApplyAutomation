@@ -1,8 +1,11 @@
 // Creates an account on any application site without knowing the site: find the sign-up form, fill the fixed email and
 // password, submit, then finish an email code or link if the site asks for one. No site-specific code.
+// Each site gets a new random password that fits the rules the page states; if the site refuses it, it tries again.
 //
 // Outcomes: verified (signed in or email confirmed), created (form accepted, nothing to confirm), exists (the site says
-// the email already has an account), needs_human (CAPTCHA, terms not allowed, a question it can't answer), failed.
+// the email already has an account), not_needed (the site lets you apply as a guest), closed (the job is gone),
+// needs_human (CAPTCHA, terms not allowed, a question it can't answer), failed.
+import { PASSWORD_ERROR, generatePassword, readRules } from './passwords.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -12,6 +15,10 @@ const SUBMIT = /^(create( an| your| new)? account|sign ?up|register|submit|conti
 const EXISTS = /already (exists|registered|in use|have an account|been registered)|account (with|for) this email|email (address )?is (already )?(taken|in use|registered)/i;
 const CHECK_EMAIL = /verify your email|check your (email|inbox)|(sent|emailed) (you )?(an? )?(email|link|code)|confirmation (email|link)|activate your account/i;
 const TERMS = /agree|terms|privacy|consent|policy/i;
+const APPLY = /^apply( now| for (this )?job| to (this )?job)?$/i;
+const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account|guest apply)\b/i;
+const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
+const TRIES = 3;
 
 // Everything the engine needs to know about the page, read in one pass inside it. Elements get a data-jaa id so the
 // next step can act on exactly what was read.
@@ -27,7 +34,7 @@ function readPage() {
   };
   const inputs = [...document.querySelectorAll('input, textarea, select')].filter((e) => visible(e) && !e.disabled && !['hidden', 'submit', 'button', 'image', 'file', 'reset'].includes(e.type))
     .map((e) => ({ id: id(e), tag: e.tagName, type: e.type || '', label: labelOf(e).slice(0, 200), value: e.type === 'password' ? (e.value ? 'x' : '') : e.type === 'checkbox' ? (e.checked ? 'on' : '') : e.value,
-      required: e.required || e.getAttribute('aria-required') === 'true' }));
+      required: e.required || e.getAttribute('aria-required') === 'true', min: e.minLength > 0 ? e.minLength : 0, max: e.maxLength > 0 ? e.maxLength : 0 }));
   const buttons = [...document.querySelectorAll('button, input[type="submit"], input[type="button"], a, [role="button"], [role="link"]')].filter(visible)
     .map((e) => ({ id: id(e), label: text(e).slice(0, 80), submit: e.type === 'submit', inForm: !!e.closest('form') })).filter((b) => b.label);
   const captcha = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile')]
@@ -90,35 +97,67 @@ function pick(buttons, re, avoid) {
   return buttons.find((b) => re.test(b.label) && !(avoid && avoid.test(b.label)));
 }
 
-export async function createAccount(page, { url, email, password, profile = {}, acceptTerms = false, readEmail = null, log = () => {} }) {
+// The rules the page states for the password: the hint text, an error, and the box's own length limits.
+function rulesOf(state, extra = {}) {
+  const boxes = state.inputs.filter((i) => i.type === 'password');
+  const minLength = Math.max(0, ...boxes.map((b) => b.min));
+  const maxLength = Math.min(...boxes.map((b) => b.max || Infinity));
+  return { ...readRules(`${state.body} ${state.alerts}`, { minLength, maxLength: Number.isFinite(maxLength) ? maxLength : 0 }), ...extra };
+}
+
+export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, log = () => {} }) {
   const since = new Date();
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', inputs: [], alerts: '' }, 4000);
 
-  // Get to the sign-up form: many sites open on a sign-in form, with "Create account" as a link or a second step.
-  for (let hop = 0; hop < 3; hop++) {
+  // Get to the sign-up form. From a job page: Apply, then a guest path if the site has one. Many sites open on a
+  // sign-in form, with "Create account" as a link or a second step.
+  let applied = false;
+  for (let hop = 0; hop < 5; hop++) {
     if (state.captcha) return { status: 'needs_human', reason: 'CAPTCHA on the sign-up page.' };
+    if (CLOSED.test(state.body)) return { status: 'closed', reason: 'The job is no longer open.' };
     const passwords = state.inputs.filter((i) => i.type === 'password').length;
     // A sign-up form: "confirm password", or one password box sent by a Create-account button of its own form.
     const signupForm = passwords >= 2 || (passwords === 1 && state.buttons.some((b) => b.inForm && b.submit && CREATE.test(b.label)));
     if (signupForm && state.inputs.some(isEmail)) break;
-    const go = pick(state.buttons, CREATE) || (!passwords && pick(state.buttons, SIGN_IN));
+    // After Apply, an application form with no password anywhere: this site takes guests, no account needed.
+    if (applied && !passwords && state.inputs.length >= 3) return { status: 'not_needed', reason: 'The site lets you apply without an account.' };
+    const go = pick(state.buttons, GUEST) || (!passwords && pick(state.buttons, APPLY)) || pick(state.buttons, CREATE) || (!passwords && pick(state.buttons, SIGN_IN));
     if (!go) break;
+    if (GUEST.test(go.label) || APPLY.test(go.label)) applied = true;
     log(`Opening "${go.label}"`);
     await act(page, go.id, (l) => l.click());
     state = await settle(page, state);
   }
 
-  const problem = await fillSignup(page, state, { email, password, profile, acceptTerms });
-  if (problem) return { status: problem.startsWith('No sign-up') ? 'failed' : 'needs_human', reason: problem };
-  state = await look(page);
-  const inForm = state.buttons.filter((b) => b.inForm);
-  const submit = pick(inForm, CREATE, SIGN_IN) || inForm.find((b) => b.submit && !SIGN_IN.test(b.label)) || pick(state.buttons, CREATE, SIGN_IN) || pick(state.buttons, SUBMIT, SIGN_IN);
-  if (!submit) return { status: 'needs_human', reason: 'Filled the sign-up form, but found no button to create the account.' };
-  log(`Clicking "${submit.label}"`);
-  await act(page, submit.id, (l) => l.click());
-  state = await settle(page, state, 12000);
-  return finish(page, state, { since, readEmail, log });
+  let rules = rulesOf(state);
+  let password = given || generatePassword(rules);
+  let sent = false;
+  for (let attempt = 1; ; attempt++) {
+    const problem = await fillSignup(page, state, { email, password, profile, acceptTerms });
+    if (problem) return { status: problem.startsWith('No sign-up') ? 'failed' : 'needs_human', reason: problem, password: null };
+    state = await look(page);
+    const inForm = state.buttons.filter((b) => b.inForm);
+    const submit = pick(inForm, CREATE, SIGN_IN) || inForm.find((b) => b.submit && !SIGN_IN.test(b.label)) || pick(state.buttons, CREATE, SIGN_IN) || pick(state.buttons, SUBMIT, SIGN_IN);
+    if (!submit) return { status: 'needs_human', reason: 'Filled the sign-up form, but found no button to create the account.', password: null };
+    log(`Clicking "${submit.label}"`);
+    await act(page, submit.id, (l) => l.click());
+    state = await settle(page, state, 12000);
+    sent = true;
+    // Refused because of the password: make one that fits what the error says, and send the form again.
+    const refused = state.inputs.some((i) => i.type === 'password') && PASSWORD_ERROR.test(state.alerts) && !EXISTS.test(state.alerts);
+    if (!refused || given || attempt >= TRIES) break;
+    // An error that names no rule gets a plainer password: no specials first, then also shorter.
+    const fromError = readRules(state.alerts);
+    const fallback = attempt === 1 ? { noSpecial: true } : { noSpecial: true, max: 12 };
+    rules = { ...rules, ...rulesOf(state), ...(Object.keys(fromError).length ? {} : fallback) };
+    log(`The site refused the password (${state.alerts.slice(0, 80)}). Trying another.`);
+    password = generatePassword(rules);
+  }
+  const result = await finish(page, state, { since, readEmail, log });
+  // The password is kept whenever the site may now have an account with it.
+  const kept = sent && !['failed', 'exists'].includes(result.status);
+  return { ...result, password: kept ? password : null };
 }
 
 // After the sign-up click: read what the site says and finish an email step if there is one.

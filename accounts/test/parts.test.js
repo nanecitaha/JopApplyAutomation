@@ -1,10 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createGmail, extractCode, extractLink, waitForVerification } from '../src/gmail.js';
-import { passwordRef, readPassword } from '../src/secrets.js';
+import { generatePassword, readRules } from '../src/passwords.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../src/store.js';
 
 test('codes and links are read out of verification emails', () => {
@@ -49,31 +46,42 @@ test('waiting for the email prefers the one from this site', async () => {
   assert.equal(none, null);
 });
 
-test('the password comes from private/.env or the Keychain, and errors never contain it', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'acct-'));
-  writeFileSync(join(dir, '.env'), 'ANTHROPIC_API_KEY=x\nJOB_SITE_PASSWORD="S3cret-pass"\n');
-  const envConfig = { passwordSource: 'env', envFile: join(dir, '.env') };
-  assert.equal(readPassword(envConfig, { env: {} }), 'S3cret-pass');
-  assert.equal(passwordRef(envConfig), 'env:JOB_SITE_PASSWORD');
-  assert.throws(() => readPassword({ passwordSource: 'env', envFile: join(dir, 'none') }, { env: {} }), /JOB_SITE_PASSWORD=/);
-  const kc = { passwordSource: 'keychain', keychainService: 'job-apply-sites', email: 'me@example.com' };
-  let args = null;
-  assert.equal(readPassword(kc, { exec: (cmd, a) => { args = [cmd, ...a]; return 'From-Keychain\n'; } }), 'From-Keychain');
-  assert.deepEqual(args, ['security', 'find-generic-password', '-s', 'job-apply-sites', '-a', 'me@example.com', '-w']);
-  assert.equal(passwordRef(kc), 'keychain:job-apply-sites');
+test('each password is random and fits the rules a site states', () => {
+  const kinds = (p) => [/[A-Z]/, /[a-z]/, /\d/, /[!@#$%]/].map((re) => re.test(p));
+  const seen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const p = generatePassword();
+    assert.equal(p.length, 16);
+    assert.deepEqual(kinds(p), [true, true, true, true], p);
+    assert.doesNotMatch(p, /(.)\1\1|[^A-Za-z0-9!@#$%]/, p);
+    seen.add(p);
+  }
+  assert.equal(seen.size, 200, 'no two alike');
+  const plain = generatePassword({ noSpecial: true, max: 12 });
+  assert.equal(plain.length, 12);
+  assert.match(plain, /^[A-Za-z0-9]+$/);
+  assert.equal(generatePassword({ min: 20 }).length, 20);
+  assert.equal(generatePassword({ max: 10 }).length, 10);
+  // What sites say, Workday's list included.
+  const workday = 'Password Requirements: An uppercase character An alphabetic character A lowercase character A special character A numeric character A minimum of 8 characters';
+  assert.deepEqual(readRules(workday), { min: 8 });
+  assert.deepEqual(readRules('Must be between 8 and 12 characters and must not contain special characters'), { min: 8, max: 12, noSpecial: true });
+  assert.deepEqual(readRules('Password: no more than 14 characters'), { max: 14 });
+  assert.deepEqual(readRules('', { minLength: 10, maxLength: 20 }), { min: 10, max: 20 });
+  assert.deepEqual(readRules('Welcome to our careers site'), {});
 });
 
-test('accounts are kept per site, updated in place, and never hold a password', async () => {
+test('accounts are kept per site with their password, which a later failed try does not erase', async () => {
   const db = await openDb(':memory:');
   assert.equal(siteKeyOf('https://www.Acme.wd5.myworkdayjobs.com/en-US/External/login'), 'acme.wd5.myworkdayjobs.com');
-  saveAccount(db, { siteKey: 'acme.wd5.myworkdayjobs.com', site: 'workday', company: 'Acme', email: 'me@example.com', passwordRef: 'keychain:job-apply-sites', status: 'needs_human', reason: 'CAPTCHA' });
-  const a = saveAccount(db, { siteKey: 'acme.wd5.myworkdayjobs.com', email: 'me@example.com', passwordRef: 'keychain:job-apply-sites', status: 'verified', reason: 'ok' });
+  saveAccount(db, { siteKey: 'acme.wd5.myworkdayjobs.com', site: 'workday', company: 'Acme', email: 'me@example.com', password: 'Pw-One-1!', status: 'needs_human', reason: 'No email yet' });
+  const a = saveAccount(db, { siteKey: 'acme.wd5.myworkdayjobs.com', email: 'me@example.com', status: 'verified', reason: 'ok' });
   assert.equal(a.status, 'verified');
   assert.equal(a.company, 'Acme', 'an update keeps what it does not change');
+  assert.equal(a.password, 'Pw-One-1!', 'no password given keeps the saved one');
   assert.ok(a.verified_at);
+  assert.equal(saveAccount(db, { siteKey: 'acme.wd5.myworkdayjobs.com', email: 'me@example.com', password: 'Pw-Two-2!', status: 'verified' }).password, 'Pw-Two-2!');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n, 1);
-  const columns = db.prepare('PRAGMA table_info(accounts)').all().map((c) => c.name);
-  assert.ok(!columns.some((c) => c === 'password'), 'no password column');
   assert.equal(findAccount(db, 'other.example', 'me@example.com'), null);
   db.prepare("INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES ('first_name', 'First name', 'Testy', '{}', 'x')").run();
   assert.deepEqual(profileFromBank(db), { firstName: 'Testy', lastName: '', phone: '' });

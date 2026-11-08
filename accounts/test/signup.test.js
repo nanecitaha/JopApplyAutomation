@@ -24,6 +24,16 @@ const ROUTES = {
   '/exists': signupForm('/exists'),
   '/captcha': signupForm('/captcha', '<div class="g-recaptcha" data-sitekey=x style="width:300px;height:80px;background:#ddd">captcha</div>'),
   '/wrongcode': signupForm('/wrongcode'),
+  '/short': signupForm('/short', '<p>Password must be between 8 and 12 characters.</p>'),
+  '/picky': signupForm('/picky'),
+  '/vague': signupForm('/vague'),
+  '/closed': page('<h1>Senior Engineer</h1><p>Sorry, this job is no longer available.</p><button type=button>Apply</button>'),
+  // Workday-like job pages: Apply opens a choice; Apply Manually goes to a guest form or to sign-in.
+  '/job-guest': page(`<h1>Senior Engineer</h1><button type=button onclick="location.href='/job-guest/start'">Apply</button>`),
+  '/job-guest/start': page(`<h2>Start Your Application</h2><button type=button>Autofill with Resume</button><button type=button onclick="location.href='/job-guest/form'">Apply Manually</button>`),
+  '/job-guest/form': page(`<p>current step 1 of 6</p><h2>My Information</h2><form><label for=f>First Name</label><input id=f><label for=l>Last Name</label><input id=l><label for=m>Email Address</label><input id=m type=email><button type=button>Next</button></form>`),
+  '/job-account': page(`<h1>Senior Engineer</h1><button type=button onclick="location.href='/job-account/start'">Apply</button>`),
+  '/job-account/start': page(`<h2>Start Your Application</h2><button type=button>Autofill with Resume</button><button type=button onclick="location.href='/wd'">Apply Manually</button>`),
 };
 const CODE_PAGE = (action) => page(`<p>We emailed you a verification code.</p><form method=post action=${action}><label for=c>Verification Code</label><input id=c name=code autocomplete=one-time-code><button type=submit>Verify</button></form>`);
 
@@ -45,6 +55,9 @@ before(async () => {
         if (form.get('code') === '482913') return res.end(page('<h1>Welcome! Your account is ready.</h1>'));
         return res.end(CODE_PAGE(route).replace('<form', '<div role=alert>That code is not valid.</div><form'));
       }
+      const refuse = (msg) => res.end(ROUTES[route].replace('<form', `<div role=alert>${msg}</div><form`));
+      if (route === '/picky' && /[^A-Za-z0-9]/.test(form.get('password'))) return refuse('Password must not contain special characters.');
+      if (route === '/vague' && posts[route].length === 1) return refuse('Your password is not valid.');
       if (route === '/link') return res.end(page('<h1>Check your email</h1><p>We sent you a link to activate your account.</p>'));
       res.end(page('<h1>Account created</h1><p>You are signed in.</p><a href=/x>Sign out</a>'));
     });
@@ -125,4 +138,61 @@ test('a visible CAPTCHA stops before anything is sent', async () => {
   const r = await run('/captcha');
   assert.equal(r.status, 'needs_human');
   assert.equal(posts['/captcha'], undefined);
+});
+
+test('without a given password each site gets a new random one, sent in both boxes and returned for saving', async () => {
+  const one = await run('/wd', { password: null });
+  const two = await run('/wd', { password: null });
+  assert.equal(one.status, 'verified', one.reason);
+  assert.equal(one.password.length, 16);
+  assert.notEqual(one.password, two.password);
+  const sent = posts['/wd/signup'].at(-2);
+  assert.deepEqual([sent.get('password'), sent.get('password2')], [one.password, one.password]);
+});
+
+test('the rules stated next to the box shape the password', async () => {
+  const r = await run('/short', { password: null });
+  assert.equal(r.status, 'verified', r.reason);
+  assert.ok(r.password.length <= 12, r.password);
+  assert.equal(posts['/short'][0].get('password'), r.password);
+});
+
+test('a password the site refuses is replaced by one that fits the error, and the new one is kept', async () => {
+  const r = await run('/picky', { password: null });
+  assert.equal(r.status, 'verified', r.reason);
+  assert.equal(posts['/picky'].length, 2);
+  assert.match(posts['/picky'][0].get('password'), /[^A-Za-z0-9]/);
+  assert.match(r.password, /^[A-Za-z0-9]+$/);
+  assert.equal(posts['/picky'][1].get('password'), r.password);
+  assert.equal(posts['/picky'][1].get('email'), 'testy@example.com');
+});
+
+test('a refusal that names no rule gets a plainer password', async () => {
+  const r = await run('/vague', { password: null });
+  assert.equal(r.status, 'verified', r.reason);
+  assert.equal(posts['/vague'].length, 2);
+  assert.match(r.password, /^[A-Za-z0-9]+$/);
+});
+
+test('a closed job is skipped before anything is made', async () => {
+  const r = await run('/closed', { password: null });
+  assert.equal(r.status, 'closed');
+  assert.equal(r.password, undefined);
+});
+
+test('a site that takes guests needs no account: Apply, then Apply Manually, lands on the form', async () => {
+  const r = await run('/job-guest', { password: null });
+  assert.equal(r.status, 'not_needed', r.reason);
+});
+
+test('a site that wants an account: Apply, Apply Manually, sign-in, then Create Account', async () => {
+  const before = posts['/wd/signup'].length;
+  const r = await run('/job-account', { password: null });
+  assert.equal(r.status, 'verified', r.reason);
+  assert.equal(posts['/wd/signup'].length, before + 1);
+  assert.equal(posts['/wd/signup'].at(-1).get('password'), r.password);
+});
+
+test('an email that already has an account keeps no new password', async () => {
+  assert.equal((await run('/exists', { password: null })).password, null);
 });
