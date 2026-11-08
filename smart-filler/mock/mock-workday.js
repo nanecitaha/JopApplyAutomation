@@ -143,10 +143,11 @@ const SIGNIN = `<!doctype html><meta charset=utf-8><title>Sign In</title><h2>Sig
   <button type=button onclick="location.href='/signup'">Create Account</button>`;
 
 // Workday's own sign-up page: it sits inside the step bar as step 1 ("Create Account/Sign In"), with a Sign In link
-// that swaps in the sign-in form, and a second Sign In button up in the page header.
+// that swaps in the sign-in form, and a second Sign In button up in the page header. Like Workday, the step bar is
+// drawn first and the form a moment later.
 const WD_BAR = `<ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep"><label>current step 1 of 7</label><label>Create Account/Sign In</label></li></ol>`;
 const WD_ACCOUNT = `<!doctype html><meta charset=utf-8><title>Create Account</title>${css}<header><button type=button data-automation-id="utilityButtonSignIn" onclick="show('in')">Sign In</button></header><main><h2>Senior Engineer</h2>${WD_BAR}
-  <div id=up><h2>Create Account</h2><div data-automation-id="formField-email"><label for=ue>Email Address*</label><input id=ue type=text aria-required=true></div>
+  <div id=up class=hidden><h2>Create Account</h2><div data-automation-id="formField-email"><label for=ue>Email Address*</label><input id=ue type=text aria-required=true></div>
   <label for=up1>Password*</label><input id=up1 type=password><label for=up2>Verify New Password*</label><input id=up2 type=password>
   <input id=agree type=checkbox><label for=agree>Yes, I have read and understood the policies above and agree to create a Candidate Home account.</label>
   <div role=button data-automation-id="createAccountSubmitButton">Create Account</div>
@@ -155,7 +156,7 @@ const WD_ACCOUNT = `<!doctype html><meta charset=utf-8><title>Create Account</ti
   <label for=ip>Password*</label><input id=ip type=password>
   <div role=button data-automation-id="signInSubmitButton" onclick="fetch('/signin',{method:'POST',body:JSON.stringify({e:ie.value,p:ip.value})}).then(()=>location.href='/step/0')">Sign In</div>
   <p>Don't have an account? <button type=button data-automation-id="createAccountLink" onclick="show('up')">Create Account</button></p></div></main>
-  <script>function show(w){up.classList.toggle('hidden',w!=='up');document.getElementById('in').classList.toggle('hidden',w!=='in')}</script>`;
+  <script>function show(w){up.classList.toggle('hidden',w!=='up');document.getElementById('in').classList.toggle('hidden',w!=='in')}setTimeout(()=>show('up'),1500)</script>`;
 
 export function startMock() {
   const log = { steps: [], errors: [], submitted: 0, signins: [] };

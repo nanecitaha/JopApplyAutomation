@@ -85,7 +85,11 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms }
   for (const box of state.inputs.filter((i) => i.type === 'checkbox' && !i.value)) {
     if (!TERMS.test(box.label) && !box.required) continue;
     if (!acceptTerms) return `The site asks you to accept its terms ("${box.label.slice(0, 80)}"). Accepting is off in the settings.`;
-    await act(page, box.id, (l) => l.check({ force: true }));
+    // Workday hides the real box under a drawn one: if checking it didn't stick, click its label instead.
+    await act(page, box.id, async (l) => {
+      await l.check({ force: true }).catch(() => {});
+      if (!(await l.isChecked().catch(() => false))) await l.evaluate((e) => { const lb = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (lb || e).click(); });
+    });
   }
   const after = await look(page);
   const blank = after.inputs.filter((i) => i.required && !i.value && i.type !== 'checkbox');

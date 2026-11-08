@@ -301,12 +301,15 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       const shape = (s) => s.fields.map((f) => f.question + f.kind).join('|');
       let last = '';
       for (let wait = 0; wait < 60; wait++) {
+        if (state.passwords.length) break;
         if (drawn(state) && shape(state) === last && (state.fields.length || wait >= 16)) break;
         last = drawn(state) ? shape(state) : '';
         await sleep(500);
         state = await look(page);
       }
     }
+    // Password boxes that showed up while waiting: this step is the account step (Workday draws it late).
+    if (state.passwords.length) continue;
     const label = state.step.name || `page ${turn + 1}`;
     if (jobCheck) {
       const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
