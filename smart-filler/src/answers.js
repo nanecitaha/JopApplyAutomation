@@ -25,7 +25,7 @@ export function bankAnswer(field, entries) {
   const q = field.question;
   if (!q) return { skip: 'The field has no label.' };
   if (M.SENSITIVE.test(q)) return { skip: 'Private ID field: never filled automatically.' };
-  if (field.kind === 'text' && TODAY.test(q.trim())) return { answer: today(), source: 'today', kind: 'exact' };
+  if ((field.kind === 'text' || field.kind === 'date') && TODAY.test(q.trim())) return { answer: today(), source: 'today', kind: 'exact' };
   if (M.isDatePart(q)) return { skip: 'A date part with no context.' };
   const options = field.options || [];
   let m = M.matchQuestion(q, entries, THRESHOLD, { options });

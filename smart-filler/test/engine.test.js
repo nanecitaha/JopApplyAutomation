@@ -22,6 +22,9 @@ function testBank({ consent = true } = {}) {
     const q = 'Yes, I have read and consent to the terms and conditions';
     bank.l_consent = { id: 'l_consent', q, aliases: [M.normalize(q)], notAliases: [], answer: 'Yes', hints: [], verify: false, options: [], uses: 1 };
   }
+  // Workday's disability boxes, saved one by one the way the extension saves them.
+  const no = 'No, I do not have a disability and have not had one in the past';
+  bank.l_no_disability = { id: 'l_no_disability', q: no, aliases: [M.normalize(no)], notAliases: [], answer: 'Yes', hints: [], verify: false, options: [], uses: 3 };
   return bank;
 }
 
@@ -32,7 +35,6 @@ const fakeAi = async (questions) => {
   for (const q of questions) {
     if (/worked for acme/i.test(q.question)) out[q.id] = { status: 'answered', answer: 'No' };
     else if (/why are you interested/i.test(q.question)) out[q.id] = { status: 'answered', answer: 'I build .NET services like the ones this team runs.' };
-    else if (/boxes below/i.test(q.question)) out[q.id] = { status: 'answered', answer: 'I do not want to answer' };
     else out[q.id] = { status: 'unknown', reason: 'Not in the resume.' };
   }
   return out;
@@ -61,6 +63,7 @@ test('a guest Workday application is filled page by page and stops at Review wit
   const { r, log } = await run('/job');
   assert.equal(r.status, 'ready', `${r.reason}\n${JSON.stringify(r.pages, null, 1)}`);
   assert.equal(log.submitted, 0, 'nothing was submitted');
+  assert.equal(r.pages.at(-1).step, 'Review', "it stopped on Review, whose Submit button shares the Next button's id (as on Workday)");
   const [info, exp, qs, vol, self] = log.steps;
   assert.equal(info.source, 'LinkedIn');
   assert.equal(info.previousWorker, 'No');
@@ -81,7 +84,7 @@ test('a guest Workday application is filled page by page and stops at Review wit
   assert.equal(vol.consent, true);
   assert.equal(self.sdName, 'Testy Tester');
   assert.match(self.sdDate, /^\d\d\/\d\d\/\d{4}$/);
-  assert.equal(self.disability, 'I do not want to answer');
+  assert.equal(self.disability, 'No, I do not have a disability and have not had one in the past', 'only the box saved as Yes is ticked, never "Yes, I have a disability"');
   assert.equal(log.errors.length, 0, 'Next never hit a missing required field');
   assert.ok(r.pages.flatMap((p) => p.fields).some((f) => f.source === 'ai'));
 });

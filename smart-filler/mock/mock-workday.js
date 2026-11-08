@@ -20,6 +20,11 @@ const dropdown = (id, label, options, r = false, preset = '') => `<div data-auto
   <ul role="listbox" class="popup hidden" data-for="${id}">${['Select One', ...options].map((o) => `<li role="option">${o}</li>`).join('')}</ul></div>`;
 const radio = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
   <div name="${id}" aria-labelledby="${id}-l" aria-required="${r}">${options.map((o, i) => `<div><input id="${id}${i}" name="${id}" type="radio" value="${o}"><label for="${id}${i}">${o}</label></div>`).join('')}</div></fieldset></div>`;
+const checks = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
+  <div name="${id}" aria-labelledby="${id}-l" aria-required="${r}">${options.map((o, i) => `<div><input id="${id}${i}" name="${id}" type="checkbox" value="${o}"><label for="${id}${i}">${o}</label></div>`).join('')}</div></fieldset></div>`;
+// Workday's date: a fieldset with Month, Day and Year spinbutton inputs that move on by themselves as you type.
+const date = (id, label, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
+  <div id="${id}" name="${id}" role="group" data-automation-id="dateInputWrapper" aria-required="${r}">${['Month', 'Day', 'Year'].map((p) => `<input role="spinbutton" aria-label="${p}" data-automation-id="dateSection${p}-input" aria-required="${r}" size="4" value="">`).join('/')}</div></fieldset></div>`;
 const check = (id, label, r = false) => `<div data-automation-id="formField-${id}"><input id="${id}" type="checkbox" name="${id}" aria-required="${r}"><label for="${id}">${label}${req(r)}</label></div>`;
 const multiselect = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
   <div data-automation-id="multiSelectContainer"><div data-automation-id="multiselectInputContainer"><input id="${id}" placeholder="Search" aria-required="${r}" autocomplete="off" data-uxi-widget-type="selectinput" value="">
@@ -46,8 +51,8 @@ const PAGES = [
     + dropdown('ethnicity', 'Please select the ethnicity which most accurately describes how you identify yourself', ['Hispanic or Latino', 'White', 'I do not wish to answer'], true)
     + dropdown('veteran', 'Veteran Status', ['I am a protected veteran', 'I am not a protected veteran', 'I do not wish to answer'], true)
     + check('consent', 'Yes, I have read and consent to the terms and conditions', true),
-  () => text('sdName', 'Name', true) + text('sdDate', 'Date', true)
-    + radio('disability', 'Please check one of the boxes below', ['Yes, I have a disability (or previously had a disability)', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'], true),
+  () => text('sdName', 'Name', true) + date('sdDate', 'Date', true)
+    + checks('disability', 'Please check one of the boxes below', ['Yes, I have a disability (or previously had a disability)', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'], true),
   () => '<h3>Review</h3><p>Please review your application.</p>',
 ];
 
@@ -71,20 +76,25 @@ document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((inp) =>
     inp.value = ''; pop.classList.add('hidden');
   });
 });
+document.querySelectorAll('[data-automation-id=dateInputWrapper]').forEach((w) => {
+  const parts = [...w.querySelectorAll('input')];
+  parts.forEach((p, i) => p.oninput = () => { if (p.value.length >= (i === 2 ? 4 : 2) && parts[i + 1]) parts[i + 1].focus(); });
+});
 const f = $('#resume');
 if (f) f.onchange = () => { $('#files').innerHTML = [...f.files].map((x) => '<div data-automation-id="file-upload-item">' + x.name + '</div>').join(''); };
 function values() {
   const out = {};
   document.querySelectorAll('input[type=text], input[type=tel], input:not([type]), textarea').forEach((i) => { if (i.id && !i.dataset.uxiWidgetType) out[i.id] = i.value; });
+  document.querySelectorAll('[data-automation-id=dateInputWrapper]').forEach((w) => { const v = [...w.querySelectorAll('input')].map((p) => p.value); out[w.id] = v.every(Boolean) ? v.join('/') : ''; });
   document.querySelectorAll('button[aria-haspopup=listbox]').forEach((b) => out[b.id] = b.dataset.value);
   document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((i) => out[i.id] = [...i.closest('[data-automation-id=multiSelectContainer]').querySelectorAll('[data-automation-id=selectedItem]')].map((x) => x.textContent).join(';'));
   document.querySelectorAll('input[type=radio]:checked').forEach((r) => out[r.name] = r.value);
-  document.querySelectorAll('input[type=checkbox]').forEach((c) => out[c.id] = c.checked);
+  document.querySelectorAll('input[type=checkbox]').forEach((c) => { if (c.name && c.name !== c.id) out[c.name] = [out[c.name], c.checked ? c.value : ''].filter(Boolean).join(';'); else out[c.id] = c.checked; });
   if (f) out.resume = [...f.files].map((x) => x.name).join(';');
   return out;
 }
 function missing(v) {
-  return [...document.querySelectorAll('[aria-required=true]')].map((e) => e.getAttribute('name') || e.id).filter((k) => !v[k]);
+  return [...document.querySelectorAll('[aria-required=true]')].filter((e) => !e.closest('input[role=spinbutton]')).map((e) => e.getAttribute('name') || e.id).filter((k) => !v[k]);
 }
 async function go(path) {
   const v = values();
@@ -99,14 +109,15 @@ async function go(path) {
   await fetch('/log?step=${n}', { method: 'POST', body: JSON.stringify(v) });
   location.href = path;
 }
-const next = $('[data-automation-id=pageFooterNextButton]');
+// Like Workday, Review's Submit button has the Next button's automation id.
+const next = ${n} < 5 && $('[data-automation-id=pageFooterNextButton]');
 if (next) next.onclick = () => go('/step/${n + 1}');
-const submit = $('[data-automation-id=pageFooterSubmitButton]');
+const submit = ${n} === 5 && $('[data-automation-id=pageFooterNextButton]');
 if (submit) submit.onclick = async () => { await fetch('/submit', { method: 'POST', body: '{}' }); location.href = '/done'; };
 </script>`;
 
 export function stepPage(n) {
-  const footer = n === 5 ? '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterSubmitButton">Submit</button>'
+  const footer = n === 5 ? '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterNextButton">Submit</button>'
     : '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterNextButton">Next</button>';
   return `<!doctype html><meta charset=utf-8><title>Acme Careers</title>${css}<main><h2>Senior Engineer</h2>${progress(n)}<h2>${STEPS[n]}</h2>${PAGES[n]()}${footer}</main>${script(n)}`;
 }

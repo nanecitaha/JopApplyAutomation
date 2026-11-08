@@ -44,8 +44,21 @@ export function readPage() {
 
   const fields = [];
   const seenGroups = new Set();
+  // Dates split into month, day and year boxes (Workday's MM/DD/YYYY): one field, typed as digits.
+  const dateParts = new Set();
+  for (const wrap of document.querySelectorAll('[data-automation-id="dateInputWrapper"], [role="group"]')) {
+    const parts = [...wrap.querySelectorAll('input[role="spinbutton"], input[data-automation-id^="dateSection"]')];
+    if (!parts.length || !parts.some((p) => /month|day|year/i.test((p.getAttribute('aria-label') || '') + (p.getAttribute('data-automation-id') || '')))) continue;
+    if (!present(wrap)) continue;
+    parts.forEach((p) => dateParts.add(p));
+    const field = wrap.closest('[data-automation-id^="formField-"]') || wrap.parentElement;
+    const qEl = field.querySelector('legend label, legend, label');
+    const values = parts.map((p) => p.value);
+    fields.push({ section: heading(wrap), id: id(parts[0]), kind: 'date', question: qEl ? text(qEl) : 'Date', required: parts.some((p) => p.getAttribute('aria-required') === 'true') || starred(qEl),
+      value: values.every(Boolean) ? values.join('/') : '' });
+  }
   for (const el of document.querySelectorAll('input, textarea, select, button[aria-haspopup="listbox"]')) {
-    if (el.disabled) continue;
+    if (el.disabled || dateParts.has(el)) continue;
     const type = (el.type || '').toLowerCase();
     if (el.tagName === 'INPUT' && ['hidden', 'submit', 'button', 'image', 'reset', 'password'].includes(type)) continue;
     const base = { section: heading(el) };

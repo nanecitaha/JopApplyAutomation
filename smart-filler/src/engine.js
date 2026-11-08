@@ -50,6 +50,15 @@ const chosenIn = (page, field) => at(page, field.id).evaluate((el) => {
   return [...box.querySelectorAll('[data-automation-id="selectedItem"]')].map((x) => x.textContent.trim()).filter(Boolean).join('; ');
 });
 
+// Ticks a radio button or check box. Styled ones hide the real input, so the click goes to its label if the box
+// didn't take it.
+async function tick(page, id) {
+  const el = at(page, id);
+  await el.check({ force: true }).catch(() => {});
+  if (await el.isChecked().catch(() => false)) return;
+  await el.evaluate((e) => { const l = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (l || e).click(); });
+}
+
 // Puts one answer into one field. Returns true when the field now holds it.
 async function put(page, field, answer, hints = []) {
   const el = at(page, field.id);
@@ -67,14 +76,24 @@ async function put(page, field, answer, hints = []) {
       return true;
     }
     case 'checkbox':
-      if (YES.test(String(answer).trim())) await el.check({ force: true });
+      if (YES.test(String(answer).trim())) await tick(page, field.id);
       return true;
+    case 'date': {
+      const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(String(answer).trim());
+      if (!m) return false;
+      // The real inputs can be zero-size under a drawn MM/DD/YYYY: click the drawn section, then focus the month.
+      await el.evaluate((e) => { (e.parentElement || e).click(); e.focus(); });
+      await sleep(200);
+      await page.keyboard.type(m[1].padStart(2, '0') + m[2].padStart(2, '0') + m[3], { delay: 60 });
+      await page.keyboard.press('Tab');
+      return true;
+    }
     case 'radio':
     case 'checkgroup': {
       for (const part of String(answer).split(/\s*;\s*/)) {
         const i = choiceOf(field.options, part, hints);
         if (i < 0) return false;
-        await at(page, field.ids[i]).check({ force: true });
+        await tick(page, field.ids[i]);
         if (field.kind === 'radio') break;
       }
       return true;
@@ -143,6 +162,15 @@ async function fillPage(page, state, ctx) {
     const a = bankAnswer(field, ctx.bank);
     if (a && a.skip) { done.push({ question: field.question, status: 'skipped', reason: a.skip, required: field.required }); continue; }
     // A check box is ticked only for its own question in the bank ("I have a preferred name" is not "Preferred name").
+    // Boxes in a group: each box can be its own saved question ("No, I do not have a disability" = Yes). Tick those.
+    if (field.kind === 'checkgroup' && !(a && a.kind === 'exact' && !/^(yes|no)$/i.test(String(a.answer).trim()))) {
+      const ticks = field.options.map((o, i) => [i, bankAnswer({ question: o, kind: 'checkbox' }, ctx.bank)]).filter(([, b]) => b && b.kind === 'exact' && /^(yes|true|on)$/i.test(String(b.answer).trim()));
+      if (ticks.length) {
+        for (const [i] of ticks) await tick(page, field.ids[i]);
+        done.push({ question: field.question, answer: ticks.map(([i]) => field.options[i]).join('; '), source: 'bank', status: 'filled', required: field.required });
+      } else done.push({ question: field.question, status: 'unknown', reason: 'Only exact bank answers tick boxes.', required: field.required, kind: field.kind, options: field.options });
+      continue;
+    }
     if (a && field.kind === 'checkbox' && a.kind !== 'exact') { done.push({ question: field.question, status: 'unknown', reason: 'Only an exact bank answer ticks a box.', required: field.required }); continue; }
     if (a) {
       const ok = await put(page, field, a.answer, a.hints).catch(() => false);
@@ -164,7 +192,7 @@ async function fillPage(page, state, ctx) {
     }
     for (const field of forAi) {
       const a = answers[field.id];
-      if (!a || a.status !== 'answered') { done.push({ question: field.question, status: 'unknown', reason: a ? a.reason : 'No AI answer.', required: field.required }); continue; }
+      if (!a || a.status !== 'answered') { done.push({ question: field.question, status: 'unknown', reason: a ? a.reason : 'No AI answer.', required: field.required, kind: field.kind, options: field.options || [] }); continue; }
       const ok = await put(page, field, a.answer).catch(() => false);
       done.push({ question: field.question, answer: a.answer, source: 'ai', status: ok ? 'filled' : 'failed', required: field.required });
     }
@@ -256,19 +284,11 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
       if (skip) return result('skipped', skip);
     }
-    const next = pick(state.buttons, NEXT, /pageFooterNextButton|bottom-navigation-next-button/);
+    // What a button says decides what it does. Workday's Submit button has the same automation id as its Next button,
+    // so a button that says Submit is never taken for Next, and the last step (Review) is never moved on from by Next.
     const send = pick(state.buttons, SUBMIT, /pageFooterSubmitButton/);
-
-    // Review: everything is filled. Submitting is a separate decision.
-    if (send && !next) {
-      pages.push({ step: label, fields: [] });
-      if (!submit) return result('ready', 'Filled every page; stopped at Review without submitting.');
-      log('Submitting…');
-      await at(page, send.id).click();
-      state = await settle(page, state, 15000);
-      if (DONE.test(state.body)) return result('submitted', 'The site confirmed the application.');
-      return result('needs_human', state.errors ? `The site did not take it: ${state.errors}` : 'Clicked Submit, but no confirmation showed.');
-    }
+    const lastStep = (state.step.of && state.step.n === state.step.of) || /^review$/i.test(state.step.name);
+    const next = lastStep ? null : state.buttons.find((b) => !SUBMIT.test(b.label) && (NEXT.test(b.label) || /pageFooterNextButton|bottom-navigation-next-button/.test(b.auto)));
 
     log(`${label}: filling`);
     // Answers can make new questions appear ("If yes, explain"): fill again until nothing new shows up.
@@ -281,9 +301,23 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       if (!got.length) break;
     }
     pages.push({ step: label, fields: filled });
-    const blank = state.fields.filter((f) => f.required && !f.value);
+    let blank = state.fields.filter((f) => f.required && !f.value);
+    // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank.
+    if (blank.length) { await sleep(2000); state = await look(page); blank = state.fields.filter((f) => f.required && !f.value); }
     if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
+    // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
+    // and the only place the engine ever clicks Submit.
+    if (lastStep || (send && !next)) {
+      if (!send) return result('needs_human', `${label}: the last step has no Submit button.`);
+      if (!submit) return result('ready', 'Filled every page; stopped at Review without submitting.');
+      log('Submitting…');
+      await at(page, send.id).click();
+      state = await settle(page, state, 15000);
+      if (DONE.test(state.body)) return result('submitted', 'The site confirmed the application.');
+      return result('needs_human', state.errors ? `The site did not take it: ${state.errors}` : 'Clicked Submit, but no confirmation showed.');
+    }
     if (!next) return result('needs_human', `${label}: no Next button found.`);
+    if (SUBMIT.test(next.label)) return result('needs_human', `${label}: refusing to click "${next.label}" as Next.`);
     const before = state;
     log(`${label}: Next`);
     await at(page, next.id).click();

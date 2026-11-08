@@ -56,7 +56,7 @@ async function fill() {
 
   for (const p of r.pages) {
     console.log(`\n${p.step}`);
-    for (const f of p.fields) console.log(`  ${f.status.padEnd(8)} ${(f.source || '').padEnd(6)} ${f.question.slice(0, 70)}${f.answer ? ` = ${String(f.answer).slice(0, 50)}` : ''}${f.reason ? `  (${f.reason})` : ''}`);
+    for (const f of p.fields) console.log(`  ${f.status.padEnd(8)} ${(f.source || '').padEnd(6)} ${f.question.slice(0, 70)}${f.answer ? ` = ${String(f.answer).slice(0, 50)}` : ''}${f.reason ? `  (${f.reason})` : ''}${f.status === 'unknown' && f.options?.length ? `\n           choices: ${f.options.join(' | ')}` : ''}`);
   }
   console.log(`\n${r.status}: ${r.reason}`);
   const dir = resolve(ROOT, 'data', 'smart-filler');
@@ -64,6 +64,11 @@ async function fill() {
   const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${siteKeyOf(url)}.json`);
   writeFileSync(file, JSON.stringify({ url, ...r }, null, 2));
   console.log(`Report: ${file}`);
+  if (r.status === 'needs_human' || r.status === 'failed') {
+    await page.screenshot({ path: file.replace(/\.json$/, '.png'), fullPage: true }).catch(() => {});
+    console.log(`Screenshot: ${file.replace(/\.json$/, '.png')}`);
+    writeFileSync(file.replace(/\.json$/, '.html'), await page.content().catch(() => ''));
+  }
   if (!values.headless && r.status !== 'submitted') {
     console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
     await new Promise((done) => { ctx.on('close', done); setTimeout(done, 30 * 60_000); });
