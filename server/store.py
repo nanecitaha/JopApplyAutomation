@@ -43,6 +43,10 @@ def connect(path):
     conn.execute('PRAGMA busy_timeout = 5000')
     with open(os.path.join(ROOT, 'db', 'schema.sql'), encoding='utf-8') as f:
         conn.executescript(f.read())
+    # Columns added after a database was first made. CREATE TABLE IF NOT EXISTS leaves older tables as they were.
+    if 'context_key' not in [r[1] for r in conn.execute('PRAGMA table_info(resumes)')]:
+        conn.execute('ALTER TABLE resumes ADD COLUMN context_key TEXT')
+        conn.commit()
     return conn
 
 
@@ -343,7 +347,15 @@ def upsert_bank(conn, entries, deleted=()):
 
 
 # ---------- resumes ----------
-def log_resume(conn, job_url, company, role, tech_stack, folder_path, source, jd):
-    conn.execute("""INSERT INTO resumes (job_url, company, role, tech_stack, folder_path, source, job_description, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", (job_url, company, role, tech_stack, folder_path, source, jd, now()))
+def log_resume(conn, job_url, company, role, tech_stack, folder_path, source, jd, context_key=None):
+    conn.execute("""INSERT INTO resumes (job_url, company, role, tech_stack, folder_path, source, job_description, created_at, context_key)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (job_url, company, role, tech_stack, folder_path, source, jd, now(), context_key))
     conn.commit()
+
+
+def saved_resume(conn, job_url, context_key):
+    """The newest tailored resume for this job made from exactly the same inputs, as (folder, created_at), or None."""
+    if not job_url or not context_key:
+        return None
+    return conn.execute("""SELECT folder_path, created_at FROM resumes WHERE job_url = ? AND source = 'tailored' AND context_key = ?
+                           ORDER BY id DESC LIMIT 1""", (job_url, context_key)).fetchone()

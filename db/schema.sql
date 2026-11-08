@@ -125,7 +125,8 @@ CREATE TABLE IF NOT EXISTS resumes (
   folder_path TEXT,
   source TEXT NOT NULL,
   job_description TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  context_key TEXT  -- what the resume was made from; a retry with the same key reuses this resume
 );
 -- One row per AI call, so spending can be shown and capped.
 CREATE TABLE IF NOT EXISTS ai_usage (
@@ -137,4 +138,16 @@ CREATE TABLE IF NOT EXISTS ai_usage (
   cost_usd REAL NOT NULL,
   job_url TEXT,
   created_at TEXT NOT NULL
+);
+-- AI answers to a job's form questions, saved as soon as they're made. Retrying the job the same day with the same
+-- resume, answers and model reuses them instead of paying again; any change to those makes a new answer.
+CREATE TABLE IF NOT EXISTS ai_answers (
+  job_url TEXT NOT NULL,
+  question_key TEXT NOT NULL,
+  context_key TEXT NOT NULL,
+  status TEXT NOT NULL,
+  answer TEXT NOT NULL DEFAULT '',
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (job_url, question_key, context_key)
 );
