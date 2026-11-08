@@ -133,6 +133,17 @@ test("Workday's Create Account step (inside the step bar) goes to sign-in, not t
   assert.ok(Date.now() - t < 60000);
 });
 
+test('an account Workday wants verified first is reported as such, not as a failed sign-in', async () => {
+  const { r, log } = await run('/wdaccount?unverified=1', { signIn: async (page, state) => {
+    const got = await signInWith(page, state, 'testy@example.com', 'Test-Only-Pa55!');
+    assert.equal(got.verify, true, got.reason);
+    return { ok: false, reason: got.reason };
+  } });
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /verified by email/);
+  assert.equal(log.signins.length, 0);
+});
+
 test("a job the skip rules rule out (citizenship, clearance) stops before filling", async () => {
   const { r, log } = await run('/job', { jobCheck: async (qs) => (qs.some((q) => /worked for acme/i.test(q)) ? 'Asks about something you skip' : null) });
   assert.equal(r.status, 'skipped');

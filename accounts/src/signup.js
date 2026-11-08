@@ -193,6 +193,12 @@ async function finish(page, state, { since, readEmail, log }) {
     return { status: 'needs_human', reason: 'The verification email had no code or link the engine could use.' };
   }
   if (state.alerts && state.inputs.some((i) => i.type === 'password')) return { status: 'failed', reason: `The site refused the sign-up: ${state.alerts}` };
-  if (!state.inputs.some((i) => i.type === 'password')) return { status: 'verified', reason: 'Signed in after creating the account.' };
+  // Only call it signed in if the password boxes stay gone: Workday clears the page and then shows Sign In.
+  if (!state.inputs.some((i) => i.type === 'password')) {
+    await sleep(4000);
+    const later = await look(page);
+    if (later.inputs.some((i) => i.type === 'password')) return { status: 'created', reason: 'Account created; the site then asked to sign in (it may want the email verified first).' };
+    return { status: 'verified', reason: 'Signed in after creating the account.' };
+  }
   return { status: 'created', reason: 'The form was sent; the site showed nothing more.' };
 }

@@ -154,7 +154,8 @@ const WD_ACCOUNT = `<!doctype html><meta charset=utf-8><title>Create Account</ti
   <p>Already have an account? <button type=button data-automation-id="signInLink" onclick="show('in')">Sign In</button></p></div>
   <div id=in class=hidden><h2>Sign In</h2><div data-automation-id="formField-email"><label for=ie>Email Address*</label><input id=ie type=text aria-required=true></div>
   <label for=ip>Password*</label><input id=ip type=password>
-  <div role=button data-automation-id="signInSubmitButton" onclick="fetch('/signin',{method:'POST',body:JSON.stringify({e:ie.value,p:ip.value})}).then(()=>location.href='/step/0')">Sign In</div>
+  <div role=button data-automation-id="signInSubmitButton" onclick="if(location.search.includes('unverified')){vf.classList.remove('hidden');return}fetch('/signin',{method:'POST',body:JSON.stringify({e:ie.value,p:ip.value})}).then(()=>location.href='/step/0')">Sign In</div>
+  <div id=vf class=hidden data-automation-id="errorMessage">Verify your account before you sign in or request a verification email.</div>
   <p>Don't have an account? <button type=button data-automation-id="createAccountLink" onclick="show('up')">Create Account</button></p></div></main>
   <script>function show(w){up.classList.toggle('hidden',w!=='up');document.getElementById('in').classList.toggle('hidden',w!=='in')}setTimeout(()=>show('up'),1500)</script>`;
 

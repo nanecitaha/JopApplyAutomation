@@ -226,13 +226,23 @@ async function fillPage(page, state, ctx) {
   return done;
 }
 
-// Signs in with a saved account: email, password, then the sign-in button. Returns { ok, reason }.
+// Workday puts a see-through layer over its buttons and redraws them, so a normal click can wait forever: try it
+// briefly, then force it.
+async function press(page, id) {
+  const el = at(page, id);
+  try { await el.click({ timeout: 4000 }); } catch { await el.click({ force: true, timeout: 4000 }).catch(() => {}); }
+}
+
+export const VERIFY_FIRST = /verify your (account|email)( address)? before|account (has )?not (yet )?been verified|account is not (yet )?verified|request a verification email/i;
+
+// Signs in with a saved account: email, password, then the sign-in button. Returns { ok, reason }, with
+// verify: true when the site wants the account confirmed by email first.
 export async function signInWith(page, state, email, password) {
   // A sign-up form (Workday's "Create Account", password twice): open its Sign In form first.
   if (state.passwords.length >= 2) {
     const link = state.buttons.find((b) => /signInLink/.test(b.auto)) || [...state.buttons].reverse().find((b) => /^sign ?in$/i.test(b.label));
     if (!link) return { ok: false, reason: 'Found a sign-up form but no way to its sign-in form.' };
-    await at(page, link.id).click();
+    await press(page, link.id);
     state = await settle(page, state, 5000);
     if (state.passwords.length !== 1) return { ok: false, reason: 'Could not open the sign-in form.' };
   }
@@ -242,10 +252,17 @@ export async function signInWith(page, state, email, password) {
   await at(page, state.passwords[0]).fill(password);
   // Prefer the form's own button: Workday also has a Sign In button up in the page header.
   const go = state.buttons.find((b) => /signInSubmitButton/.test(b.auto)) || [...state.buttons].reverse().find((b) => /^(sign ?in|log ?in|continue)$/i.test(b.label));
-  if (!go) return { ok: false, reason: 'No sign-in button found.' };
-  await at(page, go.id).click();
-  const after = await settle(page, state);
+  if (go) await press(page, go.id);
+  else await at(page, state.passwords[0]).press('Enter');
+  let after = await settle(page, state);
+  // Nothing happened: press Enter in the password box, the way a person would.
+  if (go && after.passwords.length && !after.errors && !VERIFY_FIRST.test(after.body)) {
+    await at(page, state.passwords[0]).press('Enter').catch(() => {});
+    after = await settle(page, after);
+  }
+  if (VERIFY_FIRST.test(`${after.errors} ${after.body}`)) return { ok: false, verify: true, reason: 'The site wants the account verified by email before you sign in.' };
   if (after.passwords.length && after.errors) return { ok: false, reason: `Sign-in refused: ${after.errors}` };
+  if (after.passwords.length) return { ok: false, reason: 'Still on the sign-in form after signing in.' };
   return { ok: true };
 }
 

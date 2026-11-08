@@ -36,7 +36,26 @@ async function fill() {
   const signIn = async (page, state) => {
     const siteKey = siteKeyOf(page.url());
     const saved = config.email && findAccount(db, siteKey, config.email);
-    if (saved?.password) return signInWith(page, state, config.email, saved.password);
+    if (saved?.password) {
+      const r = await signInWith(page, state, config.email, saved.password);
+      if (!r.verify) return r;
+      // Verify first: open the link from the site's email (sent when the account was made), then sign in again.
+      const where = { siteKey, site: saved.site, company: saved.company, email: config.email, signupUrl: saved.signup_url };
+      if (!gmail) {
+        saveAccount(db, { ...where, status: 'needs_human', reason: 'Verify the account with the link in its email.' });
+        return { ok: false, reason: `${siteKey} wants the account verified first. Click the link in its email, then run this again (or connect Gmail: node accounts/src/cli.js gmail-setup).` };
+      }
+      console.log('  The site wants the account verified: looking in Gmail for its email…');
+      const since = new Date(new Date(saved.created_at).getTime() - 10 * 60_000);
+      const mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: 120_000 });
+      if (!mail?.link) return { ok: false, reason: 'No verification email with a link turned up in Gmail.' };
+      console.log(`  Opening the link in "${mail.subject}"`);
+      await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
+      await new Promise((r) => setTimeout(r, 4000));
+      saveAccount(db, { ...where, status: 'verified', reason: `Verified with the link in "${mail.subject}".` });
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      return { ok: true };
+    }
     if (!config.email) return { ok: false, reason: 'The site wants an account. Set "accounts": { "email": ... } in private/config.json.' };
     console.log(`  No account on ${siteKey} yet: creating one.`);
     const r = await createAccount(page, { url: page.url(), stay: true, email: config.email, profile: profileFromBank(db), acceptTerms: config.acceptTerms,
