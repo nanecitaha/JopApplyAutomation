@@ -60,7 +60,7 @@ async function tick(page, id) {
 }
 
 // Puts one answer into one field. Returns true when the field now holds it.
-async function put(page, field, answer, hints = []) {
+async function put(page, field, answer, hints = [], alts = []) {
   const el = at(page, field.id);
   switch (field.kind) {
     case 'text':
@@ -70,7 +70,7 @@ async function put(page, field, answer, hints = []) {
       await el.blur().catch(() => {});
       return true;
     case 'select': {
-      const i = choiceOf(field.options, answer, hints);
+      const i = choiceOf(field.options, answer, hints, alts);
       if (i < 0) return false;
       await el.selectOption({ label: field.options[i] });
       return true;
@@ -91,7 +91,7 @@ async function put(page, field, answer, hints = []) {
     case 'radio':
     case 'checkgroup': {
       for (const part of String(answer).split(/\s*;\s*/)) {
-        const i = choiceOf(field.options, part, hints);
+        const i = choiceOf(field.options, part, hints, alts);
         if (i < 0) return false;
         await tick(page, field.ids[i]);
         if (field.kind === 'radio') break;
@@ -100,7 +100,7 @@ async function put(page, field, answer, hints = []) {
     }
     case 'listbox': {
       const options = await openOptions(page, field);
-      const i = choiceOf(options.map((o) => o.label), answer, hints);
+      const i = choiceOf(options.map((o) => o.label), answer, hints, alts);
       if (i < 0) { await closePopup(page); return false; }
       await at(page, options[i].id).click();
       await sleep(300);
@@ -117,14 +117,16 @@ async function put(page, field, answer, hints = []) {
         if (typed && (await chosenIn(page, field))) { await closePopup(page); return true; }
         let options = [];
         for (let i = 0; i < 15 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
-        let i = choiceOf(options.map((o) => o.label), answer, hints);
+        let i = choiceOf(options.map((o) => o.label), answer, hints, alts);
         if (i < 0) continue;
         await at(page, options[i].id).click();
         await sleep(400);
         // A category ("Job Sites") opens its own list: choose again inside it.
         const inner = await page.evaluate(readOpenOptions);
         if (options[i].parent && inner.length) {
-          i = choiceOf(inner.map((o) => o.label), answer, hints);
+          i = choiceOf(inner.map((o) => o.label), answer, hints, alts);
+          // Inside a category that fits ("Job Sites"), any entry is true when alternatives were given.
+          if (i < 0 && alts.length) i = 0;
           if (i < 0) { await closePopup(page); return false; }
           await at(page, inner[i].id).click();
           await sleep(400);
@@ -188,7 +190,7 @@ async function fillPage(page, state, ctx) {
     }
     if (a && field.kind === 'checkbox' && a.kind !== 'exact') { done.push({ question: field.question, status: 'unknown', reason: 'Only an exact bank answer ticks a box.', required: field.required }); continue; }
     if (a) {
-      const ok = await put(page, field, a.answer, a.hints).catch(() => false);
+      const ok = await put(page, field, a.answer, a.hints, a.alternates).catch(() => false);
       done.push({ question: field.question, answer: a.answer, source: a.source, status: ok ? 'filled' : 'failed', required: field.required });
       continue;
     }

@@ -29,12 +29,14 @@ const check = (id, label, r = false) => `<div data-automation-id="formField-${id
 const multiselect = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
   <div data-automation-id="multiSelectContainer"><div data-automation-id="multiselectInputContainer"><input id="${id}" placeholder="Search" aria-required="${r}" autocomplete="off" data-uxi-widget-type="selectinput" value="">
   <div data-automation-id="promptAriaInstruction" class="hidden">0 items selected</div></div><ul data-automation-id="selectedItemList" role="listbox" aria-label="items selected"></ul></div>
-  <div data-automation-id="activeListContainer" role="listbox" class="popup hidden" data-for="${id}">${options.map((o) => `<div role="option" data-automation-id="menuItem"><div data-automation-id="promptLeafNode">${o}</div></div>`).join('')}</div></div>`;
+  <div data-automation-id="activeListContainer" role="listbox" class="popup hidden" data-for="${id}">${options.map((o) => typeof o === 'string'
+    ? `<div role="option" data-automation-id="menuItem"><div data-automation-id="promptLeafNode">${o}</div></div>`
+    : `<div role="option" data-automation-id="menuItem" data-children="${o.children.join('|')}"><div data-automation-id="promptParentNode">${o.label}</div></div>`).join('')}</div></div>`;
 const upload = () => `<div data-automation-id="formField-resume"><label><span>Resume/CV${req(true)}</span></label><div data-automation-id="attachments-FileUpload">
   <input type="file" data-automation-id="file-upload-input-ref" id="resume" aria-required="true"><button type="button" data-automation-id="select-files">Select files</button><div id="files"></div></div></div>`;
 
 const PAGES = [
-  () => multiselect('source', 'How Did You Hear About Us?', ['College & University', 'Company Website', 'Job Sites', 'LinkedIn', 'Other'], true)
+  () => multiselect('source', 'How Did You Hear About Us?', ['College & University', 'Company Website', { label: 'Job Sites', children: ['Glassdoor', 'Indeed', 'LinkedIn'] }, 'Other'], true)
     + radio('previousWorker', 'Have you ever worked for Acme or any of its affiliated companies?', ['Yes', 'No'], true)
     + dropdown('country', 'Country', ['United States of America', 'Canada'], true, 'United States of America')
     + text('firstName', 'First Name', true) + text('middleName', 'Middle Name') + check('preferredCheck', 'I have a preferred name') + text('lastName', 'Last Name', true)
@@ -44,6 +46,7 @@ const PAGES = [
   () => `<h3>Work Experience</h3><button type="button" data-automation-id="add-button">Add</button>` + upload() + text('linkedin', 'LinkedIn'),
   () => dropdown('auth', 'Are you legally authorized to work in the United States?', ['Yes', 'No'], true)
     + dropdown('sponsor', 'Will you now or in the future require sponsorship for employment visa status?', ['Yes', 'No'], true)
+    + dropdown('heard2', 'Where did you learn about this position?', ['Employee Referral', 'Career Site', 'Other'], true)
     + text('salary', 'What are your salary expectations?', true)
     + area('why', 'Why are you interested in working at Acme?', true)
     + text('ssn', 'Social Security Number'),
@@ -73,10 +76,17 @@ document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((inp) =>
   inp.onclick = () => { pop.classList.remove('hidden'); filter(); };
   inp.oninput = () => { pop.classList.remove('hidden'); filter(); };
   inp.onkeydown = (e) => { if (e.key === 'Enter') { pop.classList.remove('hidden'); filter(); } };
-  pop.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => {
+  // A category (Workday's promptParentNode) swaps the list for its own entries.
+  const pick = (o) => {
+    if (o.dataset.children) {
+      pop.innerHTML = o.dataset.children.split('|').map((c) => '<div role="option" data-automation-id="menuItem"><div data-automation-id="promptLeafNode">' + c + '</div></div>').join('');
+      pop.querySelectorAll('[role=option]').forEach((x) => x.onclick = () => pick(x));
+      return;
+    }
     chosen.innerHTML = '<li data-automation-id="menuItem"><div role="option" data-automation-id="selectedItem">' + o.textContent + '</div></li>';
     inp.value = ''; pop.classList.add('hidden');
-  });
+  };
+  pop.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => pick(o));
 });
 document.querySelectorAll('[data-automation-id=dateInputWrapper]').forEach((w) => {
   const parts = [...w.querySelectorAll('input')];

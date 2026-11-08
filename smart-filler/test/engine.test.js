@@ -16,7 +16,7 @@ function testBank({ consent = true } = {}) {
   const bank = M.seedBank().entries;
   const answers = { first_name: 'Testy', last_name: 'Tester', full_name: 'Testy Tester', email: 'testy@example.com', phone: '5555550123',
     city: 'Springfield', state: 'CA', address: '1 Test St', zip: '90000', linkedin: 'https://linkedin.com/in/testy',
-    work_auth: 'Yes', sponsorship: 'No', salary: '150000', how_heard: 'LinkedIn', preferred_name: 'Testy' };
+    work_auth: 'Yes', sponsorship: 'No', salary: '150000', how_heard: 'Indeed', preferred_name: 'Testy' };
   for (const [id, a] of Object.entries(answers)) if (bank[id]) bank[id].answer = a;
   if (consent) {
     const q = 'Yes, I have read and consent to the terms and conditions';
@@ -65,7 +65,7 @@ test('a guest Workday application is filled page by page and stops at Review wit
   assert.equal(log.submitted, 0, 'nothing was submitted');
   assert.equal(r.pages.at(-1).step, 'Review', "it stopped on Review, whose Submit button shares the Next button's id (as on Workday)");
   const [info, exp, qs, vol, self] = log.steps;
-  assert.equal(info.source, 'LinkedIn');
+  assert.equal(info.source, 'Indeed', 'Indeed is found inside the Job Sites category');
   assert.equal(info.previousWorker, 'No');
   assert.deepEqual([info.firstName, info.lastName, info.email, info.phoneNumber, info.city], ['Testy', 'Tester', 'testy@example.com', '5555550123', 'Springfield']);
   assert.equal(info.countryRegion, 'California');
@@ -76,6 +76,7 @@ test('a guest Workday application is filled page by page and stops at Review wit
   assert.equal(exp.resume, 'Testy_Resume.pdf');
   assert.equal(exp.linkedin, 'https://linkedin.com/in/testy');
   assert.deepEqual([qs.auth, qs.sponsor, qs.salary], ['Yes', 'No', '150000']);
+  assert.equal(qs.heard2, 'Career Site', 'a list without Indeed gets the closest true answer');
   assert.match(qs.why, /\.NET services/);
   assert.equal(qs.ssn, '', 'a Social Security Number is never filled');
   assert.ok(!asked.some((q) => /social security/i.test(q.question)), 'and never sent to the AI');

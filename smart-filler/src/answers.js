@@ -28,6 +28,13 @@ export function bankAnswer(field, entries) {
   if ((field.kind === 'text' || field.kind === 'date') && TODAY.test(q.trim())) return { answer: today(), source: 'today', kind: 'exact' };
   if (M.isDatePart(q)) return { skip: 'A date part with no context.' };
   const options = field.options || [];
+  // "How did you hear about us?": we found the job on a job site, so any job-site answer is true. Your saved answer
+  // comes first, then the usual list entries, so a list that lacks it still gets an answer.
+  if (SOURCE_Q.test(q)) {
+    const saved = Object.values(entries).find((e) => e.id === 'how_heard')?.answer || M.matchQuestion(q, entries, THRESHOLD)?.entry.answer || '';
+    const alternates = [...new Set([saved, ...SOURCES].filter(Boolean))];
+    return { answer: alternates[0], alternates, source: 'bank', kind: 'exact', matched: 'How did you hear about us?' };
+  }
   let m = M.matchQuestion(q, entries, THRESHOLD, { options });
   // A non-exact match whose answer isn't one of the choices is most likely a different question.
   if (m && m.kind !== 'exact' && CHOICE.has(field.kind) && options.length && m.entry.answer &&
@@ -64,12 +71,19 @@ const STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA:
   NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina',
   SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia',
   WI: 'Wisconsin', WY: 'Wyoming' };
-export function choiceOf(options, answer, hints = []) {
-  const i = M.bestOption(options, answer, hints);
-  if (i >= 0) return i;
-  const full = STATES[String(answer).trim().toUpperCase()];
-  return full ? M.bestOption(options, full, hints) : -1;
+export function choiceOf(options, answer, hints = [], alternates = []) {
+  for (const a of [answer, ...alternates]) {
+    let i = M.bestOption(options, a, hints);
+    if (i < 0 && STATES[String(a).trim().toUpperCase()]) i = M.bestOption(options, STATES[String(a).trim().toUpperCase()], hints);
+    if (i >= 0) return i;
+  }
+  return -1;
 }
+
+const SOURCE_Q = /how did you (first )?(hear|find|learn|come across)|where did you (hear|find|see|learn)|how were you (referred|introduced)|(referral|recruiting|candidate|job|application) source|^source$|hear about (us|this)/i;
+// Job sites first (that's where the jobs come from), then the company's own site, then Other.
+const SOURCES = ['Indeed', 'LinkedIn', 'Job Board', 'Job Boards', 'Job Sites', 'Job Site', 'Online Job Board', 'Internet Job Board', 'Job Posting',
+  'Career Site', 'Careers Site', 'Company Career Site', 'Careers Page', 'Company Website', 'Website', 'Internet', 'Online', 'Other'];
 
 // Required consent questions ("I have read and agree to the terms", "I acknowledge the privacy notice", "I certify
 // this is true") are accepted: not accepting ends the application. Only consents, never facts about you: a question
