@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { listJobs } from '../src/adapters.js';
+import { formUrl, listJobs } from '../src/adapters.js';
 import { boardId, boardLabel, boardOf, boardsFromUrls, platformName, postingIdOf } from '../src/boards.js';
 import { loadBigTech, loadConfig } from '../src/config.js';
 import { listBoards, openDb, queryJobs, recordPoll, setStatus } from '../src/db.js';
@@ -74,6 +74,17 @@ test('adapters normalize Greenhouse, Lever (EU host) and Ashby (unlisted dropped
   const ashby = await listJobs({ ats: 'ashby', region: '', slug: 'supabase' }, fetchImpl);
   assert.deepEqual(ashby.map((j) => [j.title, j.workplace]), [['Account Executive', 'hybrid'], ['Remote Role', 'remote']]);
   assert.equal(ashby[0].location, 'Remote; New York, NY');
+});
+
+test('formUrl points Lever and Ashby postings at their application form, and leaves everything else alone', () => {
+  assert.equal(formUrl('lever', 'https://jobs.lever.co/acme/1a2b'), 'https://jobs.lever.co/acme/1a2b/apply');
+  assert.equal(formUrl('lever', 'https://jobs.lever.co/acme/1a2b/'), 'https://jobs.lever.co/acme/1a2b/apply');
+  assert.equal(formUrl('lever', 'https://jobs.lever.co/acme/1a2b/apply'), 'https://jobs.lever.co/acme/1a2b/apply');
+  assert.equal(formUrl('ashby', 'https://jobs.ashbyhq.com/acme/1a2b?utm_source=x'), 'https://jobs.ashbyhq.com/acme/1a2b/application?utm_source=x');
+  assert.equal(formUrl('ashby', 'https://jobs.ashbyhq.com/acme/1a2b/application'), 'https://jobs.ashbyhq.com/acme/1a2b/application');
+  assert.equal(formUrl('ashby', 'https://jobs.ashbyhq.com/acme'), 'https://jobs.ashbyhq.com/acme');
+  assert.equal(formUrl('greenhouse', 'https://job-boards.greenhouse.io/acme/jobs/1'), 'https://job-boards.greenhouse.io/acme/jobs/1');
+  assert.equal(formUrl('lever', null), null);
 });
 
 test('classifyLocation labels real-world location strings as us / global / non_us / unknown', () => {

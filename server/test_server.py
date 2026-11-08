@@ -287,6 +287,39 @@ class Batches(Base):
         self.assertEqual([tuple(r) for r in rows], [('bank_exact', None, 0), ('ai', 'pending', 1)])
 
 
+class LeverAndAshby(Base):
+    def add(self, ats, url, apply_url, n):
+        self.conn.execute("""INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, status)
+                             VALUES (?, ?, 'acme', ?, 'Senior Software Engineer', 'us', ?, ?, '2026', 'New')""", (url, ats, f'Acme{n}', apply_url, f'2026-01-{n:02d}'))
+        self.conn.execute('INSERT INTO job_details (url, description) VALUES (?, ?)', (url, 'We use C#.'))
+        self.conn.commit()
+
+    def test_form_url_opens_the_application_form(self):
+        self.assertEqual(store.form_url('lever', 'https://jobs.lever.co/acme/1a2b'), 'https://jobs.lever.co/acme/1a2b/apply')
+        self.assertEqual(store.form_url('lever', 'https://jobs.lever.co/acme/1a2b/apply'), 'https://jobs.lever.co/acme/1a2b/apply')
+        self.assertEqual(store.form_url('ashby', 'https://jobs.ashbyhq.com/acme/1a2b/'), 'https://jobs.ashbyhq.com/acme/1a2b/application')
+        self.assertEqual(store.form_url('ashby', 'https://jobs.ashbyhq.com/acme/1a2b/application?src=x'), 'https://jobs.ashbyhq.com/acme/1a2b/application?src=x')
+        self.assertEqual(store.form_url('ashby', 'https://jobs.ashbyhq.com/acme'), 'https://jobs.ashbyhq.com/acme')
+        self.assertEqual(store.form_url('greenhouse', 'https://job-boards.greenhouse.io/acme/jobs/1'), 'https://job-boards.greenhouse.io/acme/jobs/1')
+
+    def test_batches_take_lever_and_ashby_jobs_and_open_their_forms(self):
+        self.add('lever', 'https://jobs.lever.co/acme/1a2b', 'https://jobs.lever.co/acme/1a2b', 1)
+        self.add('ashby', 'https://jobs.ashbyhq.com/acme/3c4d', 'https://jobs.ashbyhq.com/acme/3c4d', 2)
+        run = self.web.post('/batch/start', json={'count': 2}).get_json()['runId']
+        seen = {}
+        for _ in range(2):
+            job = self.web.post('/batch/next', json={'runId': run}).get_json()
+            seen[job['platform']] = job['applyUrl']
+            self.web.post(f"/applications/{job['applicationId']}/finish", json={'outcome': 'applied', 'answers': []})
+        self.assertEqual(seen, {'Lever': 'https://jobs.lever.co/acme/1a2b/apply', 'Ashby': 'https://jobs.ashbyhq.com/acme/3c4d/application'})
+
+    def test_next_job_button_and_mark_applied_work_from_the_form_page(self):
+        self.add('ashby', 'https://jobs.ashbyhq.com/acme/3c4d', 'https://jobs.ashbyhq.com/acme/3c4d', 1)
+        r = self.web.get('/next-job').get_json()
+        self.assertEqual((r['applyUrl'], r['platform']), ('https://jobs.ashbyhq.com/acme/3c4d/application', 'Ashby'))
+        self.assertTrue(self.web.post('/mark-applied', json={'url': r['applyUrl']}).get_json()['ok'])
+
+
 class Spending(Base):
     def test_usage_is_logged_at_haiku_price(self):
         with mock.patch.object(ai, 'client_factory', lambda: fake_client(reply('C#, .NET, Azure', 1_000_000, 1_000_000))):

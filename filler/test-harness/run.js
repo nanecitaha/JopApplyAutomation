@@ -59,7 +59,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const fixed = args.resume ? { name: path.basename(args.resume), type: /\.docx$/i.test(args.resume) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'application/pdf', b64: fs.readFileSync(args.resume).toString('base64') } : null;
   await sw.evaluate(async ({ bankData, fixed }) => {
     if (bankData) await chrome.storage.local.set({ bank: bankData });
-    const s = { resumeMode: fixed ? 'fixed' : 'off', tailorUrl: 'http://localhost:5070', tailorTimeout: 60, threshold: 0.6, autoRun: false };
+    // No server: the panel would load the real answer bank from it over this test bank, and ask the paid AI.
+    const s = { resumeMode: fixed ? 'fixed' : 'off', tailorUrl: 'http://127.0.0.1:9', tailorTimeout: 60, threshold: 0.6, autoRun: false, useAi: false };
     await chrome.storage.local.set(fixed ? { settings: s, fixedResume: fixed } : { settings: s });
   }, { bankData, fixed });
 

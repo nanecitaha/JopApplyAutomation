@@ -36,6 +36,52 @@ const combo = (id, label, options) => `<label id=${id}-l>${label} *</label><inpu
   <script>(() => { const i = document.getElementById('${id}'), l = document.getElementById('${id}-list'), all = JSON.parse(l.dataset.options);
     const show = () => { l.replaceChildren(...all.filter(o => !i.value || o.toLowerCase().includes(i.value.toLowerCase())).map(o => { const d = document.createElement('div'); d.setAttribute('role', 'option'); d.textContent = o; d.onmousedown = e => e.preventDefault(); d.onclick = () => { i.value = o; l.replaceChildren(); }; return d; })); };
     i.addEventListener('mousedown', show); i.addEventListener('input', show); i.addEventListener('keydown', e => { if (e.key === 'Escape') l.replaceChildren(); }); i.addEventListener('blur', () => l.replaceChildren()); i.addEventListener('focusout', () => l.replaceChildren()); })();</script>`;
+// Like Lever: an invisible hCaptcha box (0x0 until it challenges), a resume field, and a location box that suggests places
+// as you type, empties itself on blur unless one was picked, and sends the picked one in a hidden field.
+const LEVER = `<!doctype html><meta charset=utf-8><title>Lever mock</title><script src="/hcaptcha.js"></script>
+<form method=post action=/lever enctype=application/x-www-form-urlencoded><ul>
+<li class="application-question resume"><label><div class="application-label">Resume/CV <span class="required">✱</span></div><div class="application-field"><a href="#" class="visible-resume-upload"><span class="filename"></span><span>ATTACH RESUME/CV</span><input class="invisible-resume-upload" id="resume-upload-input" name="resume" type="file" style="width:1px;height:1px"></a></div></label></li>
+<li class="application-question"><label><div class="application-label">Full name<span class="required">✱</span></div><div class="application-field"><input type="text" name="name" required></div></label></li>
+<li class="application-question"><label><div class="application-label">Email<span class="required">✱</span></div><div class="application-field"><input type="email" name="email" required></div></label></li>
+<li class="application-question"><label><div class="application-label">Current location <span class="required">✱</span></div><div class="application-field"><input class="location-input" id="location-input" type="text" name="location" required><input id="selected-location" type="hidden" name="selectedLocation"><div class="dropdown-container" style="display:none"><div class="dropdown-results"></div></div></div></label></li>
+<li class="application-question custom-question"><div><div class="application-label full-width multiple-choice"><div class="text">Will you now or in the future require sponsorship?<span class="required">✱</span></div></div><div class="application-field full-width required-field"><ul><li><label><input type="radio" name="cards[abc][field0]" value="Yes" required><span>Yes</span></label></li><li><label><input type="radio" name="cards[abc][field0]" value="No" required><span>No</span></label></li></ul></div></div></li>
+</ul><div id="h-captcha" class="h-captcha" data-sitekey="x"></div>
+<button id="btn-submit" type="button">Submit application</button></form>
+<script>(() => {
+  const i = document.getElementById('location-input'), c = document.querySelector('.dropdown-container'), r = document.querySelector('.dropdown-results'), sel = document.getElementById('selected-location');
+  const places = ['Irvine, CA, USA', 'Irvine, AB, CAN', 'Arlington, VA, USA'];
+  i.addEventListener('input', () => { c.style.display = 'flex'; sel.value = ''; });
+  i.addEventListener('keydown', () => setTimeout(() => {
+    const want = i.value.toLowerCase().split(',')[0].trim();
+    r.replaceChildren(...places.filter(p => want && p.toLowerCase().startsWith(want)).map(p => {
+      const d = document.createElement('div'); d.className = 'dropdown-location'; d.textContent = p;
+      d.addEventListener('mousedown', () => { i.value = p; sel.value = JSON.stringify({ name: p }); c.style.display = 'none'; r.replaceChildren(); });
+      return d;
+    }));
+  }, 500));
+  i.addEventListener('blur', () => { if (c.style.display !== 'none') { c.style.display = 'none'; i.value = ''; sel.value = ''; } });
+  document.getElementById('btn-submit').addEventListener('click', () => document.querySelector('form').submit());
+})();</script>`;
+// Like Ashby: the form is drawn by JavaScript seconds after load, an "Autofill from resume" upload comes before the real
+// Resume field, Yes/No are toggle buttons, and the site refuses the form while its Resume field is empty.
+const ASHBY = `<!doctype html><meta charset=utf-8><title>Ashby mock</title><script src="/recaptcha/enterprise.js"></script><div id=app></div>
+<template id=t><form method=post action=/ashby enctype=application/x-www-form-urlencoded>
+<div class="autofill"><p>Autofill from resume</p><p>Upload your resume here to autofill key application fields.</p><input type=file id=autofill></div>
+<div class="_fieldEntry"><label for=_systemfield_name>Name<span>*</span></label><input id=_systemfield_name name=_systemfield_name required></div>
+<div class="_fieldEntry"><label for=_systemfield_email>Email<span>*</span></label><input type=email id=_systemfield_email name=_systemfield_email required></div>
+<div class="_fieldEntry"><label for=_systemfield_resume>Resume<span>*</span></label><input type=file id=_systemfield_resume></div>
+<div class="_fieldEntry"><label>Will you now or in the future require sponsorship?<span>*</span></label><div class="yesno"><button type=button aria-pressed=false>Yes</button><button type=button aria-pressed=false>No</button></div><input type=hidden name=spon></div>
+<button type=submit>Submit Application</button></form></template>
+<script>setTimeout(() => {
+  app.append(t.content.cloneNode(true));
+  const btns = [...document.querySelectorAll('.yesno button')];
+  btns.forEach(b => b.addEventListener('click', () => { btns.forEach(x => x.setAttribute('aria-pressed', String(x === b))); document.querySelector('[name=spon]').value = b.textContent; }));
+  document.querySelector('form').addEventListener('submit', e => {
+    if (document.getElementById('_systemfield_resume').files.length) return;
+    e.preventDefault();
+    if (!document.getElementById('err')) document.querySelector('form').insertAdjacentHTML('afterbegin', '<div id=err role=alert>Resume is required.</div>');
+  });
+}, 5000);</script>`;
 const page = (body, extra = '') => `<!doctype html><title>Mock job</title><h1>Mock application</h1>${extra}<form method=post enctype=application/x-www-form-urlencoded>${body}<button type=submit>Submit application</button></form>`;
 const FORMS = {
   '/manual': page(common),
@@ -54,6 +100,12 @@ const FORMS = {
   '/custom': page(common),
   '/citizen': page(common + '<label for=cit>This position requires U.S. citizenship pursuant to a government contract. Are you a U.S. citizen? *</label><select id=cit name=cit required><option value="">Select</option><option>Yes</option><option>No</option></select>'),
   '/closed': '<!doctype html><title>Mock</title><p>This job is no longer available.</p>',
+  '/lever': LEVER,
+  '/lever/thanks': '<!doctype html><title>Done</title><h3>Application submitted!</h3>',
+  '/lever-closed': "<!doctype html><title>Not found – 404 error</title><h2>Sorry, we couldn't find anything here</h2><p>The job posting you're looking for might have closed, or it has been removed. (404 error).</p>",
+  '/ashby': ASHBY,
+  // Ashby draws even its not-found page with JavaScript, after the page has loaded.
+  '/ashby-closed': '<!doctype html><title>Jobs</title><div id=app></div><script>setTimeout(() => { app.innerHTML = "<h1>Job not found</h1><p>The job you requested was not found.</p>"; }, 4500);</script>',
 };
 const site = http.createServer((req, res) => {
   const route = req.url.split('?')[0];
@@ -67,10 +119,16 @@ const site = http.createServer((req, res) => {
       if (route === '/blank') return res.end(FORMS['/blank']);
       if (route === '/custom') { res.statusCode = 302; res.setHeader('Location', '/custom/confirmation'); return res.end(); }
       if (route === '/silent') return res.end('<!doctype html><title>Mock</title><p>Loading…</p>');
+      if (route === '/lever') {
+        if (!new URLSearchParams(body).get('selectedLocation')) return res.end(LEVER.replace('<ul>', '<div role=alert>Please select a location from the dropdown.</div><ul>'));
+        res.statusCode = 302; res.setHeader('Location', '/lever/thanks'); return res.end();
+      }
+      if (route === '/ashby') return res.end('<!doctype html><title>Jobs</title><h2>Your application was successfully submitted.</h2><p>We will contact you if there are next steps.</p>');
       res.end('<!doctype html><title>Done</title><h1>Thank you for applying!</h1>');
     });
     return;
   }
+  if (route.endsWith('.js')) { res.setHeader('Content-Type', 'text/javascript'); return res.end(''); }
   res.end(FORMS[route] || 'not found');
 });
 
@@ -91,11 +149,12 @@ function seed() {
   d.exec(fs.readFileSync(path.join(ROOT, 'db/schema.sql'), 'utf8'));
   const add = (route, n) => {
     const url = SITE + route;
+    const ats = /^\/(lever|ashby)/.exec(route)?.[1] ?? 'greenhouse';
     // queue_position: the batch takes them in the order listed below.
-    d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, queue_position) VALUES (?, 'greenhouse', ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x', ?)`).run(url, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`, n);
+    d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, queue_position) VALUES (?, ?, ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x', ?)`).run(url, ats, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`, n);
     d.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, 'We need C#, .NET and Azure.');
   };
-  ['/manual', '/auto', '/captcha', '/ssn', '/unknown', '/rejected', '/silent', '/closed', '/citizen', '/blank', '/custom'].forEach((r, i) => add(r, i + 1));
+  ['/manual', '/auto', '/captcha', '/ssn', '/unknown', '/rejected', '/silent', '/closed', '/citizen', '/blank', '/custom', '/lever', '/ashby', '/lever-closed', '/ashby-closed'].forEach((r, i) => add(r, i + 1));
   // Must never be offered.
   d.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES ('http://localhost:1/nonus', 'greenhouse', 'x', 'Software Engineer', 'non_us', 'http://localhost:1/nonus', '2020', 'x')`).run();
   d.prepare(`INSERT INTO job_details (url, description) VALUES ('http://localhost:1/nonus', 'x')`).run();
@@ -103,6 +162,8 @@ function seed() {
     .run(id, q, answer, JSON.stringify({ id, q, aliases, notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 }), 'x');
   entry('first_name', 'First name', ['first name'], 'Testy');
   entry('email', 'Email', ['email'], 'testy@example.com');
+  entry('full_name', 'Full name', ['full name', 'name'], 'Testy McTest');
+  entry('location', 'Current location', ['current location', 'location'], 'Irvine, CA');
   entry('edu', 'Start date month', ['start date month'], 'January');
   entry('follow', 'Follow up question', ['follow up question'], 'Okay');
   entry('month', 'Preferred shift', ['preferred shift'], 'Night'); // an answer the dropdown can't take: a failed fill
@@ -221,6 +282,17 @@ const setTitles = () => {
     check(/Page: /.test(reasonOf('/silent')), 'an unconfirmed job records what the page showed', reasonOf('/silent'));
     check(statusOf('/citizen').status === 'Skipped' && !posts['/citizen'], 'a citizens-only form is skipped, not sent', reasonOf('/citizen'));
     check(!!statusOf('/closed').closed_at, 'a closed job is marked closed');
+    // Lever and Ashby
+    check(statusOf('/lever').status === 'Applied' && posts['/lever'] && posts['/lever'].length === 1, "a Lever form with an invisible hCaptcha is filled and sent once", JSON.stringify(statusOf('/lever')) + reasonOf('/lever'));
+    const lever = new URLSearchParams(posts['/lever'] ? posts['/lever'].at(-1) : '');
+    check(lever.get('name') === 'Testy McTest' && lever.get('email') === 'testy@example.com', 'Lever contact fields filled from the bank', lever.toString());
+    check(lever.get('location') === 'Irvine, CA, USA' && /Irvine, CA, USA/.test(lever.get('selectedLocation') || ''), "Lever's location box got a picked suggestion", lever.toString());
+    check(lever.get('cards[abc][field0]') === 'No', 'a Lever card question answered from the bank', lever.toString());
+    check(statusOf('/ashby').status === 'Applied' && posts['/ashby'] && posts['/ashby'].length === 1, 'an Ashby form drawn after load is filled and sent once', JSON.stringify(statusOf('/ashby')) + reasonOf('/ashby'));
+    const ashby = new URLSearchParams(posts['/ashby'] ? posts['/ashby'][0] : '');
+    check(ashby.get('_systemfield_name') === 'Testy McTest' && ashby.get('spon') === 'No', 'Ashby name and Yes/No buttons filled from the bank', ashby.toString());
+    check(!!statusOf('/lever-closed').closed_at && !posts['/lever-closed'], "Lever's not-found page marks the job closed", reasonOf('/lever-closed'));
+    check(!!statusOf('/ashby-closed').closed_at && !posts['/ashby-closed'], "Ashby's not-found page marks the job closed", reasonOf('/ashby-closed'));
     check(!d.prepare("SELECT 1 FROM applications WHERE job_url LIKE '%nonus%'").get(), 'a non-US job was never offered');
 
     const sources = d.prepare(`SELECT question, answer, source, review FROM application_answers a JOIN applications p ON p.id = a.application_id WHERE p.job_url = ?`).all(SITE + '/auto');

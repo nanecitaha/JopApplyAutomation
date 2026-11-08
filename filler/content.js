@@ -407,12 +407,46 @@
     return true;
   }
 
+  // A plain text box that suggests values as you type and keeps only a picked one. Lever's "Current location" empties
+  // itself on blur unless a suggestion was chosen, and sends the chosen place with the form.
+  const SUGGEST_LIST = '[class*="dropdown-results" i], [class*="suggestion-list" i], [class*="suggestions" i], [class*="autocomplete-results" i]';
+  function suggestList(el) {
+    if (el.tagName !== 'INPUT') return null;
+    let anc = el.parentElement;
+    for (let d = 0; anc && d < 3; d++, anc = anc.parentElement) {
+      if (anc.querySelectorAll('input:not([type="hidden"]), select, textarea').length > 1) return null;
+      const list = anc.querySelector(SUGGEST_LIST);
+      if (list) return list;
+    }
+    return null;
+  }
+
+  async function fillSuggest(f, list, answer) {
+    const el = f.el;
+    el.focus();
+    setNative(el, answer.slice(0, 100));
+    // These boxes search on a key press, not on the input event.
+    for (const t of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(t, { key: answer.slice(-1) || 'a', bubbles: true }));
+    let opts = [];
+    for (let i = 0; i < 24 && !opts.length; i++) { await sleep(250); opts = [...list.children].filter(o => visible(o) && txt(o)); }
+    const texts = opts.map(txt);
+    let idx = M.bestOption(texts, answer, []);
+    const want = M.normalize(answer);
+    if (idx >= 0 && !M.normalize(texts[idx]).includes(want.split(' ')[0])) idx = -1; // a different place
+    if (idx >= 0) { click(opts[idx]); await sleep(250); return M.normalize(el.value).includes(want.split(' ')[0]); }
+    // No suggestion fits: an empty box you can see beats a typed one the site throws away.
+    setNative(el, '');
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    return false;
+  }
+
   async function fillField(f, answer, hints) {
     if (answer == null || answer === '') return false;
     answer = String(answer);
     switch (f.kind) {
       case 'text': case 'textarea':
         if (f.el.type === 'number' && isNaN(Number(answer))) return false;
+        if (f.kind === 'text') { const list = suggestList(f.el); if (list) return fillSuggest(f, list, answer); }
         f.el.focus(); setNative(f.el, answer);
         f.el.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); f.el.blur();
         return true;
@@ -485,17 +519,21 @@
   // ---------- blockers ----------
   function blockers() {
     const b = [];
-    const widget = document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]');
+    const widgets = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]')];
     // Invisible reCAPTCHA still renders an anchor iframe (size=invisible) inside the corner badge.
     const invisible = w => /invisible/.test((w.getAttribute('data-size') || '') + (w.getAttribute('src') || '')) || !!w.closest('.grecaptcha-badge');
-    if (widget && visible(widget) && !invisible(widget)) b.push({ level: 'block', text: 'CAPTCHA on the page: solve it yourself before submitting.' });
-    else if (widget || document.querySelector('script[src*="recaptcha"], script[src*="hcaptcha"], script[src*="turnstile"]'))
+    // Lever's invisible hCaptcha is an empty 0x0 box until it challenges you; a real challenge has a size.
+    const sized = w => { const r = w.getBoundingClientRect(); return r.width >= 30 && r.height >= 30; };
+    if (widgets.some(w => visible(w) && !invisible(w) && sized(w))) b.push({ level: 'block', text: 'CAPTCHA on the page: solve it yourself before submitting.' });
+    else if (widgets.length || document.querySelector('script[src*="recaptcha"], script[src*="hcaptcha"], script[src*="turnstile"]'))
       b.push({ level: 'warn', text: 'Invisible CAPTCHA script present: it may challenge you when you submit.' });
     if ([...document.querySelectorAll('input[type="password"]')].some(visible))
       b.push({ level: 'block', text: 'Login or account creation required on this page.' });
     const body = (document.body ? document.body.innerText : '').slice(0, 30000);
-    if (/no longer accepting applications|position has been filled|job is no longer available|this job (is|has) (closed|expired)|no longer open/i.test(body))
+    if (/no longer accepting applications|position has been filled|job is no longer available|this job (is|has) (closed|expired)|no longer open|posting you.re looking for might have closed|job you requested was not found|^\s*job not found\b/i.test(body))
       b.push({ level: 'block', text: 'This job looks closed.' });
+    if (/flagged as (possible )?spam/i.test(body))
+      b.push({ level: 'block', text: 'The site flagged the application as possible spam: check it and submit it yourself.' });
     if (/verify your email|verification code|check your (email|inbox) for/i.test(body))
       b.push({ level: 'block', text: 'Email verification step: complete it manually.' });
     if (/(sign|log) in to apply|create an account to apply/i.test(body))
@@ -507,14 +545,16 @@
   function findResumeInput() {
     const ins = [...document.querySelectorAll('input[type="file"]')].filter(i => !i.disabled);
     const ctx = i => [i.name, i.id, i.getAttribute('aria-label'), i.accept, labelEl(i) && txt(labelEl(i)), nearbyText(i)].join(' ').toLowerCase();
-    let fallback = null;
+    let fallback = null, autofill = null;
     for (const i of ins) {
       const c = ctx(i);
       if (/cover/.test(c)) continue;
+      // Ashby's "Autofill from resume" box only reads the file to pre-fill fields; the Resume field is what gets sent.
+      if (/autofill|auto-fill/.test(c)) { autofill = autofill || i; continue; }
       if (/resume|résumé|\bcv\b|curriculum/.test(c)) return i;
       fallback = fallback || i;
     }
-    return fallback;
+    return fallback || autofill;
   }
 
   function snapshot() { return collect().map(getValue).join('\u0001'); }

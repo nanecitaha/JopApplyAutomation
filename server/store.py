@@ -73,6 +73,19 @@ def job_url_key(url):
     return host + path + ('?' + '&'.join(f'{k}={v}' for k, v in query) if query else '')
 
 
+def form_url(ats, url):
+    """Where the application form is. Lever and Ashby show the posting at the job's URL and the form one page further."""
+    if not url or ats not in ('lever', 'ashby'):
+        return url
+    parts = urlsplit(url)
+    path = parts.path.rstrip('/')
+    segments = [s for s in path.split('/') if s]
+    if len(segments) != 2:  # <company>/<posting id>; anything else is left as it is
+        return url
+    path += '/apply' if ats == 'lever' else '/application'
+    return parts._replace(path=path).geturl()
+
+
 # ---------- settings ----------
 def get_settings(conn):
     stored = {r['key']: json.loads(r['value']) for r in conn.execute('SELECT key, value FROM settings')}
@@ -299,7 +312,7 @@ def next_in_batch(conn, run_id, mode):
     # Held here so a stopped batch can't offer it twice; finish_application sets the real status.
     conn.execute("UPDATE jobs SET status = 'Applying' WHERE url = ?", (job['url'],))
     conn.commit()
-    return {'done': False, 'applicationId': cur.lastrowid, 'applyUrl': job['apply_url'], 'jobUrl': job['url'],
+    return {'done': False, 'applicationId': cur.lastrowid, 'applyUrl': form_url(job['ats'], job['apply_url']), 'jobUrl': job['url'],
             'company': job['company'], 'title': job['title'], 'platform': PLATFORM_NAMES.get(job['ats'], job['ats']),
             'position': run_summary(conn, run_id)['processed'], 'planned': run['planned']}
 

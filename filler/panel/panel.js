@@ -124,7 +124,14 @@ async function fillPage(tab) {
 
   status('Scanning the page…');
   await injectScripts();
-  const scans = await sendAll({ type: 'scan' });
+  let scans = await sendAll({ type: 'scan' });
+  // Ashby draws its form with JavaScript after the page has loaded, so give an empty page a few more seconds.
+  const empty = list => !list.some(s => s.res.fieldCount || s.res.resumeInput) && !list.some(s => (s.res.blockers || []).some(b => b.level === 'block'));
+  for (let i = 0; i < 8 && scans.length && empty(scans); i++) {
+    await sleep(1000);
+    await injectScripts(); // frames that appeared since
+    scans = await sendAll({ type: 'scan' });
+  }
   if (!scans.length) throw new Error("Couldn't read this page. Reload it and try again.");
 
   const blockers = scans.flatMap(s => s.res.blockers || []);

@@ -328,7 +328,7 @@ def next_job():
     job, stats = store.next_eligible(db())
     if not job:
         return jsonify({"found": False, "message": store.empty_queue_message(stats)})
-    return jsonify({"found": True, "applyUrl": job['apply_url'], "companyAndTitle": f"{job['company'] or ''} - {job['title']}",
+    return jsonify({"found": True, "applyUrl": store.form_url(job['ats'], job['apply_url']), "companyAndTitle": f"{job['company'] or ''} - {job['title']}",
                     "remaining": len(stats['ready']), "platform": store.PLATFORM_NAMES.get(job['ats'], job['ats'])})
 
 # For the "Mark as applied" button.
