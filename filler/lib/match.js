@@ -7,7 +7,7 @@
     'may might by from about there their it its me my i so such').split(' '));
 
   // Words that change what a question is asking. If one question has it and the other doesn't, they are different questions.
-  const CRITICAL = new Set(('not no never require sponsorship sponsor authorized authorization eligible visa citizen ' +
+  const CRITICAL = new Set(('not no never require sponsorship sponsor authorized authorization eligible visa citizen citizenship greencard green permanent resident residency ' +
     'felony convicted conviction former formerly previously currently relocate relocation remote onsite hybrid ' +
     'over under minimum maximum first last middle preferred street city state zip postal country start end ' +
     'desired expected gender race ethnicity hispanic latino veteran disability pronoun cover resume linkedin github ' +

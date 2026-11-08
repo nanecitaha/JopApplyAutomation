@@ -543,6 +543,8 @@ $('#board-form').addEventListener('submit', (e) => {
 /* ---------- applying ---------- */
 const money = (n) => `$${n.toFixed(n < 1 ? 4 : 2)}`;
 const RESULT_NAMES = { applied: 'Applied', needs_human: 'Needs you', unconfirmed: 'Unconfirmed', skipped: 'Skipped', closed: 'Closed', abandoned: 'Stopped', in_progress: 'In progress', submitting: 'Submitting' };
+// Submitted, then a step after Submit (such as an email code) stopped it: it was sent, so say so.
+const resultName = (a) => (a.status === 'needs_human' && a.submittedAt ? 'Sent, needs you' : RESULT_NAMES[a.status] ?? a.status);
 let settingsLoaded = false;
 
 async function loadApply() {
@@ -600,7 +602,7 @@ async function loadApplications() {
   fill($('#applications'), rows.length ? rows.map((a) => el('tr', { onclick: () => showApplication(a.id) },
     el('td', {}, `${a.company ?? ''} - ${a.title ?? ''}`),
     el('td', {}, a.mode ?? ''),
-    el('td', {}, RESULT_NAMES[a.status] ?? a.status, a.reason && el('div', { class: 'muted' }, a.reason)),
+    el('td', {}, resultName(a), a.reason && el('div', { class: 'muted' }, a.reason)),
     el('td', {}, a.resumeSource === 'backup' ? 'Backup' : a.resumeSource === 'tailored' ? 'Tailored' : ''),
     el('td', { class: 'muted' }, clock(a.startedAt)),
     el('td', { onclick: (e) => e.stopPropagation() }, reapplyControl(a)))) : el('tr', {}, el('td', { colspan: 6, class: 'muted' }, 'No applications yet.')));
@@ -643,7 +645,7 @@ async function showApplication(id) {
   if (!app) return;
   const link = safeHref(app.applyUrl);
   fill($('#detail'),
-    el('div', { class: 'row', style: 'justify-content:space-between' }, el('span', { class: 'muted' }, `${RESULT_NAMES[app.status] ?? app.status} · ${app.mode ?? ''}`), el('button', { class: 'btn ghost', onclick: () => { $('#detail').hidden = true; } }, 'Close')),
+    el('div', { class: 'row', style: 'justify-content:space-between' }, el('span', { class: 'muted' }, `${resultName(app)} · ${app.mode ?? ''}`), el('button', { class: 'btn ghost', onclick: () => { $('#detail').hidden = true; } }, 'Close')),
     el('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:10px' },
       el('h3', { style: 'margin:0' }, app.title ?? ''),
       app.resume && resumeLink(app)),

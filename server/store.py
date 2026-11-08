@@ -28,6 +28,7 @@ QUEUE_ATS = ('greenhouse', 'ashby', 'lever')
 PLATFORM_NAMES = {'greenhouse': 'Greenhouse', 'ashby': 'Ashby', 'lever': 'Lever'}
 JOB_STATUS = {'applied': 'Applied', 'needs_human': 'NeedsHuman', 'unconfirmed': 'Unconfirmed', 'skipped': 'Skipped'}
 OUTCOMES = set(JOB_STATUS) | {'closed'}
+NOT_SENT_REASON = 'The site rejected the form'  # the filler's reason when Submit showed errors (panel.js autoSubmit)
 
 
 def now():
@@ -43,7 +44,17 @@ def connect(path):
     conn.execute('PRAGMA busy_timeout = 5000')
     with open(os.path.join(ROOT, 'db', 'schema.sql'), encoding='utf-8') as f:
         conn.executescript(f.read())
+    migrate(conn)
     return conn
+
+
+def migrate(conn):
+    """Columns added after a database was first made, then db/migrate.sql. The dashboard does the same in db.js."""
+    if 'submitted_at' not in [r[1] for r in conn.execute('PRAGMA table_info(applications)')]:
+        conn.execute('ALTER TABLE applications ADD COLUMN submitted_at TEXT')
+    with open(os.path.join(ROOT, 'db', 'migrate.sql'), encoding='utf-8') as f:
+        conn.executescript(f.read())
+    conn.commit()
 
 
 def job_url_key(url):
@@ -140,9 +151,9 @@ def _day_start():
 
 def applied_recently(conn):
     """(total submitted in the last 24 hours, the same per company)."""
+    # Every application that reached Submit, whatever happened after it (an email code step still sent it).
     rows = conn.execute("""SELECT company, COUNT(*) AS n FROM applications
-                           WHERE status IN ('applied', 'unconfirmed', 'submitting') AND started_at >= ? GROUP BY company""",
-                        (_day_start(),)).fetchall()
+                           WHERE submitted_at >= ? GROUP BY company""", (_day_start(),)).fetchall()
     return sum(r['n'] for r in rows), {(r['company'] or '').lower(): r['n'] for r in rows}
 
 
@@ -289,7 +300,7 @@ def mark_submitting(conn, application_id):
     row = conn.execute('SELECT job_url FROM applications WHERE id = ?', (application_id,)).fetchone()
     if not row:
         return False
-    conn.execute("UPDATE applications SET status = 'submitting' WHERE id = ?", (application_id,))
+    conn.execute("UPDATE applications SET status = 'submitting', submitted_at = ? WHERE id = ?", (now(), application_id))
     conn.execute("UPDATE jobs SET status = 'Unconfirmed' WHERE url = ?", (row['job_url'],))
     conn.commit()
     return True
@@ -298,12 +309,20 @@ def mark_submitting(conn, application_id):
 def finish_application(conn, application_id, outcome, reason, answers, resume_source=None):
     if outcome not in OUTCOMES:
         raise ValueError(f'Unknown outcome: {outcome}')
-    row = conn.execute('SELECT job_url FROM applications WHERE id = ?', (application_id,)).fetchone()
+    row = conn.execute('SELECT job_url, submitted_at FROM applications WHERE id = ?', (application_id,)).fetchone()
     if not row:
         return False
-    conn.execute('UPDATE applications SET status = ?, reason = ?, ended_at = ?, resume_source = COALESCE(?, resume_source) WHERE id = ?',
-                 (outcome, reason, now(), resume_source, application_id))
-    if outcome == 'closed':
+    # Applied or unconfirmed means it was sent, even when you submitted it yourself in Manual mode. A form the site
+    # refused with errors after Submit was not sent, so it doesn't count and can be fixed and sent again.
+    submitted = row['submitted_at'] or (now() if outcome in ('applied', 'unconfirmed') else None)
+    if outcome == 'needs_human' and str(reason or '').startswith(NOT_SENT_REASON):
+        submitted = None
+    conn.execute('UPDATE applications SET status = ?, reason = ?, ended_at = ?, resume_source = COALESCE(?, resume_source), submitted_at = ? WHERE id = ?',
+                 (outcome, reason, now(), resume_source, submitted, application_id))
+    if submitted:
+        # Sent, even if a step after Submit (like an email code) still needs you: never queued or offered again.
+        conn.execute('UPDATE jobs SET status = ? WHERE url = ?', ('Applied' if outcome == 'applied' else 'Unconfirmed', row['job_url']))
+    elif outcome == 'closed':
         conn.execute("UPDATE jobs SET closed_at = ?, status = 'New' WHERE url = ?", (now(), row['job_url']))
     else:
         conn.execute('UPDATE jobs SET status = ? WHERE url = ?', (JOB_STATUS[outcome], row['job_url']))
