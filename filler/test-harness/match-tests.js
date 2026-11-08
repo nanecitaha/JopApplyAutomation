@@ -41,7 +41,14 @@ const MUST = [
   ['Mobile phone number', 'phone'],
   ['This role requires you to already be legally authorized to work in the countries listed and we will not be offering sponsorship of a visa. Do you live in, and are you legally authorized to work in the countries listed?', ['l_auth_us', 'work_auth'], ['Yes', 'No']],
 ];
+learned('citizen_or_gc', 'Are you a U.S. Citizen or do you have a Greencard?', 'Yes');
+learned('gc_holder', 'Are you a green card holder?', 'Yes');
 const MUST_NOT = [
+  // "Citizen or green card" is Yes for a green card holder; "Are you a citizen?" isn't the same question.
+  ['Are you a U.S. Citizen?', ['citizen_or_gc', 'gc_holder']],
+  ['Are you a US citizen', ['citizen_or_gc', 'gc_holder']],
+  ['Are you a United States citizen?', ['citizen_or_gc', 'gc_holder']],
+  ['Are you a lawful permanent resident?', ['citizen_or_gc']],
   ['May MeridianLink contact your CURRENT or MOST RECENT employer?', ['current_company']],
   ['Start date month', ['start_date']],
   ['Start date year', ['start_date']],

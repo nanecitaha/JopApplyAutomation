@@ -196,13 +196,13 @@ export function applyView(db) {
   };
 }
 
-const APPLICATION_COLUMNS = `a.id, a.company, a.title, a.mode, a.status, a.reason, a.resume_source AS resumeSource, a.apply_url AS applyUrl, a.started_at AS startedAt, j.status AS jobStatus`;
+const APPLICATION_COLUMNS = `a.id, a.company, a.title, a.mode, a.status, a.reason, a.resume_source AS resumeSource, a.apply_url AS applyUrl, a.started_at AS startedAt, a.submitted_at AS submittedAt, j.status AS jobStatus`;
 
 export function listApplications(db, query) {
   const status = query.get('status');
   const where = status ? 'WHERE a.status = ?' : '';
   return db.prepare(`SELECT ${APPLICATION_COLUMNS} FROM applications a LEFT JOIN jobs j ON j.url = a.job_url ${where} ORDER BY a.id DESC LIMIT 100`)
-    .all(...(status ? [status] : [])).map((a) => ({ ...a, canReapply: canReapply(a.status, a.jobStatus) }));
+    .all(...(status ? [status] : [])).map((a) => ({ ...a, canReapply: canReapply(a) }));
 }
 
 export function applicationDetail(db, id) {
@@ -211,7 +211,7 @@ export function applicationDetail(db, id) {
   const answers = db.prepare('SELECT id, question, kind, options, answer, source, required, note, review, corrected_answer AS correctedAnswer FROM application_answers WHERE application_id = ? ORDER BY id').all(Number(id))
     .map((a) => ({ ...a, options: JSON.parse(a.options || '[]'), sensitive: globalThis.JAFMatch.SENSITIVE.test(a.question) }));
   const resume = findResume(db, application.id);
-  return { ...application, canReapply: canReapply(application.status, application.jobStatus), answers, resume: resume && { source: resume.source } };
+  return { ...application, canReapply: canReapply(application), answers, resume: resume && { source: resume.source } };
 }
 
 // ---------- the resume that went with an application ----------
@@ -302,13 +302,16 @@ export function editAnswer(db, { id, answer }, now = new Date()) {
 // Applied and Unconfirmed may already be with the employer, so those can never be sent again from here.
 const NEVER_REAPPLY = new Set(['applied', 'unconfirmed', 'submitting', 'in_progress']);
 const JOB_BUSY = new Set(['Applied', 'Unconfirmed', 'Applying', 'ReadyToApply']);
-const canReapply = (appStatus, jobStatus) => !NEVER_REAPPLY.has(appStatus) && !JOB_BUSY.has(jobStatus);
+// Never for anything that reached Submit, even if a later step (like an email code) needs you.
+const canReapply = (a) => !a.submittedAt && !NEVER_REAPPLY.has(a.status) && !JOB_BUSY.has(a.jobStatus);
 
 // Puts a job at the front of the queue. The next batch started in the filler takes it first.
 export function reapply(db, { id }) {
-  const app = db.prepare('SELECT a.status, a.job_url AS url, j.status AS jobStatus, j.title, d.description FROM applications a JOIN jobs j ON j.url = a.job_url LEFT JOIN job_details d ON d.url = j.url WHERE a.id = ?').get(Number(id));
+  const app = db.prepare(`SELECT a.status, a.job_url AS url, j.status AS jobStatus, j.title, d.description,
+    (SELECT COUNT(*) FROM applications s WHERE s.job_url = a.job_url AND s.submitted_at IS NOT NULL) AS sent
+    FROM applications a JOIN jobs j ON j.url = a.job_url LEFT JOIN job_details d ON d.url = j.url WHERE a.id = ?`).get(Number(id));
   if (!app) throw fail(404, 'No such application.');
-  if (NEVER_REAPPLY.has(app.status) || app.jobStatus === 'Applied' || app.jobStatus === 'Unconfirmed') throw fail(409, 'This job may already be with the employer, so it can\'t be sent again.');
+  if (app.sent || NEVER_REAPPLY.has(app.status) || app.jobStatus === 'Applied' || app.jobStatus === 'Unconfirmed') throw fail(409, 'This job may already be with the employer, so it can\'t be sent again.');
   if (app.jobStatus === 'Applying') throw fail(409, 'This job is in a running batch.');
   const limit = ruledOut(readSettings(db), app.description);
   if (limit) throw fail(409, `This job ${limit}, so your settings skip it.`);

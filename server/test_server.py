@@ -191,6 +191,50 @@ class Batches(Base):
         second = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
         self.assertEqual(second['jobUrl'], other)
 
+    def test_a_submit_that_stops_at_an_email_code_still_counts_and_is_never_queued_again(self):
+        store.set_setting(self.conn, 'per_company_daily_limit', 1)
+        first_job = add_job(self.conn, 1)
+        add_job(self.conn, 2)
+        other = add_job(self.conn, 3, company='Other')
+        start = self.web.post('/batch/start', json={'count': 3}).get_json()
+        first = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
+        self.web.post(f"/applications/{first['applicationId']}/submitting", json={})
+        self.web.post(f"/applications/{first['applicationId']}/finish", json={'outcome': 'needs_human', 'reason': 'After Submit: Email verification step: complete it manually.', 'answers': []})
+        second = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
+        self.assertEqual(second['jobUrl'], other)  # Acme already got one today, even though it needs you
+        self.assertEqual(self.conn.execute('SELECT status FROM jobs WHERE url = ?', (first_job,)).fetchone()[0], 'Unconfirmed')
+        self.assertEqual(store.applied_recently(self.conn)[1]['acme'], 1)
+
+    def test_old_submits_that_stopped_after_submit_are_counted_and_kept_out_of_the_queue(self):
+        job = add_job(self.conn, 1, status='NeedsHuman')
+        recent = store.now()
+        self.conn.execute("""INSERT INTO applications (job_url, company, status, reason, started_at, ended_at)
+                             VALUES (?, 'Acme', 'needs_human', 'After Submit: Email verification step: complete it manually.', ?, ?)""", (job, recent, recent))
+        self.conn.execute("""INSERT INTO applications (job_url, company, status, reason, started_at) VALUES (?, 'Acme', 'needs_human', 'Required question(s) with no answer: X', ?)""", (job, recent))
+        self.conn.execute('UPDATE applications SET submitted_at = NULL')
+        self.conn.commit()
+        store.migrate(self.conn)
+        sent = self.conn.execute('SELECT reason, submitted_at FROM applications ORDER BY id').fetchall()
+        self.assertEqual([r['submitted_at'] is not None for r in sent], [True, False])
+        self.assertEqual(self.conn.execute('SELECT status FROM jobs WHERE url = ?', (job,)).fetchone()[0], 'Unconfirmed')
+        self.assertEqual(store.applied_recently(self.conn)[0], 1)
+
+    def test_a_form_the_site_rejected_after_submit_was_not_sent(self):
+        job = add_job(self.conn, 1)
+        run = self.web.post('/batch/start', json={'count': 1}).get_json()['runId']
+        app = self.web.post('/batch/next', json={'runId': run}).get_json()['applicationId']
+        self.web.post(f"/applications/{app}/submitting", json={})
+        self.web.post(f"/applications/{app}/finish", json={'outcome': 'needs_human', 'reason': 'The site rejected the form: it shows errors.', 'answers': []})
+        self.assertIsNone(self.conn.execute('SELECT submitted_at FROM applications').fetchone()[0])
+        self.assertEqual(self.conn.execute('SELECT status FROM jobs WHERE url = ?', (job,)).fetchone()[0], 'NeedsHuman')
+
+    def test_manual_applied_counts_as_sent(self):
+        add_job(self.conn, 1)
+        run = self.web.post('/batch/start', json={'count': 1}).get_json()['runId']
+        job = self.web.post('/batch/next', json={'runId': run}).get_json()
+        self.web.post(f"/applications/{job['applicationId']}/finish", json={'outcome': 'applied', 'answers': []})
+        self.assertIsNotNone(self.conn.execute('SELECT submitted_at FROM applications').fetchone()[0])
+
     def test_answers_are_logged_and_ai_ones_wait_for_review(self):
         add_job(self.conn, 1)
         run = self.web.post('/batch/start', json={'count': 1}).get_json()['runId']

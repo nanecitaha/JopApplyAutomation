@@ -382,6 +382,19 @@ async function applicationFixture(appStatus, jobStatus, { description = 'text', 
   return db;
 }
 
+test('reapply is refused for anything that reached Submit, even when a later step needs you', async () => {
+  const { applicationDetail, listApplications, reapply } = await import('../src/ui.js');
+  const db = await applicationFixture('needs_human', 'NeedsHuman');
+  db.prepare("UPDATE applications SET reason = 'After Submit: Email verification step: complete it manually.', submitted_at = NULL").run();
+  assert.equal(applicationDetail(db, 1).canReapply, true); // before the migration runs
+  db.exec(readFileSync(new URL('../../db/migrate.sql', import.meta.url), 'utf8'));
+  assert.equal(applicationDetail(db, 1).canReapply, false);
+  assert.equal(listApplications(db, new URLSearchParams())[0].canReapply, false);
+  assert.ok(applicationDetail(db, 1).submittedAt);
+  assert.throws(() => reapply(db, { id: 1 }), /already be with the employer/);
+  assert.equal(db.prepare("SELECT status FROM jobs WHERE url = 'u'").get().status, 'Unconfirmed');
+});
+
 test('reapply puts a job first in the queue, but never one that may already be sent', async () => {
   const { applicationDetail, listApplications, reapply } = await import('../src/ui.js');
   for (const [app, job] of [['needs_human', 'NeedsHuman'], ['skipped', 'Skipped'], ['abandoned', 'New']]) {

@@ -12,6 +12,15 @@ export const STATUSES = ['New', 'ReadyToApply', 'Applying', 'Applied', 'NeedsHum
 // `jobs` is the address book (what and where each job is, plus its status). `job_details` holds what the job says.
 // The schema is shared with the Python server, so it lives in one file both can read.
 const SCHEMA = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'schema.sql'), 'utf8');
+const MIGRATE = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'migrate.sql'), 'utf8');
+
+// Columns added after a database was first made, then db/migrate.sql. The server does the same in store.py.
+function migrate(db) {
+  if (!db.prepare('PRAGMA table_info(applications)').all().some((column) => column.name === 'submitted_at')) {
+    db.exec('ALTER TABLE applications ADD COLUMN submitted_at TEXT');
+  }
+  db.exec(MIGRATE);
+}
 
 // node:sqlite prints an experimental-feature warning when loaded, so only the commands that need it import it.
 export async function openDb(path) {
@@ -23,6 +32,7 @@ export async function openDb(path) {
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000'); // the Python server uses this file too
   if (isSingleTable(db)) migrateSingleTable(db, path);
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }
 

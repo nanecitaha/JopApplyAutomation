@@ -86,7 +86,8 @@ CREATE TABLE IF NOT EXISTS applications (
   reason TEXT,
   resume_source TEXT,
   started_at TEXT NOT NULL,
-  ended_at TEXT
+  ended_at TEXT,
+  submitted_at TEXT  -- when Submit was clicked or the application was marked sent; counts toward the daily limits
 );
 CREATE INDEX IF NOT EXISTS applications_job ON applications (job_url);
 -- Every field of every application. source: bank_exact, bank_fuzzy, bank_topic, ai, site, manual, none.
