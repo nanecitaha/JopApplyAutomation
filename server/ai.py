@@ -3,6 +3,7 @@
 Form and job text comes from other people's websites, so it's treated as hostile: it reaches the model only as marked
 data, the model has no tools, and every answer is checked here before it goes back to the filler.
 """
+import hashlib
 import json
 import os
 import re
@@ -292,6 +293,29 @@ def topic_is_covered(topic, standard, facts):
     return bool(topic.search(standard if topic in LEGAL_TOPICS or topic is EDUCATION else standard + '\n' + facts))
 
 
+REUSABLE = ('answered', 'unknown', 'suspicious')  # AI results worth keeping; a rejected answer is asked again
+
+
+def _digest(*parts):
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def question_key(q):
+    """The same question on the same form: wording, kind, options and section."""
+    return _digest(re.sub(r'\s+', ' ', str(q.get('question') or '')).strip().lower(), q.get('kind'),
+                   sorted(str(o) for o in (q.get('options') or [])), str(q.get('section') or ''))
+
+
+def saved_answer(conn, job_url, qkey, ckey):
+    return conn.execute('SELECT status, answer, reason FROM ai_answers WHERE job_url = ? AND question_key = ? AND context_key = ?',
+                        (job_url, qkey, ckey)).fetchone()
+
+
+def save_answer(conn, job_url, qkey, ckey, result):
+    conn.execute('INSERT OR REPLACE INTO ai_answers (job_url, question_key, context_key, status, answer, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                 (job_url, qkey, ckey, result['status'], result.get('answer') or '', result.get('reason'), store.now()))
+
+
 def answer_questions(conn, questions, resume_text, jd='', job_url=None, style='', location_note=''):
     """questions: [{id, question, kind, options}]. Returns {id: {status, answer, reason}}."""
     bank = store.get_bank(conn)
@@ -300,6 +324,8 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
     if location_note:  # an in-person job: the resume shows that job's city, so the answers must too
         standard = (standard + '\n' + location_note).strip()
     allowed_text = resume_text + '\n' + facts + '\n' + standard
+    # Everything an answer depends on. Change any of it (or a new day, for start dates) and the AI is asked again.
+    context = _digest(store.get_settings(conn)['ai_model'], today_line(), resume_text, facts, standard, style, jd, SYSTEM_TEMPLATE)
     results, to_ask = {}, []
     for q in questions:
         text = str(q.get('question') or '')
@@ -323,6 +349,14 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
             if not all(topic_is_covered(t, standard, facts) for t in topics):
                 results[q['id']] = {'status': 'needs_standard', 'answer': '', 'reason': 'Add your position on this to Standard answers on the dashboard.'}
                 continue
+            saved = job_url and saved_answer(conn, job_url, question_key(q), context)
+            if saved:
+                answer = saved['answer']
+                if saved['status'] == 'answered':  # checked again, in case the checks got stricter since
+                    answer = check_answer({'question': text, 'kind': q.get('kind'), 'options': q.get('options') or []}, answer, allowed_text, jd)
+                if saved['status'] != 'answered' or answer:
+                    results[q['id']] = {'status': saved['status'], 'answer': answer or '', 'reason': saved['reason'], 'reused': True}
+                    continue
             item = {'id': q['id'], 'question': text[:600], 'kind': q.get('kind'), 'options': (q.get('options') or [])[:100]}
             if q.get('section'):
                 item['section'] = str(q['section'])[:80]
@@ -352,6 +386,12 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
             results[q['id']] = {'status': 'suspicious', 'answer': '', 'reason': 'The AI flagged this question.'}
         else:
             results[q['id']] = {'status': 'unknown', 'answer': '', 'reason': 'Your resume does not answer this.'}
+    if job_url:  # saved right away, so closing the tab or the panel before Submit doesn't waste them
+        by_id = {str(q['id']): q for q in questions}
+        for q in to_ask:
+            if results[q['id']]['status'] in REUSABLE:
+                save_answer(conn, job_url, question_key(by_id[str(q['id'])]), context, results[q['id']])
+        conn.commit()
     return results
 
 

@@ -1,3 +1,4 @@
+import hashlib
 import os
 import json
 import uuid
@@ -159,7 +160,7 @@ def generate_doc():
     os.makedirs(folder_path, exist_ok=True)
 
     # 2. Log it in the database (including the full JD)
-    store.log_resume(db(), data.get('jobUrl'), company, role, tech_stack, folder_path, 'tailored', full_jd)
+    store.log_resume(db(), data.get('jobUrl'), company, role, tech_stack, folder_path, 'tailored', full_jd, data.get('contextKey'))
 
     # 3. Open template and replace text
     doc = Document(TEMPLATE_PATH)
@@ -197,6 +198,16 @@ def generate_doc():
         copy_to_clipboard(folder_path)
 
     return jsonify({"status": "success", "path": folder_path})
+
+def resume_key(stack_text, location):
+    """Everything a tailored resume is made from. None if the template can't be read, so a new one is made."""
+    try:
+        with open(TEMPLATE_PATH, 'rb') as f:
+            template = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+    parts = [template, stack_text, location, FILE_NAME, PLACEHOLDER, FONT_SIZE, FONT_COLOR, LOCATION_PLACEHOLDER]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 def job_label(job):
     return f"{job['company'] or job['board']} - {job['title']}"
@@ -375,7 +386,15 @@ def tailor():
     place = job_location(job, HOME_LOCATION)
     location, location_reason = place['location'], place['reason']
     print(f"Resume location for {company} - {role}: {location or '(none set)'} ({location_reason})")
-    payload = {'company': company, 'role': role, 'details': stack_text, 'jobUrl': job_url,
+    shown_location = f'{location} ({location_reason})' if location else ''
+    # A retry of the same job reuses its resume, unless anything that goes into it changed.
+    key = resume_key(stack_text, location)
+    saved = key and store.saved_resume(db(), job_url, key)
+    saved_pdf = saved and os.path.join(saved['folder_path'], os.path.splitext(FILE_NAME)[0] + '.pdf')
+    if saved_pdf and os.path.isfile(saved_pdf):
+        print(f"Reusing the resume made {saved['created_at'][:16]} for {company} - {role}")
+        return send_resume(saved_pdf, os.path.basename(saved_pdf), 'tailored', '', data, f'{shown_location}, saved resume reused'.lstrip(', '))
+    payload = {'company': company, 'role': role, 'details': stack_text, 'jobUrl': job_url, 'contextKey': key,
                'techStack': stack_text, 'fullJd': jd, 'copyToClipboard': False, 'location': location}
     try:
         with app.test_request_context('/generate', method='POST', json=payload):
@@ -384,7 +403,7 @@ def tailor():
         return send_backup(data, job_url, company, role, jd, f'Tailoring failed: {e}')
     pdf = os.path.join(folder_path, os.path.splitext(FILE_NAME)[0] + '.pdf')
     if os.path.isfile(pdf):
-        return send_resume(pdf, os.path.basename(pdf), 'tailored', '', data, f'{location} ({location_reason})' if location else '')
+        return send_resume(pdf, os.path.basename(pdf), 'tailored', '', data, shown_location)
     return send_backup(data, job_url, company, role, jd, 'The tailored PDF was not created.')
 
 @app.route('/test', methods=['GET'])

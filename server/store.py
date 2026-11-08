@@ -52,6 +52,8 @@ def migrate(conn):
     """Columns added after a database was first made, then db/migrate.sql. The dashboard does the same in db.js."""
     if 'submitted_at' not in [r[1] for r in conn.execute('PRAGMA table_info(applications)')]:
         conn.execute('ALTER TABLE applications ADD COLUMN submitted_at TEXT')
+    if 'context_key' not in [r[1] for r in conn.execute('PRAGMA table_info(resumes)')]:
+        conn.execute('ALTER TABLE resumes ADD COLUMN context_key TEXT')
     with open(os.path.join(ROOT, 'db', 'migrate.sql'), encoding='utf-8') as f:
         conn.executescript(f.read())
     conn.commit()
@@ -362,7 +364,15 @@ def upsert_bank(conn, entries, deleted=()):
 
 
 # ---------- resumes ----------
-def log_resume(conn, job_url, company, role, tech_stack, folder_path, source, jd):
-    conn.execute("""INSERT INTO resumes (job_url, company, role, tech_stack, folder_path, source, job_description, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""", (job_url, company, role, tech_stack, folder_path, source, jd, now()))
+def log_resume(conn, job_url, company, role, tech_stack, folder_path, source, jd, context_key=None):
+    conn.execute("""INSERT INTO resumes (job_url, company, role, tech_stack, folder_path, source, job_description, created_at, context_key)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (job_url, company, role, tech_stack, folder_path, source, jd, now(), context_key))
     conn.commit()
+
+
+def saved_resume(conn, job_url, context_key):
+    """The newest tailored resume for this job made from exactly the same inputs, as (folder, created_at), or None."""
+    if not job_url or not context_key:
+        return None
+    return conn.execute("""SELECT folder_path, created_at FROM resumes WHERE job_url = ? AND source = 'tailored' AND context_key = ?
+                           ORDER BY id DESC LIMIT 1""", (job_url, context_key)).fetchone()

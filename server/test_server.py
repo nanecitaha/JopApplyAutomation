@@ -1,5 +1,7 @@
 """Run from the project folder: server/venv/bin/python -m unittest discover -s server"""
 import json
+import sqlite3
+import shutil
 import os
 import tempfile
 import types
@@ -596,6 +598,124 @@ class JobLocationRoute(Base):
         from resume_location import form_location
         self.assertEqual(form_location('Washington, DC'), 'Washington, District of Columbia, United States')
         self.assertEqual(form_location('New York, NY'), 'New York, New York, United States')
+
+
+class SavedAiAnswers(Base):
+    JOB = 'https://job-boards.greenhouse.io/acme/jobs/1'
+    Q = [{'id': '1', 'question': 'Describe your C# experience', 'kind': 'textarea'},
+         {'id': '2', 'question': 'Favorite color?', 'kind': 'text'}]
+
+    def ask(self, questions, *items, jd='jd'):
+        client = fake_client(answers_reply(*items)) if items else fake_client()
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            return ai.answer_questions(self.conn, questions, RESUME, jd, job_url=self.JOB), client
+
+    def test_a_retry_of_the_same_job_reuses_the_answers_without_paying(self):
+        first, client = self.ask(self.Q, ('1', 'answered', 'I build .NET services.'), ('2', 'unknown', ''))
+        self.assertEqual(client.messages.create.call_count, 1)
+        again, client = self.ask([dict(q, id='f' + q['id']) for q in self.Q])  # new field ids after a reload
+        client.messages.create.assert_not_called()
+        self.assertEqual(again['f1'], {'status': 'answered', 'answer': 'I build .NET services.', 'reason': None, 'reused': True})
+        self.assertEqual(again['f2']['status'], 'unknown')
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM ai_usage').fetchone()[0], 1)
+
+    def test_anything_the_answer_depends_on_changing_asks_again(self):
+        self.ask(self.Q[:1], ('1', 'answered', 'I build .NET services.'))
+        store.set_setting(self.conn, 'standard_answers', 'Salary: 150000')
+        _, client = self.ask(self.Q[:1], ('1', 'answered', 'I build C# APIs.'))
+        self.assertEqual(client.messages.create.call_count, 1)  # new standard answers
+        _, client = self.ask(self.Q[:1], ('1', 'answered', 'x'), jd='another posting')
+        self.assertEqual(client.messages.create.call_count, 1)  # different job text
+        with mock.patch.object(ai, 'today_line', lambda: 'Today is a later day.'):
+            _, client = self.ask(self.Q[:1], ('1', 'answered', 'y'))
+        self.assertEqual(client.messages.create.call_count, 1)  # a new day: start dates move
+        _, client = self.ask([dict(self.Q[0], kind='select', options=['1-3 years', '4+ years'])], ('1', 'answered', '4+ years'))
+        self.assertEqual(client.messages.create.call_count, 1)  # same words, different options
+
+    def test_rejected_answers_are_not_kept_and_other_jobs_never_share_answers(self):
+        self.ask(self.Q[:1], ('1', 'answered', 'See <script>x</script>'))
+        _, client = self.ask(self.Q[:1], ('1', 'answered', 'I build .NET services.'))
+        self.assertEqual(client.messages.create.call_count, 1)
+        client = fake_client(answers_reply(('1', 'answered', 'Other job.')))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = ai.answer_questions(self.conn, self.Q[:1], RESUME, 'jd', job_url='https://job-boards.greenhouse.io/other/jobs/2')
+        self.assertEqual(client.messages.create.call_count, 1)
+        self.assertEqual(r['1']['answer'], 'Other job.')
+
+
+class SavedResumes(Base):
+    def setUp(self):
+        super().setUp()
+        from docx import Document
+        self.dir = tempfile.mkdtemp()
+        self.template = os.path.join(self.dir, 'Template.docx')
+        doc = Document()
+        doc.add_paragraph('Testy | {{LOCATION}}')
+        doc.add_paragraph('{{JOB_DETAILS}}')
+        doc.save(self.template)
+        self.job = add_job(self.conn, 1)
+        self.made = 0
+
+        def fake_soffice(args, **kwargs):  # stands in for LibreOffice: writes a PDF next to the .docx
+            self.made += 1
+            docx = args[args.index('--convert-to') + 2]
+            with open(os.path.splitext(docx)[0] + '.pdf', 'wb') as f:
+                f.write(f'%PDF-1.4 resume {self.made}'.encode())
+        patches = [mock.patch.object(server, 'TEMPLATE_PATH', self.template), mock.patch.object(server, 'OUTPUT_DIR', os.path.join(self.dir, 'out')),
+                   mock.patch.object(server.subprocess, 'run', fake_soffice)]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def tailor(self, stack=('C#', '.NET')):
+        return self.web.post('/tailor', json={'jobUrl': self.job, 'techStack': list(stack)})
+
+    def rows(self):
+        return self.conn.execute("SELECT COUNT(*) FROM resumes WHERE source = 'tailored'").fetchone()[0]
+
+    def test_a_retry_reuses_the_saved_resume(self):
+        first = self.tailor()
+        self.assertEqual((first.status_code, first.headers['X-Resume-Source']), (200, 'tailored'))
+        again = self.tailor()
+        self.assertEqual(again.data, first.data)
+        self.assertIn('saved resume reused', again.headers.get('X-Resume-Location', ''))
+        self.assertEqual((self.made, self.rows()), (1, 1))
+
+    def test_a_change_to_anything_in_it_makes_a_new_one(self):
+        self.tailor()
+        self.tailor(('C#', '.NET', 'Azure'))  # a different tech stack
+        self.assertEqual(self.made, 2)
+        from docx import Document
+        doc = Document(self.template)
+        doc.add_paragraph('A new line in the template')
+        doc.save(self.template)
+        self.tailor(('C#', '.NET', 'Azure'))
+        self.assertEqual(self.made, 3)
+        self.conn.execute("UPDATE jobs SET workplace = 'hybrid', location = 'Austin, TX' WHERE url = ?", (self.job,))
+        self.conn.commit()
+        self.tailor(('C#', '.NET', 'Azure'))  # the job's location changed
+        self.assertEqual((self.made, self.rows()), (4, 4))
+
+    def test_a_missing_file_or_an_old_resume_without_a_record_makes_a_new_one(self):
+        self.tailor()
+        folder = self.conn.execute('SELECT folder_path FROM resumes').fetchone()[0]
+        shutil.rmtree(folder)
+        self.assertEqual(self.tailor().status_code, 200)
+        self.assertEqual(self.made, 2)
+        self.conn.execute('UPDATE resumes SET context_key = NULL')  # made before this was recorded
+        self.conn.commit()
+        self.tailor()
+        self.assertEqual(self.made, 3)
+
+    def test_old_databases_get_the_new_column(self):
+        path = os.path.join(self.dir, 'old.db')
+        old = sqlite3.connect(path)
+        old.execute('CREATE TABLE resumes (id INTEGER PRIMARY KEY AUTOINCREMENT, job_url TEXT, company TEXT, role TEXT, tech_stack TEXT, folder_path TEXT, source TEXT NOT NULL, job_description TEXT, created_at TEXT NOT NULL)')
+        old.commit()
+        old.close()
+        conn = store.connect(path)
+        self.assertIn('context_key', [r[1] for r in conn.execute('PRAGMA table_info(resumes)')])
+        conn.close()
 
 if __name__ == '__main__':
     unittest.main()
