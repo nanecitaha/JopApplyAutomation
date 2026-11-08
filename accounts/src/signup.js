@@ -105,9 +105,10 @@ function rulesOf(state, extra = {}) {
   return { ...readRules(`${state.body} ${state.alerts}`, { minLength, maxLength: Number.isFinite(maxLength) ? maxLength : 0 }), ...extra };
 }
 
-export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, log = () => {} }) {
+export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, log = () => {}, stay = false }) {
   const since = new Date();
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  // stay: the page is already on the sign-up step (the filler got there), so don't load it again.
+  if (!stay) await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', inputs: [], alerts: '' }, 4000);
 
   // Get to the sign-up form. From a job page: Apply, then a guest path if the site has one. Many sites open on a

@@ -124,6 +124,15 @@ test('a sign-in page is handed to the sign-in step, then the form is filled', as
   assert.deepEqual(log.signins, [{ e: 'testy@example.com', p: 'Test-Only-Pa55!' }]);
 });
 
+test("Workday's Create Account step (inside the step bar) goes to sign-in, not to the form filler", async () => {
+  const t = Date.now();
+  const { r, log } = await run('/job-wdaccount', { signIn: (page, state) => signInWith(page, state, 'testy@example.com', 'Test-Only-Pa55!') });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.deepEqual(log.signins, [{ e: 'testy@example.com', p: 'Test-Only-Pa55!' }]);
+  assert.ok(!r.pages.some((p) => /create account/i.test(p.step)), 'the account step is not filled as a form page');
+  assert.ok(Date.now() - t < 60000);
+});
+
 test("a job the skip rules rule out (citizenship, clearance) stops before filling", async () => {
   const { r, log } = await run('/job', { jobCheck: async (qs) => (qs.some((q) => /worked for acme/i.test(q)) ? 'Asks about something you skip' : null) });
   assert.equal(r.status, 'skipped');

@@ -228,11 +228,20 @@ async function fillPage(page, state, ctx) {
 
 // Signs in with a saved account: email, password, then the sign-in button. Returns { ok, reason }.
 export async function signInWith(page, state, email, password) {
+  // A sign-up form (Workday's "Create Account", password twice): open its Sign In form first.
+  if (state.passwords.length >= 2) {
+    const link = state.buttons.find((b) => /signInLink/.test(b.auto)) || [...state.buttons].reverse().find((b) => /^sign ?in$/i.test(b.label));
+    if (!link) return { ok: false, reason: 'Found a sign-up form but no way to its sign-in form.' };
+    await at(page, link.id).click();
+    state = await settle(page, state, 5000);
+    if (state.passwords.length !== 1) return { ok: false, reason: 'Could not open the sign-in form.' };
+  }
   const box = state.fields.find((f) => f.kind === 'text' && (f.type === 'email' || /e-?mail|user ?name/i.test(f.question)));
   if (!box || !state.passwords.length) return { ok: false, reason: 'No sign-in form found.' };
   await at(page, box.id).fill(email);
   await at(page, state.passwords[0]).fill(password);
-  const go = state.buttons.find((b) => /^(sign ?in|log ?in|continue)$/i.test(b.label));
+  // Prefer the form's own button: Workday also has a Sign In button up in the page header.
+  const go = state.buttons.find((b) => /signInSubmitButton/.test(b.auto)) || [...state.buttons].reverse().find((b) => /^(sign ?in|log ?in|continue)$/i.test(b.label));
   if (!go) return { ok: false, reason: 'No sign-in button found.' };
   await at(page, go.id).click();
   const after = await settle(page, state);
@@ -256,17 +265,19 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (DONE.test(state.body) && !state.fields.length) return result('submitted', 'The site confirmed the application.');
     if (CLOSED.test(state.body) && !state.step.n) return result('closed', 'The job is no longer open.');
 
-    // Not in the form yet: Apply, a guest path, or a sign-in page.
+    // A sign-in or sign-up page. Workday draws its Create Account page as step 1 of the step bar, so this comes
+    // before the step check: password boxes mean the account step, never a form page.
+    if (state.passwords.length) {
+      if (!signIn) return result('needs_human', 'The site wants you to sign in, and no account is set up for it.');
+      if (++signIns > 2) return result('needs_human', 'Still on the sign-in page after signing in.');
+      log('Signing in…');
+      const r = await signIn(page, state);
+      if (!r.ok) return result(r.status || 'needs_human', r.reason);
+      state = await settle(page, state);
+      continue;
+    }
+    // Not in the form yet: Apply or a guest path.
     if (!state.step.n && !state.fields.some((f) => f.kind !== 'text' || f.required)) {
-      if (state.passwords.length) {
-        if (!signIn) return result('needs_human', 'The site wants you to sign in, and no account is set up for it.');
-        if (++signIns > 2) return result('needs_human', 'Still on the sign-in page after signing in.');
-        log('Signing in…');
-        const r = await signIn(page, state);
-        if (!r.ok) return result(r.status || 'needs_human', r.reason);
-        state = await settle(page, state);
-        continue;
-      }
       let go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
       // Sites built in the browser (Workday) draw the page a few seconds after it loads: wait for it.
       for (let wait = 0; !go && wait < 20; wait++) {
@@ -289,10 +300,10 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       const drawn = (s) => s.buttons.some((b) => NEXT.test(b.label) || SUBMIT.test(b.label) || /pageFooter(Next|Submit)Button/.test(b.auto));
       const shape = (s) => s.fields.map((f) => f.question + f.kind).join('|');
       let last = '';
-      for (let wait = 0; wait < 30; wait++) {
-        if (drawn(state) && shape(state) === last && (state.fields.length || wait >= 8)) break;
+      for (let wait = 0; wait < 60; wait++) {
+        if (drawn(state) && shape(state) === last && (state.fields.length || wait >= 16)) break;
         last = drawn(state) ? shape(state) : '';
-        await sleep(1000);
+        await sleep(500);
         state = await look(page);
       }
     }

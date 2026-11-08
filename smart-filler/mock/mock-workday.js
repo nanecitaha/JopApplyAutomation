@@ -142,6 +142,21 @@ const SIGNIN = `<!doctype html><meta charset=utf-8><title>Sign In</title><h2>Sig
   <label for=e>Email Address</label><input id=e type=email><label for=p>Password</label><input id=p type=password><button type=submit>Sign In</button></form>
   <button type=button onclick="location.href='/signup'">Create Account</button>`;
 
+// Workday's own sign-up page: it sits inside the step bar as step 1 ("Create Account/Sign In"), with a Sign In link
+// that swaps in the sign-in form, and a second Sign In button up in the page header.
+const WD_BAR = `<ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep"><label>current step 1 of 7</label><label>Create Account/Sign In</label></li></ol>`;
+const WD_ACCOUNT = `<!doctype html><meta charset=utf-8><title>Create Account</title>${css}<header><button type=button data-automation-id="utilityButtonSignIn" onclick="show('in')">Sign In</button></header><main><h2>Senior Engineer</h2>${WD_BAR}
+  <div id=up><h2>Create Account</h2><div data-automation-id="formField-email"><label for=ue>Email Address*</label><input id=ue type=text aria-required=true></div>
+  <label for=up1>Password*</label><input id=up1 type=password><label for=up2>Verify New Password*</label><input id=up2 type=password>
+  <input id=agree type=checkbox><label for=agree>Yes, I have read and understood the policies above and agree to create a Candidate Home account.</label>
+  <div role=button data-automation-id="createAccountSubmitButton">Create Account</div>
+  <p>Already have an account? <button type=button data-automation-id="signInLink" onclick="show('in')">Sign In</button></p></div>
+  <div id=in class=hidden><h2>Sign In</h2><div data-automation-id="formField-email"><label for=ie>Email Address*</label><input id=ie type=text aria-required=true></div>
+  <label for=ip>Password*</label><input id=ip type=password>
+  <div role=button data-automation-id="signInSubmitButton" onclick="fetch('/signin',{method:'POST',body:JSON.stringify({e:ie.value,p:ip.value})}).then(()=>location.href='/step/0')">Sign In</div>
+  <p>Don't have an account? <button type=button data-automation-id="createAccountLink" onclick="show('up')">Create Account</button></p></div></main>
+  <script>function show(w){up.classList.toggle('hidden',w!=='up');document.getElementById('in').classList.toggle('hidden',w!=='in')}</script>`;
+
 export function startMock() {
   const log = { steps: [], errors: [], submitted: 0, signins: [] };
   const server = createServer((req, res) => {
@@ -162,6 +177,8 @@ export function startMock() {
     if (url.pathname === '/job') return res.end(JOB);
     if (url.pathname === '/job-account') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/signin">Apply Manually'));
     if (url.pathname === '/signin') return res.end(SIGNIN);
+    if (url.pathname === '/job-wdaccount') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/wdaccount">Apply Manually'));
+    if (url.pathname === '/wdaccount') return res.end(WD_ACCOUNT);
     if (url.pathname === '/closed') return res.end(CLOSED);
     if (url.pathname === '/done') return res.end('<!doctype html><meta charset=utf-8><h2>Application Submitted</h2><p>Thank you for applying.</p>');
     const m = /^\/step\/(\d)$/.exec(url.pathname);
