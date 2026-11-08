@@ -24,6 +24,7 @@ const ROUTES = {
   '/exists': signupForm('/exists'),
   '/captcha': signupForm('/captcha', '<div class="g-recaptcha" data-sitekey=x style="width:300px;height:80px;background:#ddd">captcha</div>'),
   '/wrongcode': signupForm('/wrongcode'),
+  '/wdverify': signupForm('/wdverify'),
   '/short': signupForm('/short', '<p>Password must be between 8 and 12 characters.</p>'),
   '/picky': signupForm('/picky'),
   '/vague': signupForm('/vague'),
@@ -58,6 +59,8 @@ before(async () => {
       const refuse = (msg) => res.end(ROUTES[route].replace('<form', `<div role=alert>${msg}</div><form`));
       if (route === '/picky' && /[^A-Za-z0-9]/.test(form.get('password'))) return refuse('Password must not contain special characters.');
       if (route === '/vague' && posts[route].length === 1) return refuse('Your password is not valid.');
+      // Workday after sign-up: back on Sign In, with a line saying to verify by email.
+      if (route === '/wdverify') return res.end(page('<h2>Sign In</h2><p>An email has been sent to you. Please verify your account.</p><form><label for=e>Email Address</label><input id=e type=email><label for=p>Password</label><input id=p type=password><button>Sign In</button></form>'));
       if (route === '/link') return res.end(page('<h1>Check your email</h1><p>We sent you a link to activate your account.</p>'));
       res.end(page('<h1>Account created</h1><p>You are signed in.</p><a href=/x>Sign out</a>'));
     });
@@ -195,4 +198,11 @@ test('a site that wants an account: Apply, Apply Manually, sign-in, then Create 
 
 test('an email that already has an account keeps no new password', async () => {
   assert.equal((await run('/exists', { password: null })).password, null);
+});
+
+test("Workday's \"An email has been sent to you. Please verify your account.\" is an email step, not a verified account", async () => {
+  const r = await run('/wdverify', { password: null });
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /Gmail/);
+  assert.ok(r.password, 'the password is kept: the account exists, waiting for the email');
 });
