@@ -234,8 +234,11 @@ class Batches(Base):
         first_job = add_job(self.conn, 1)
         add_job(self.conn, 2)
         other = add_job(self.conn, 3, company='Other')
+        self.conn.execute("UPDATE jobs SET queue_position = CAST(substr(url, -1) AS REAL)")  # apply order: 1, 2, 3
+        self.conn.commit()
         start = self.web.post('/batch/start', json={'count': 3}).get_json()
         first = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
+        self.assertEqual(first['jobUrl'], first_job)
         self.web.post(f"/applications/{first['applicationId']}/submitting", json={})
         self.web.post(f"/applications/{first['applicationId']}/finish", json={'outcome': 'needs_human', 'reason': 'After Submit: Email verification step: complete it manually.', 'answers': []})
         second = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
