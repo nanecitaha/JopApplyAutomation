@@ -32,7 +32,7 @@ const PAGES = [
   () => multiselect('source', 'How Did You Hear About Us?', ['College & University', 'Company Website', 'Job Sites', 'LinkedIn', 'Other'], true)
     + radio('previousWorker', 'Have you ever worked for Acme or any of its affiliated companies?', ['Yes', 'No'], true)
     + dropdown('country', 'Country', ['United States of America', 'Canada'], true, 'United States of America')
-    + text('firstName', 'First Name', true) + text('middleName', 'Middle Name') + text('lastName', 'Last Name', true)
+    + text('firstName', 'First Name', true) + text('middleName', 'Middle Name') + check('preferredCheck', 'I have a preferred name') + text('lastName', 'Last Name', true)
     + text('addressLine1', 'Address Line 1') + text('city', 'City', true)
     + dropdown('countryRegion', 'State', ['Alabama', 'Arizona', 'California', 'Texas'], true) + text('postalCode', 'Postal Code')
     + text('email', 'Email', true) + dropdown('phoneType', 'Phone Device Type', ['Home', 'Mobile'], true, 'Mobile') + text('phoneNumber', 'Phone Number', true, 'tel'),

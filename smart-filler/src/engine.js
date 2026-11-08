@@ -4,7 +4,7 @@
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
 import { readOpenOptions, readPage } from './page.js';
-import { M, bankAnswer } from './answers.js';
+import { bankAnswer, choiceOf } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const NEXT = /^(next|continue|save (and|&) continue|save and next)$/i;
@@ -45,6 +45,11 @@ async function openOptions(page, field) {
   return [];
 }
 
+const chosenIn = (page, field) => at(page, field.id).evaluate((el) => {
+  const box = el.closest('[data-automation-id="multiSelectContainer"]') || el.closest('[data-automation-id^="formField-"]') || el.parentElement;
+  return [...box.querySelectorAll('[data-automation-id="selectedItem"]')].map((x) => x.textContent.trim()).filter(Boolean).join('; ');
+});
+
 // Puts one answer into one field. Returns true when the field now holds it.
 async function put(page, field, answer, hints = []) {
   const el = at(page, field.id);
@@ -56,7 +61,7 @@ async function put(page, field, answer, hints = []) {
       await el.blur().catch(() => {});
       return true;
     case 'select': {
-      const i = M.bestOption(field.options, answer, hints);
+      const i = choiceOf(field.options, answer, hints);
       if (i < 0) return false;
       await el.selectOption({ label: field.options[i] });
       return true;
@@ -67,7 +72,7 @@ async function put(page, field, answer, hints = []) {
     case 'radio':
     case 'checkgroup': {
       for (const part of String(answer).split(/\s*;\s*/)) {
-        const i = M.bestOption(field.options, part, hints);
+        const i = choiceOf(field.options, part, hints);
         if (i < 0) return false;
         await at(page, field.ids[i]).check({ force: true });
         if (field.kind === 'radio') break;
@@ -76,7 +81,7 @@ async function put(page, field, answer, hints = []) {
     }
     case 'listbox': {
       const options = await openOptions(page, field);
-      const i = M.bestOption(options.map((o) => o.label), answer, hints);
+      const i = choiceOf(options.map((o) => o.label), answer, hints);
       if (i < 0) { await closePopup(page); return false; }
       await at(page, options[i].id).click();
       await sleep(300);
@@ -88,16 +93,19 @@ async function put(page, field, answer, hints = []) {
         await el.click();
         await el.fill(typed);
         if (typed) await el.press('Enter');
+        await sleep(600);
+        // Workday picks the only search match on Enter by itself.
+        if (typed && (await chosenIn(page, field))) { await closePopup(page); return true; }
         let options = [];
         for (let i = 0; i < 15 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
-        let i = M.bestOption(options.map((o) => o.label), answer, hints);
+        let i = choiceOf(options.map((o) => o.label), answer, hints);
         if (i < 0) continue;
         await at(page, options[i].id).click();
         await sleep(400);
         // A category ("Job Sites") opens its own list: choose again inside it.
         const inner = await page.evaluate(readOpenOptions);
         if (options[i].parent && inner.length) {
-          i = M.bestOption(inner.map((o) => o.label), answer, hints);
+          i = choiceOf(inner.map((o) => o.label), answer, hints);
           if (i < 0) { await closePopup(page); return false; }
           await at(page, inner[i].id).click();
           await sleep(400);
@@ -134,6 +142,8 @@ async function fillPage(page, state, ctx) {
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
     const a = bankAnswer(field, ctx.bank);
     if (a && a.skip) { done.push({ question: field.question, status: 'skipped', reason: a.skip, required: field.required }); continue; }
+    // A check box is ticked only for its own question in the bank ("I have a preferred name" is not "Preferred name").
+    if (a && field.kind === 'checkbox' && a.kind !== 'exact') { done.push({ question: field.question, status: 'unknown', reason: 'Only an exact bank answer ticks a box.', required: field.required }); continue; }
     if (a) {
       const ok = await put(page, field, a.answer, a.hints).catch(() => false);
       done.push({ question: field.question, answer: a.answer, source: a.source, status: ok ? 'filled' : 'failed', required: field.required });
@@ -141,6 +151,8 @@ async function fillPage(page, state, ctx) {
     }
     // A checkbox nobody answered (a consent box, for example) is the owner's call, not the AI's.
     if (field.kind === 'checkbox') { done.push({ question: field.question, status: 'unknown', required: field.required }); continue; }
+    // Optional questions the bank can't answer stay empty: no AI cost, and no guessing where nothing is needed.
+    if (!field.required) { done.push({ question: field.question, status: 'left', reason: 'Optional, not in the bank.', required: false }); continue; }
     forAi.push(field);
   }
   if (forAi.length && ctx.ai) {
@@ -210,7 +222,15 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
         state = await settle(page, state);
         continue;
       }
-      const go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
+      let go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
+      // Sites built in the browser (Workday) draw the page a few seconds after it loads: wait for it.
+      for (let wait = 0; !go && wait < 20; wait++) {
+        await sleep(750);
+        state = await look(page);
+        if (state.passwords.length || state.step.n || state.fields.some((f) => f.required)) break;
+        go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
+      }
+      if (!go && (state.passwords.length || state.step.n || state.fields.some((f) => f.required))) continue;
       if (!go) return result('failed', 'No application form and no Apply button on the page.');
       log(`Opening "${go.label}"`);
       await at(page, go.id).click();
@@ -218,6 +238,19 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       continue;
     }
 
+    // A step draws its progress bar before its fields and buttons, and its fields a few at a time: wait until it has
+    // a Next or Submit button and the fields have stopped changing.
+    {
+      const drawn = (s) => s.buttons.some((b) => NEXT.test(b.label) || SUBMIT.test(b.label) || /pageFooter(Next|Submit)Button/.test(b.auto));
+      const shape = (s) => s.fields.map((f) => f.question + f.kind).join('|');
+      let last = '';
+      for (let wait = 0; wait < 30; wait++) {
+        if (drawn(state) && shape(state) === last && (state.fields.length || wait >= 8)) break;
+        last = drawn(state) ? shape(state) : '';
+        await sleep(1000);
+        state = await look(page);
+      }
+    }
     const label = state.step.name || `page ${turn + 1}`;
     if (jobCheck) {
       const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
@@ -238,9 +271,16 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     }
 
     log(`${label}: filling`);
-    const filled = await fillPage(page, state, ctx);
+    // Answers can make new questions appear ("If yes, explain"): fill again until nothing new shows up.
+    const filled = [];
+    for (let round = 0; round < 3; round++) {
+      const got = await fillPage(page, state, ctx);
+      filled.push(...got);
+      await sleep(500);
+      state = await look(page);
+      if (!got.length) break;
+    }
     pages.push({ step: label, fields: filled });
-    state = await look(page);
     const blank = state.fields.filter((f) => f.required && !f.value);
     if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
     if (!next) return result('needs_human', `${label}: no Next button found.`);

@@ -15,8 +15,8 @@ writeFileSync(resume, '%PDF-1.4 test');
 function testBank({ consent = true } = {}) {
   const bank = M.seedBank().entries;
   const answers = { first_name: 'Testy', last_name: 'Tester', full_name: 'Testy Tester', email: 'testy@example.com', phone: '5555550123',
-    city: 'Springfield', state: 'California', address: '1 Test St', zip: '90000', linkedin: 'https://linkedin.com/in/testy',
-    work_auth: 'Yes', sponsorship: 'No', salary: '150000', how_heard: 'LinkedIn' };
+    city: 'Springfield', state: 'CA', address: '1 Test St', zip: '90000', linkedin: 'https://linkedin.com/in/testy',
+    work_auth: 'Yes', sponsorship: 'No', salary: '150000', how_heard: 'LinkedIn', preferred_name: 'Testy' };
   for (const [id, a] of Object.entries(answers)) if (bank[id]) bank[id].answer = a;
   if (consent) {
     const q = 'Yes, I have read and consent to the terms and conditions';
@@ -68,6 +68,8 @@ test('a guest Workday application is filled page by page and stops at Review wit
   assert.equal(info.countryRegion, 'California');
   assert.equal(info.country, 'United States of America', 'a preset value is left as it is');
   assert.equal(info.middleName, '', 'an optional field the bank has no answer for stays empty');
+  assert.equal(info.preferredCheck, false, 'a box is ticked only for its own question, not a look-alike ("Preferred name")');
+  assert.ok(!asked.some((q) => /middle name/i.test(q.question)), 'optional questions are not sent to the AI');
   assert.equal(exp.resume, 'Testy_Resume.pdf');
   assert.equal(exp.linkedin, 'https://linkedin.com/in/testy');
   assert.deepEqual([qs.auth, qs.sponsor, qs.salary], ['Yes', 'No', '150000']);
