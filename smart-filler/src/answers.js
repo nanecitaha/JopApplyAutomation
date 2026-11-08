@@ -70,3 +70,14 @@ export function choiceOf(options, answer, hints = []) {
   const full = STATES[String(answer).trim().toUpperCase()];
   return full ? M.bestOption(options, full, hints) : -1;
 }
+
+// Required consent questions ("I have read and agree to the terms", "I acknowledge the privacy notice", "I certify
+// this is true") are accepted: not accepting ends the application. Only consents, never facts about you: a question
+// that asks what you have done ("Have you ever been convicted...") is not a consent, whatever words it uses.
+const CONSENT = /\b(agree|accept|acknowledge|consent|certify|attest|i understand|i have read|read and understand|terms (and|&) conditions|terms of (use|service)|privacy (notice|policy|statement))\b/i;
+const FACT = /\b(have you|were you|are you|do you have|did you|convicted|terminated|fired|violat|felony|years of)\b/i;
+const AFFIRM = /^(yes\b|i (agree|accept|acknowledge|consent|understand|certify|attest|confirm)|agree|accept|acknowledge|consent|confirm|i have read)/i;
+const DENY = /\b(not|no|decline|disagree|don.?t|do not|refuse|reject)\b/i;
+export const isConsent = (field) => !M.SENSITIVE.test(field.question) && CONSENT.test(field.question) && !FACT.test(field.question);
+// The option that accepts, or -1. For a box with no options, accepting is ticking it.
+export const acceptOption = (options = []) => options.findIndex((o) => AFFIRM.test(String(o).trim()) && !DENY.test(String(o)));

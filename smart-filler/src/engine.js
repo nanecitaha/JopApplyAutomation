@@ -4,7 +4,7 @@
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
 import { readOpenOptions, readPage } from './page.js';
-import { bankAnswer, choiceOf } from './answers.js';
+import { acceptOption, bankAnswer, choiceOf, isConsent } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const NEXT = /^(next|continue|save (and|&) continue|save and next)$/i;
@@ -150,6 +150,15 @@ async function optionsOf(page, field) {
   return options.map((o) => o.label).filter((o) => !/^(select one|select)$/i.test(o));
 }
 
+// Accepts a consent question: ticks the box, or picks the option that agrees. Returns what it chose, or ''.
+async function accept(page, field) {
+  if (field.kind === 'checkbox') { await tick(page, field.id); return 'Accepted'; }
+  const i = acceptOption(field.options);
+  if (i < 0) return '';
+  const answer = field.options[i];
+  return (await put(page, field, answer).catch(() => false)) ? answer : '';
+}
+
 // Fills every empty field on the page it can. Returns what it did, field by field.
 async function fillPage(page, state, ctx) {
   const done = [];
@@ -160,6 +169,12 @@ async function fillPage(page, state, ctx) {
     ctx.tried.add(`${state.step.n}:${field.question}`);
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
     const a = bankAnswer(field, ctx.bank);
+    // A required consent the bank doesn't answer exactly is accepted: declining would end the application.
+    if (field.required && isConsent(field) && !(a && a.kind === 'exact' && !a.skip)) {
+      const ok = await accept(page, field);
+      done.push({ question: field.question, answer: ok || undefined, source: 'accept', status: ok ? 'filled' : 'failed', required: true });
+      if (ok) continue;
+    }
     if (a && a.skip) { done.push({ question: field.question, status: 'skipped', reason: a.skip, required: field.required }); continue; }
     // A check box is ticked only for its own question in the bank ("I have a preferred name" is not "Preferred name").
     // Boxes in a group: each box can be its own saved question ("No, I do not have a disability" = Yes). Tick those.

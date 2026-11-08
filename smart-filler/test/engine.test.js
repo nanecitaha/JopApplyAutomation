@@ -82,6 +82,9 @@ test('a guest Workday application is filled page by page and stops at Review wit
   assert.match(vol.gender, /do not wish/);
   assert.match(vol.veteran, /do not wish/);
   assert.equal(vol.consent, true);
+  assert.equal(vol.ack, 'I acknowledge', 'a required consent with no bank answer is accepted');
+  assert.equal(vol.fired, undefined, 'a question about what you did is never "accepted", even if it says "policy"');
+  assert.ok(!asked.some((q) => /acknowledge|consent/i.test(q.question)), 'consents are not sent to the AI');
   assert.equal(self.sdName, 'Testy Tester');
   assert.match(self.sdDate, /^\d\d\/\d\d\/\d{4}$/);
   assert.equal(self.disability, 'No, I do not have a disability and have not had one in the past', 'only the box saved as Yes is ticked, never "Yes, I have a disability"');
@@ -102,11 +105,11 @@ test('without the AI, a question the bank cannot answer stops that page for you'
   assert.equal(log.steps.length, 0, 'Next was not pressed with a blank required field');
 });
 
-test('a consent box the bank has no answer for is left to you, not the AI', async () => {
+test('a required consent box the bank has no answer for is ticked, since leaving it ends the application', async () => {
   const { r, log } = await run('/job', { bank: testBank({ consent: false }) });
-  assert.equal(r.status, 'needs_human');
-  assert.match(r.reason, /Voluntary Disclosures.*consent/);
-  assert.equal(log.steps.length, 3);
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.steps[3].consent, true);
+  assert.ok(r.pages.flatMap((p) => p.fields).some((f) => f.source === 'accept' && /consent to the terms/.test(f.question)));
 });
 
 test('a closed job is reported and nothing is filled', async () => {

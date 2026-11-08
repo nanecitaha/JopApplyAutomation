@@ -50,7 +50,9 @@ const PAGES = [
   () => dropdown('gender', 'Gender', ['Male', 'Female', 'I do not wish to answer'], true)
     + dropdown('ethnicity', 'Please select the ethnicity which most accurately describes how you identify yourself', ['Hispanic or Latino', 'White', 'I do not wish to answer'], true)
     + dropdown('veteran', 'Veteran Status', ['I am a protected veteran', 'I am not a protected veteran', 'I do not wish to answer'], true)
-    + check('consent', 'Yes, I have read and consent to the terms and conditions', true),
+    + check('consent', 'Yes, I have read and consent to the terms and conditions', true)
+    + radio('ack', 'I acknowledge that I have read the Applicant Privacy Notice', ['I do not acknowledge', 'I acknowledge'], true)
+    + radio('fired', 'Have you ever been terminated for violating a company policy?', ['Yes', 'No']),
   () => text('sdName', 'Name', true) + date('sdDate', 'Date', true)
     + checks('disability', 'Please check one of the boxes below', ['Yes, I have a disability (or previously had a disability)', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'], true),
   () => '<h3>Review</h3><p>Please review your application.</p>',
