@@ -49,12 +49,17 @@ def connect(path):
 
 
 def migrate(conn):
-    """Columns added after a database was first made, then db/migrate.sql. The dashboard does the same in db.js."""
+    """Columns added after a database was first made, then db/migrate.sql and db/queue.sql. The dashboard does the same in db.js."""
     if 'submitted_at' not in [r[1] for r in conn.execute('PRAGMA table_info(applications)')]:
         conn.execute('ALTER TABLE applications ADD COLUMN submitted_at TEXT')
     if 'context_key' not in [r[1] for r in conn.execute('PRAGMA table_info(resumes)')]:
         conn.execute('ALTER TABLE resumes ADD COLUMN context_key TEXT')
+    if 'queue_position' not in [r[1] for r in conn.execute('PRAGMA table_info(jobs)')]:
+        conn.execute('ALTER TABLE jobs ADD COLUMN queue_position REAL')
     with open(os.path.join(ROOT, 'db', 'migrate.sql'), encoding='utf-8') as f:
+        conn.executescript(f.read())
+    # Gives every job without a queue position its place (on an older database: the whole starting order).
+    with open(os.path.join(ROOT, 'db', 'queue.sql'), encoding='utf-8') as f:
         conn.executescript(f.read())
     conn.commit()
 
@@ -164,13 +169,15 @@ def queue_stats(conn):
     settings = get_settings(conn)
     placeholders = ','.join('?' * len(QUEUE_ATS))
     rows = conn.execute(f"""
-        SELECT j.url, j.apply_url, j.ats, j.company, j.title, j.status, j.first_seen, d.description, d.tech_stack
+        SELECT j.url, j.apply_url, j.ats, j.company, j.title, j.status, j.first_seen, j.queue_position, d.description, d.tech_stack
         FROM jobs j LEFT JOIN job_details d ON d.url = j.url
         WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply')
           AND j.ats IN ({placeholders}) AND j.apply_url LIKE 'http%'""", QUEUE_ATS).fetchall()
     matching = [r for r in rows if title_matches(r['title'], settings['title_include'], settings['title_exclude'])]
     ready = [r for r in matching if r['description'] and not skip_reason(settings, r['description'])]
-    ready.sort(key=lambda r: (r['status'] != 'ReadyToApply', r['first_seen']))
+    # The dashboard's Custom order: ReadyToApply first, then the rest, each by queue position. A job added without a
+    # position (only by something outside the app) goes last.
+    ready.sort(key=lambda r: (r['status'] != 'ReadyToApply', r['queue_position'] is None, r['queue_position'] or 0, r['first_seen']))
     waiting = [r for r in matching if not r['description']]
     return {'ready': ready, 'waiting_description': len(waiting), 'settings': settings}
 

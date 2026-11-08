@@ -96,6 +96,40 @@ class Queue(Base):
         self.assertFalse(store.title_matches('Hardware Engineer', ['ware engineer'], []))
 
 
+class QueueOrder(Base):
+    def test_batches_follow_queue_position_with_ready_jobs_first(self):
+        a, b, c = add_job(self.conn, 1), add_job(self.conn, 2), add_job(self.conn, 3)
+        ready = add_job(self.conn, 4, status='ReadyToApply')
+        for url, pos in ((a, 30), (b, 10), (c, 20), (ready, 99)):
+            self.conn.execute('UPDATE jobs SET queue_position = ? WHERE url = ?', (pos, url))
+        self.conn.commit()
+        self.assertEqual([r['url'] for r in store.queue_stats(self.conn)['ready']], [ready, b, c, a])
+
+    def test_an_older_database_gets_the_column_and_a_starting_order(self):
+        path = os.path.join(TMP, 'old.db')
+        for suffix in ('', '-wal', '-shm'):
+            if os.path.exists(path + suffix):
+                os.remove(path + suffix)
+        old = store.sqlite3.connect(path)
+        old.execute("""CREATE TABLE jobs (url TEXT PRIMARY KEY, ats TEXT NOT NULL, board TEXT NOT NULL, posting_id TEXT, company TEXT,
+            title TEXT NOT NULL, location TEXT, region TEXT NOT NULL DEFAULT 'unknown', workplace TEXT NOT NULL DEFAULT 'unknown',
+            apply_url TEXT, posted_at TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, closed_at TEXT,
+            status TEXT NOT NULL DEFAULT 'New', manual_only INTEGER NOT NULL DEFAULT 0, source TEXT, search_url TEXT)""")
+        rows = [('old', '2026-10-01T10:00:00-04:00', '2026-11-01', 'New'), ('fresh', '2026-11-03T09:00:00-05:00', '2026-11-01', 'New'),
+                ('undated', None, '2026-11-05', 'New'), ('ready', '2026-09-01T00:00:00Z', '2026-11-01', 'ReadyToApply'),
+                ('same-time-found-later', '2026-11-03T14:00:00Z', '2026-11-02', 'New')]
+        for url, posted, found, status in rows:
+            old.execute("INSERT INTO jobs (url, ats, board, title, posted_at, first_seen, last_seen, status) VALUES (?, 'greenhouse', 'b', 't', ?, ?, ?, ?)",
+                        (url, posted, found, found, status))
+        old.commit()
+        old.close()
+        conn = store.connect(path)
+        order = [r['url'] for r in conn.execute('SELECT url FROM jobs ORDER BY queue_position')]
+        conn.close()
+        # Ready first; then newest posted (09:00 -05:00 is 14:00 UTC, a tie broken by newest found); no date last.
+        self.assertEqual(order, ['ready', 'same-time-found-later', 'fresh', 'old', 'undated'])
+
+
 class JobLimits(Base):
     def test_citizen_only_jobs_are_detected_but_green_card_friendly_ones_are_not(self):
         for text in ['You must be a U.S. citizen to apply.', 'US citizenship is required.', 'This position requires U.S. citizenship pursuant to a government contract.', 'Open to United States citizens only.']:
@@ -191,7 +225,9 @@ class Batches(Base):
         first = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
         self.web.post(f"/applications/{first['applicationId']}/finish", json={'outcome': 'applied', 'answers': []})
         second = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
-        self.assertEqual(second['jobUrl'], other)
+        # One job from each company, whichever the queue order puts first.
+        self.assertEqual({first['company'], second['company']}, {'Acme', 'Other'})
+        self.assertIn(other, (first['jobUrl'], second['jobUrl']))
 
     def test_a_submit_that_stops_at_an_email_code_still_counts_and_is_never_queued_again(self):
         store.set_setting(self.conn, 'per_company_daily_limit', 1)
