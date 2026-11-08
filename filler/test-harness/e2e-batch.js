@@ -91,7 +91,8 @@ function seed() {
   d.exec(fs.readFileSync(path.join(ROOT, 'db/schema.sql'), 'utf8'));
   const add = (route, n) => {
     const url = SITE + route;
-    d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen) VALUES (?, 'greenhouse', ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x')`).run(url, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`);
+    // queue_position: the batch takes them in the order listed below.
+    d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, queue_position) VALUES (?, 'greenhouse', ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x', ?)`).run(url, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`, n);
     d.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, 'We need C#, .NET and Azure.');
   };
   ['/manual', '/auto', '/captcha', '/ssn', '/unknown', '/rejected', '/silent', '/closed', '/citizen', '/blank', '/custom'].forEach((r, i) => add(r, i + 1));

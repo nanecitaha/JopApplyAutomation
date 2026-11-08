@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   status TEXT NOT NULL DEFAULT 'New',
   manual_only INTEGER NOT NULL DEFAULT 0,
   source TEXT,
-  search_url TEXT
+  search_url TEXT,
+  queue_position REAL -- the apply order: lowest first, inside each group (ReadyToApply, then New). See db/queue.sql.
 );
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs (status, manual_only);
 CREATE TABLE IF NOT EXISTS job_details (

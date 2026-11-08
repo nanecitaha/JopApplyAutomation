@@ -7,6 +7,7 @@ import { crawlerNames } from './crawlers/index.js';
 import { boardLabel, platformName } from './boards.js';
 import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, STATUSES, touchSearches } from './db.js';
 import { importBoards } from './discover.js';
+import { moveJob, placeByDate } from './queue.js';
 import { buildArgs, createRunner } from './runner.js';
 import { scheduleCommand } from './schedule.js';
 import '../../filler/lib/match.js'; // the filler's question normalizer, so approved answers match on the form
@@ -73,6 +74,18 @@ export function summary(db, { now = new Date() } = {}) {
   };
 }
 
+// Custom is the apply order batches follow (ReadyToApply, then New, each by queue position); everything else comes
+// after it, newest found first. The other sorts only change what you see.
+const QUEUE_GROUP = "CASE j.status WHEN 'ReadyToApply' THEN 0 WHEN 'New' THEN 1 ELSE 2 END";
+const STATUS_ORDER = `CASE j.status ${STATUSES.map((s, i) => `WHEN '${s}' THEN ${i}`).join(' ')} ELSE ${STATUSES.length} END`;
+const SORTS = {
+  custom: `${QUEUE_GROUP}, CASE WHEN ${QUEUE_GROUP} < 2 THEN j.queue_position END, j.first_seen DESC, j.rowid DESC`,
+  posted: 'julianday(j.posted_at) IS NULL, julianday(j.posted_at) DESC, j.first_seen DESC, j.rowid DESC',
+  found: 'j.first_seen DESC, j.rowid DESC',
+  status: `${STATUS_ORDER}, j.queue_position, j.first_seen DESC`,
+  company: "COALESCE(j.company, j.board) COLLATE NOCASE, j.title COLLATE NOCASE, j.rowid",
+};
+
 const like = (text) => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
 
 export function listJobs(db, query) {
@@ -101,6 +114,8 @@ export function listJobs(db, query) {
     const pattern = like(text);
     filter("(j.title LIKE ? ESCAPE '\\' OR j.company LIKE ? ESCAPE '\\' OR j.location LIKE ? ESCAPE '\\')", pattern, pattern, pattern);
   }
+  const sort = query.get('sort') || 'custom';
+  if (!SORTS[sort]) throw fail(400, `Sort must be one of: ${Object.keys(SORTS).join(', ')}.`);
   const limit = Math.min(Math.max(Number(query.get('limit')) || 50, 1), PAGE_LIMIT);
   const offset = Math.max(Number(query.get('offset')) || 0, 0);
   const from = `FROM jobs j LEFT JOIN job_details d ON d.url = j.url WHERE ${where.join(' AND ')}`;
@@ -108,11 +123,11 @@ export function listJobs(db, query) {
   const rows = db
     .prepare(
       `SELECT j.url, j.ats, j.board, j.company, j.title, j.location, j.region, j.workplace, j.status, j.manual_only AS manualOnly, j.first_seen AS firstSeen,
-         j.posted_at AS postedAt, ${described} AS described ${from} ORDER BY j.first_seen DESC, j.rowid DESC LIMIT ? OFFSET ?`,
+         j.posted_at AS postedAt, ${described} AS described, ${QUEUE_GROUP} < 2 AS queued ${from} ORDER BY ${SORTS[sort]} LIMIT ? OFFSET ?`,
     )
     .all(...params, limit, offset)
-    .map((r) => ({ ...r, platform: platformName(r.ats), manualOnly: Boolean(r.manualOnly), described: Boolean(r.described) }));
-  return { total, limit, offset, jobs: rows };
+    .map((r) => ({ ...r, platform: platformName(r.ats), manualOnly: Boolean(r.manualOnly), described: Boolean(r.described), queued: Boolean(r.queued) }));
+  return { total, limit, offset, sort, jobs: rows };
 }
 
 export function jobDetail(db, url) {
@@ -304,7 +319,7 @@ const NEVER_REAPPLY = new Set(['applied', 'unconfirmed', 'submitting', 'in_progr
 const JOB_BUSY = new Set(['Applied', 'Unconfirmed', 'Applying', 'ReadyToApply']);
 const canReapply = (appStatus, jobStatus) => !NEVER_REAPPLY.has(appStatus) && !JOB_BUSY.has(jobStatus);
 
-// Puts a job at the front of the queue. The next batch started in the filler takes it first.
+// Puts a job back in the queue as ReadyToApply, so it comes before every New job (placed among the ready ones by posting date).
 export function reapply(db, { id }) {
   const app = db.prepare('SELECT a.status, a.job_url AS url, j.status AS jobStatus, j.title, d.description FROM applications a JOIN jobs j ON j.url = a.job_url LEFT JOIN job_details d ON d.url = j.url WHERE a.id = ?').get(Number(id));
   if (!app) throw fail(404, 'No such application.');
@@ -313,6 +328,7 @@ export function reapply(db, { id }) {
   const limit = ruledOut(readSettings(db), app.description);
   if (limit) throw fail(409, `This job ${limit}, so your settings skip it.`);
   db.prepare("UPDATE jobs SET status = 'ReadyToApply', closed_at = NULL WHERE url = ?").run(app.url);
+  placeByDate(db, app.url);
   return { ok: true, warning: titleMatches(readSettings(db), app.title) ? null : 'Its title doesn\'t match your job titles, so batches won\'t pick it up until you change them.' };
 }
 
@@ -444,6 +460,7 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     'POST /api/review': ({ body }) => reviewAnswer(db, body, now()),
     'POST /api/answer': ({ body }) => editAnswer(db, body, now()),
     'POST /api/reapply': ({ body }) => reapply(db, body),
+    'POST /api/queue/move': ({ body }) => moveJob(db, body),
     'GET /api/schedule': () => scheduleInfo(schedule),
     'POST /api/schedule': async ({ body }) => {
       if (!['on', 'off', 'set'].includes(body.action)) throw fail(400, 'Action must be on, off or set.');

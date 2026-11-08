@@ -54,6 +54,12 @@
   tbody tr { cursor: pointer; } tbody tr:hover { background: var(--bg); }
   .chip { display: inline-block; background: var(--chip); border-radius: 5px; padding: 1px 6px; font-size: 11px; margin: 0 4px 2px 0; color: var(--muted); }
   .chip.special { color: var(--warn); }
+  .needs-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  td.pos { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; width: 1%; }
+  td.pos .grip { cursor: grab; padding-right: 6px; user-select: none; }
+  tr.dragging { opacity: .4; }
+  tr.drop-before td { box-shadow: inset 0 2px 0 var(--accent); }
+  tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
   .muted { color: var(--muted); }
   .err { color: var(--bad); }
   .scroll { overflow-x: auto; }
@@ -239,10 +245,14 @@
       <select id="f-workplace"><option value="">Any workplace</option><option>remote</option><option>hybrid</option><option>onsite</option><option>unknown</option></select>
       <select id="f-described"><option value="">Description: any</option><option value="yes">Has description</option><option value="no">Missing description</option></select>
       <button class="btn ghost" id="f-reset">Reset</button>
+      <label class="muted">Sort <select id="f-sort">
+        <option value="custom">Custom (apply order)</option><option value="posted">Date posted</option><option value="found">Date found</option><option value="status">Status</option><option value="company">Company</option>
+      </select></label>
     </div>
+    <div class="muted" id="order-hint"></div>
     <div class="scroll">
       <table>
-        <thead><tr><th>Title</th><th>Company</th><th>Location</th><th>Tags</th><th>Status</th></tr></thead>
+        <thead><tr><th>#</th><th>Title</th><th>Company</th><th>Location</th><th>Tags</th><th>Status</th></tr></thead>
         <tbody id="jobs"></tbody>
       </table>
     </div>
@@ -299,6 +309,7 @@ const clock = (iso) => (iso ? new Date(iso).toLocaleString([], { month: 'short',
 /* ---------- filters and tiles ---------- */
 const filters = { q: '', scope: '', status: '', region: '', workplace: '', described: '' };
 let offset = 0;
+let sort = 'custom'; // not a filter: Reset and the tiles leave it alone
 
 function setFilters(patch) {
   Object.assign(filters, { q: '', scope: '', status: '', region: '', workplace: '', described: '' }, patch);
@@ -346,11 +357,24 @@ async function loadSummary() {
 }
 
 /* ---------- jobs table ---------- */
+// Dragging changes the apply order, so it only works where the list is that order and shows all of it.
+const canDrag = () => sort === 'custom' && Object.values(filters).every((v) => !v);
+
 async function loadJobs() {
-  const params = new URLSearchParams({ limit: PAGE_SIZE, offset });
+  const params = new URLSearchParams({ limit: PAGE_SIZE, offset, sort });
   for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
   const data = await api(`/api/jobs?${params}`);
-  const rows = data.jobs.map((job) => el('tr', { onclick: () => showDetail(job.url) },
+  const drag = canDrag();
+  $('#order-hint').textContent = drag
+    ? 'This is the order batches apply in: ReadyToApply jobs first, then New. Drag a row by ⠿ to move it, or use Move to top on a job.'
+    : sort === 'custom'
+      ? 'Custom order is the order batches apply in. To drag rows, clear the filters (Reset).'
+      : 'This sort only changes what you see. Batches follow Custom order; choose it to drag rows.';
+  const rows = data.jobs.map((job, i) => {
+    const row = el('tr', { onclick: () => showDetail(job.url) },
+    el('td', { class: 'pos' },
+      drag && job.queued && el('span', { class: 'grip', title: 'Drag to change the apply order' }, '⠿'),
+      sort === 'custom' && job.queued ? String(data.offset + i + 1) : ''),
     el('td', {}, job.title),
     el('td', {}, job.company ?? job.board),
     el('td', {}, job.location ?? ''),
@@ -360,12 +384,51 @@ async function loadJobs() {
       job.region !== 'us' && el('span', { class: 'chip' }, job.region),
       job.manualOnly && el('span', { class: 'chip special' }, 'special care'),
       !job.described && el('span', { class: 'chip' }, 'no description')),
-    el('td', { onclick: (e) => e.stopPropagation() }, statusSelect(job.url, job.status, () => { loadSummary(); }))));
-  fill($('#jobs'), ...(rows.length ? rows : [el('tr', {}, el('td', { colspan: 5, class: 'muted' }, 'No jobs match.'))]));
+    el('td', { onclick: (e) => e.stopPropagation() }, statusSelect(job.url, job.status, () => { loadJobs(); loadSummary(); })));
+    if (drag && job.queued) makeDraggable(row, job);
+    return row;
+  });
+  fill($('#jobs'), ...(rows.length ? rows : [el('tr', {}, el('td', { colspan: 6, class: 'muted' }, 'No jobs match.'))]));
   const from = data.total ? data.offset + 1 : 0;
   $('#count').textContent = `${from}-${data.offset + data.jobs.length} of ${data.total}`;
   $('#prev').disabled = data.offset === 0;
   $('#next').disabled = data.offset + data.jobs.length >= data.total;
+}
+
+// Drag and drop between rows of the same group (ReadyToApply or New). The drop saves right away.
+let dragged = null;
+function makeDraggable(row, job) {
+  row.draggable = true;
+  const clear = () => row.classList.remove('drop-before', 'drop-after');
+  const half = (e) => (e.clientY - row.getBoundingClientRect().top < row.offsetHeight / 2 ? 'before' : 'after');
+  row.addEventListener('dragstart', (e) => {
+    dragged = job;
+    row.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', job.url);
+  });
+  row.addEventListener('dragend', () => { dragged = null; row.classList.remove('dragging'); });
+  row.addEventListener('dragover', (e) => {
+    if (!dragged || dragged.url === job.url || dragged.status !== job.status) return;
+    e.preventDefault();
+    clear();
+    row.classList.add(`drop-${half(e)}`);
+  });
+  row.addEventListener('dragleave', clear);
+  row.addEventListener('drop', attempt(async (e) => {
+    e.preventDefault();
+    clear();
+    const moving = dragged;
+    if (!moving || moving.url === job.url || moving.status !== job.status) return;
+    await api('/api/queue/move', { url: moving.url, [half(e)]: job.url });
+    await loadJobs();
+  }));
+}
+
+async function moveToTop(job) {
+  await api('/api/queue/move', { url: job.url, to: 'top' });
+  toast(job.status === 'ReadyToApply' ? 'Moved to the top. It\'s the next job a batch applies to.' : 'Moved to the top of the New jobs. Batches take it after any ReadyToApply jobs.');
+  loadJobs();
 }
 
 function statusSelect(url, current, after) {
@@ -383,6 +446,15 @@ function statusSelect(url, current, after) {
   return select;
 }
 
+// A Needs you job is never picked by a batch again. Fill opens its form for you to finish and submit yourself.
+function fillBox(job) {
+  const href = safeHref(job.applyUrl) ?? safeHref(job.url);
+  return el('div', { class: 'needs-box', style: 'margin:8px 0' },
+    el('div', { class: 'attention' }, 'Batches skip this job because it needed you last time. Open it, press Fill this page in the Job Apply panel, fix what needed you, then submit it yourself.'),
+    el('div', { class: 'muted' }, 'The saved resume and AI answers from last time are used again, so it costs nothing extra. To put it back in the batch queue instead, set its status to New.'),
+    href && el('div', { class: 'row', style: 'margin-top:6px' }, el('a', { class: 'btn-link', href, target: '_blank', rel: 'noopener noreferrer' }, 'Open to fill')));
+}
+
 async function showDetail(url) {
   const job = await api(`/api/job?url=${encodeURIComponent(url)}`).catch((e) => { toast(e.message); });
   if (!job) return;
@@ -395,7 +467,9 @@ async function showDetail(url) {
       job.workplace !== 'unknown' && el('span', { class: 'chip' }, job.workplace),
       el('span', { class: 'chip' }, job.region),
       job.manualOnly && el('span', { class: 'chip special' }, 'special care: apply yourself')),
-    el('div', { class: 'row', style: 'margin:8px 0' }, el('span', {}, 'Status'), statusSelect(job.url, job.status, () => { loadJobs(); loadSummary(); })),
+    el('div', { class: 'row', style: 'margin:8px 0' }, el('span', {}, 'Status'), statusSelect(job.url, job.status, () => { loadJobs(); loadSummary(); showDetail(job.url); }),
+      ['New', 'ReadyToApply'].includes(job.status) && el('button', { class: 'btn ghost', onclick: attempt(() => moveToTop(job)) }, 'Move to top')),
+    job.status === 'NeedsHuman' && fillBox(job),
     el('div', { class: 'row', style: 'margin:8px 0' }, link(job.url, 'Open posting'), link(job.applyUrl && job.applyUrl !== job.url ? job.applyUrl : null, 'Apply link')),
     el('div', { class: 'muted' }, `First seen ${clock(job.firstSeen)}${job.postedAt ? ` · posted ${clock(job.postedAt)}` : ''}`),
     job.describeError && el('div', { class: 'err' }, `Describe error: ${job.describeError}`),
@@ -733,6 +807,7 @@ for (const key of ['scope', 'status', 'region', 'workplace', 'described']) {
   $(`#f-${key}`).addEventListener('change', () => { filters[key] = $(`#f-${key}`).value; offset = 0; loadJobs(); renderTiles(); });
 }
 $('#f-reset').addEventListener('click', () => setFilters({}));
+$('#f-sort').addEventListener('change', () => { sort = $('#f-sort').value; offset = 0; loadJobs(); });
 $('#prev').addEventListener('click', () => { offset = Math.max(0, offset - PAGE_SIZE); loadJobs(); });
 $('#next').addEventListener('click', () => { offset += PAGE_SIZE; loadJobs(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#detail').hidden = true; });

@@ -105,7 +105,9 @@ A batch stops by itself when:
 - no jobs are left (it says so; run the scraper),
 - spending reaches the limit.
 
-**Back on the dashboard:** check Applications for results. Click a job to see its answers and edit any of them; saving puts the answer in your bank for next time, without changing anything already sent. **Reapply** puts a job back at the front of the queue. It isn't offered for `Applied` or `Unconfirmed` jobs, which may already be with the employer. Under "AI answers to review", approve or correct AI answers. Only then do they go into the answer bank.
+**Back on the dashboard:** check Applications for results. Click a job to see its answers and edit any of them; saving puts the answer in your bank for next time, without changing anything already sent. **Reapply** puts a job back in the queue as ReadyToApply, ahead of every New job. It isn't offered for `Applied` or `Unconfirmed` jobs, which may already be with the employer. Under "AI answers to review", approve or correct AI answers. Only then do they go into the answer bank.
+
+**Apply order:** the Jobs list in **Custom** order is the order batches apply in: ReadyToApply jobs first, then New, each newest posting first. Newly found or reposted jobs are placed by their posting date. Drag a row by ⠿ to move it (Custom order, no filters), or open a job and press **Move to top**; both save right away. The other sorts (Date posted, Date found, Status, Company) only change what you see. A **Needs you** job is never picked by a batch again: open it and use **Open to fill**, then finish and submit it yourself, or set its status back to New to return it to the queue.
 
 ## What gets queued
 

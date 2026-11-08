@@ -43,6 +43,11 @@ def connect(path):
     conn.execute('PRAGMA busy_timeout = 5000')
     with open(os.path.join(ROOT, 'db', 'schema.sql'), encoding='utf-8') as f:
         conn.executescript(f.read())
+    # Databases from before the apply order get the column here; queue.sql then gives every job its starting place.
+    if 'queue_position' not in {r['name'] for r in conn.execute('PRAGMA table_info(jobs)')}:
+        conn.execute('ALTER TABLE jobs ADD COLUMN queue_position REAL')
+    with open(os.path.join(ROOT, 'db', 'queue.sql'), encoding='utf-8') as f:
+        conn.executescript(f.read())
     return conn
 
 
@@ -151,13 +156,15 @@ def queue_stats(conn):
     settings = get_settings(conn)
     placeholders = ','.join('?' * len(QUEUE_ATS))
     rows = conn.execute(f"""
-        SELECT j.url, j.apply_url, j.ats, j.company, j.title, j.status, j.first_seen, d.description, d.tech_stack
+        SELECT j.url, j.apply_url, j.ats, j.company, j.title, j.status, j.first_seen, j.queue_position, d.description, d.tech_stack
         FROM jobs j LEFT JOIN job_details d ON d.url = j.url
         WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply')
           AND j.ats IN ({placeholders}) AND j.apply_url LIKE 'http%'""", QUEUE_ATS).fetchall()
     matching = [r for r in rows if title_matches(r['title'], settings['title_include'], settings['title_exclude'])]
     ready = [r for r in matching if r['description'] and not skip_reason(settings, r['description'])]
-    ready.sort(key=lambda r: (r['status'] != 'ReadyToApply', r['first_seen']))
+    # The dashboard's Custom order: ReadyToApply first, then the rest, each by queue position. A job added without a
+    # position (only by something outside the app) goes last.
+    ready.sort(key=lambda r: (r['status'] != 'ReadyToApply', r['queue_position'] is None, r['queue_position'] or 0, r['first_seen']))
     waiting = [r for r in matching if not r['description']]
     return {'ready': ready, 'waiting_description': len(waiting), 'settings': settings}
 

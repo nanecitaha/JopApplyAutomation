@@ -6,12 +6,15 @@ import { canonicalUrl } from './shared/capture.js';
 import { boardId, boardOf, platformName, postingIdOf } from './boards.js';
 import { matchBigTech } from './bigTech.js';
 import { classifyLocation } from './location.js';
+import { placeByDate, postingDateChanged, QUEUE_STATUSES } from './queue.js';
 
 export const STATUSES = ['New', 'ReadyToApply', 'Applying', 'Applied', 'NeedsHuman', 'Unconfirmed', 'Skipped'];
 
 // `jobs` is the address book (what and where each job is, plus its status). `job_details` holds what the job says.
 // The schema is shared with the Python server, so it lives in one file both can read.
-const SCHEMA = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'schema.sql'), 'utf8');
+const DB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db');
+const SCHEMA = readFileSync(join(DB_DIR, 'schema.sql'), 'utf8');
+const QUEUE_FILL = readFileSync(join(DB_DIR, 'queue.sql'), 'utf8');
 
 // node:sqlite prints an experimental-feature warning when loaded, so only the commands that need it import it.
 export async function openDb(path) {
@@ -23,6 +26,9 @@ export async function openDb(path) {
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000'); // the Python server uses this file too
   if (isSingleTable(db)) migrateSingleTable(db, path);
   db.exec(SCHEMA);
+  // Databases from before the apply order get the column here; queue.sql then gives every job its starting place.
+  if (!db.prepare('PRAGMA table_info(jobs)').all().some((column) => column.name === 'queue_position')) db.exec('ALTER TABLE jobs ADD COLUMN queue_position REAL');
+  db.exec(QUEUE_FILL);
   return db;
 }
 
@@ -143,7 +149,7 @@ export function isManualOnly(company, slug, bigTech) {
 // Jobs that disappeared from the board are marked closed.
 export function recordPoll(db, board, jobs, { now = new Date(), bigTech }) {
   const stamp = now.toISOString();
-  const known = db.prepare('SELECT company FROM jobs WHERE url = ?');
+  const known = db.prepare('SELECT company, posted_at FROM jobs WHERE url = ?');
   const insert = db.prepare(
     `INSERT INTO jobs (url, ats, board, posting_id, company, title, location, region, workplace, apply_url, posted_at, first_seen, last_seen, status, manual_only)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New', ?)`,
@@ -164,9 +170,11 @@ export function recordPoll(db, board, jobs, { now = new Date(), bigTech }) {
       const manualOnly = isManualOnly(job.company ?? existing?.company, job.slug, bigTech) ? 1 : 0;
       if (existing) {
         update.run(job.applyUrl, job.company, job.title, job.location, region, job.workplace, job.postedAt, stamp, manualOnly, url);
+        if (job.postedAt) postingDateChanged(db, url, existing.posted_at, job.postedAt); // reposted: it moves by its new date
       } else {
         insert.run(url, job.ats, job.board, job.externalId ?? postingIdOf(url), job.company, job.title, job.location, region, job.workplace, job.applyUrl, job.postedAt, stamp, stamp, manualOnly);
         db.prepare('INSERT OR IGNORE INTO job_details (url) VALUES (?)').run(url);
+        placeByDate(db, url);
         result.added++;
       }
       if (job.text && currentText.get(url)?.description !== job.text) storeDescription(db, url, job.text, { updatedAt: job.updatedAt, now });
@@ -183,11 +191,13 @@ export function recordPoll(db, board, jobs, { now = new Date(), bigTech }) {
   return result;
 }
 
-// Logs jobs found by a site crawler. A job already in the table (for example from a board API) is left exactly as it is;
-// only new URLs are inserted, with status "New". Crawled jobs have no description until the describe stage fetches it.
+// Logs jobs found by a site crawler. New URLs are inserted with status "New" and placed in the queue by posting date.
+// A job already in the table is left as it is, except when the site now shows it posted more than a day later than we
+// had: it was reposted, so it gets that date and moves to it. (Search pages give rough dates like "3 days ago", so an
+// earlier or nearly equal date is never written over a known one.) Crawled jobs get a description in the describe stage.
 export function recordCrawled(db, items, { now = new Date(), bigTech }) {
   const stamp = now.toISOString();
-  const exists = db.prepare('SELECT 1 FROM jobs WHERE url = ?');
+  const exists = db.prepare('SELECT posted_at FROM jobs WHERE url = ?');
   const insert = db.prepare(
     `INSERT INTO jobs (url, ats, board, posting_id, company, title, location, region, workplace, apply_url, posted_at, first_seen, last_seen, status, manual_only, source, search_url)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New', ?, ?, ?)`,
@@ -198,8 +208,15 @@ export function recordCrawled(db, items, { now = new Date(), bigTech }) {
   try {
     for (const item of items) {
       const url = canonicalUrl(item.url);
-      if (exists.get(url)) {
+      const existing = exists.get(url);
+      if (existing) {
         result.existing++;
+        const was = Date.parse(existing.posted_at ?? '');
+        const seen = Date.parse(item.postedAt ?? '');
+        if (!Number.isNaN(seen) && (Number.isNaN(was) || seen > was)) {
+          db.prepare('UPDATE jobs SET posted_at = ? WHERE url = ?').run(item.postedAt, url);
+          postingDateChanged(db, url, existing.posted_at, item.postedAt);
+        }
         continue;
       }
       const board = boardOf(url);
@@ -209,6 +226,7 @@ export function recordCrawled(db, items, { now = new Date(), bigTech }) {
         isManualOnly(item.company, board?.slug, bigTech) ? 1 : 0, item.source, item.searchUrl,
       );
       db.prepare('INSERT OR IGNORE INTO job_details (url) VALUES (?)').run(url);
+      placeByDate(db, url);
       result.added++;
     }
     db.exec('COMMIT');
@@ -238,6 +256,8 @@ export function saveDescription(db, url, posting, now = new Date()) {
   db.prepare('UPDATE jobs SET company = ?, location = ?, region = ?, posted_at = ? WHERE url = ?').run(
     current.company ?? posting.company ?? null, location, classifyLocation(location), posting.postedAt ?? current.posted_at, url,
   );
+  // The posting's own date. Within a day of what the search page said, it's the same date read exactly; further off, it moves.
+  if (posting.postedAt) postingDateChanged(db, url, current.posted_at, posting.postedAt);
   storeDescription(db, url, posting.text, { updatedAt: posting.updatedAt, now });
 }
 
@@ -275,12 +295,16 @@ export function boardsMissingCompany(db) {
   return db.prepare('SELECT ats, board, MIN(url) AS url FROM jobs WHERE company IS NULL AND closed_at IS NULL GROUP BY ats, board').all();
 }
 
-// The user's status changes. The crawlers never call this.
+// The user's status changes. The crawlers never call this. A job that joins a queue group (a Needs you job set back to
+// New, a New job set to ReadyToApply) is placed in it by posting date, like a newly found job.
 export function setStatus(db, url, status) {
   const canonical = STATUSES.find((s) => s.toLowerCase() === String(status).toLowerCase());
   if (!canonical) throw new Error(`Status must be one of: ${STATUSES.join(', ')}.`);
   const key = canonicalUrl(url);
-  if (!Number(db.prepare('UPDATE jobs SET status = ? WHERE url = ?').run(canonical, key).changes)) throw new Error(`No job with the URL ${key}. Copy it from: node src/cli.js jobs`);
+  const before = db.prepare('SELECT status FROM jobs WHERE url = ?').get(key);
+  if (!before) throw new Error(`No job with the URL ${key}. Copy it from: node src/cli.js jobs`);
+  db.prepare('UPDATE jobs SET status = ? WHERE url = ?').run(canonical, key);
+  if (before.status !== canonical && QUEUE_STATUSES.includes(canonical)) placeByDate(db, key);
   return canonical;
 }
 
