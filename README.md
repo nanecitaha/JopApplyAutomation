@@ -157,6 +157,18 @@ Sites like Workday want an account at each company before you can apply. `accoun
 
 What it does on its own: from a job page it clicks Apply, then Apply Manually or another guest path if the site has one; a site that then shows the application form with no password is recorded as `not_needed`. A closed job is recorded as `closed` and nothing is made. Otherwise it opens "Create account" from the sign-in page, fills email, password and confirm password, fills name and phone from your answer bank, sends the form, and enters the emailed code or opens the emailed link. It stops and leaves the window open for you on a CAPTCHA, a terms box while `accept_terms` is false, a field it can't fill, or a code the site rejects. An email that already has an account is recorded as `exists`.
 
+## Page-by-page filler (Workday first)
+
+`smart-filler/` fills multi-page applications with no per-site code. On each page it reads the fields (text boxes, dropdowns, Workday's search lists, radio buttons, check boxes, uploads), answers from your answer bank first, asks the AI (through the server, with its usual safety checks and spend limit) for what the bank doesn't cover, uploads your resume, then clicks Next. It stops at Review and does not submit unless you pass `--submit`.
+
+```bash
+node smart-filler/src/cli.js fill <job or apply page> [--submit] [--no-ai] [--resume file] [--company Acme]
+```
+
+It runs in its own Chrome profile (shared with the account creator) and leaves the window open at the end so you can look it over. If the site wants an account, it signs in with the one saved for that site, or makes one with the account creator. It never fills private IDs (SSN, date of birth), never asks the AI about a check box, and stops for you on a CAPTCHA, a required field it couldn't answer, or an error it couldn't fix. A report of every page goes to `data/smart-filler/`. The server must be running for AI answers and the skip rules (citizenship, clearance).
+
+Not yet: adding Work Experience and Education entries with the Add buttons (the resume upload is relied on), and the extension's batches don't use it yet.
+
 ## Tests
 
 ```bash
@@ -177,6 +189,10 @@ node filler/test-harness/match-tests.js
 
 ```bash
 cd accounts && npm test
+```
+
+```bash
+cd smart-filler && npm test
 ```
 
 End-to-end, on mock forms on localhost with a fake AI (needs `cd filler && npm i` and `npx playwright install chromium`):

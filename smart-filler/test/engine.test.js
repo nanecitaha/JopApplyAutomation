@@ -1,0 +1,122 @@
+// The page-by-page filler against a mock Workday site on localhost. No real site is opened; the AI is a fake.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+import { M } from '../src/answers.js';
+import { fillApplication, signInWith } from '../src/engine.js';
+import { startMock } from '../mock/mock-workday.js';
+
+const resume = join(mkdtempSync(join(tmpdir(), 'sf-')), 'Testy_Resume.pdf');
+writeFileSync(resume, '%PDF-1.4 test');
+
+function testBank({ consent = true } = {}) {
+  const bank = M.seedBank().entries;
+  const answers = { first_name: 'Testy', last_name: 'Tester', full_name: 'Testy Tester', email: 'testy@example.com', phone: '5555550123',
+    city: 'Springfield', state: 'California', address: '1 Test St', zip: '90000', linkedin: 'https://linkedin.com/in/testy',
+    work_auth: 'Yes', sponsorship: 'No', salary: '150000', how_heard: 'LinkedIn' };
+  for (const [id, a] of Object.entries(answers)) if (bank[id]) bank[id].answer = a;
+  if (consent) {
+    const q = 'Yes, I have read and consent to the terms and conditions';
+    bank.l_consent = { id: 'l_consent', q, aliases: [M.normalize(q)], notAliases: [], answer: 'Yes', hints: [], verify: false, options: [], uses: 1 };
+  }
+  return bank;
+}
+
+const asked = [];
+const fakeAi = async (questions) => {
+  asked.push(...questions);
+  const out = {};
+  for (const q of questions) {
+    if (/worked for acme/i.test(q.question)) out[q.id] = { status: 'answered', answer: 'No' };
+    else if (/why are you interested/i.test(q.question)) out[q.id] = { status: 'answered', answer: 'I build .NET services like the ones this team runs.' };
+    else if (/boxes below/i.test(q.question)) out[q.id] = { status: 'answered', answer: 'I do not want to answer' };
+    else out[q.id] = { status: 'unknown', reason: 'Not in the resume.' };
+  }
+  return out;
+};
+
+let browser, mock;
+before(async () => {
+  browser = await chromium.launch({ headless: true });
+});
+after(async () => { await browser?.close(); });
+
+async function run(path, opts = {}) {
+  mock = await startMock();
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  try {
+    const r = await fillApplication(page, { url: mock.base + path, bank: testBank(), ai: fakeAi, resume, ...opts });
+    return { r, log: mock.log };
+  } finally {
+    await ctx.close();
+    mock.server.close();
+  }
+}
+
+test('a guest Workday application is filled page by page and stops at Review without submitting', async () => {
+  const { r, log } = await run('/job');
+  assert.equal(r.status, 'ready', `${r.reason}\n${JSON.stringify(r.pages, null, 1)}`);
+  assert.equal(log.submitted, 0, 'nothing was submitted');
+  const [info, exp, qs, vol, self] = log.steps;
+  assert.equal(info.source, 'LinkedIn');
+  assert.equal(info.previousWorker, 'No');
+  assert.deepEqual([info.firstName, info.lastName, info.email, info.phoneNumber, info.city], ['Testy', 'Tester', 'testy@example.com', '5555550123', 'Springfield']);
+  assert.equal(info.countryRegion, 'California');
+  assert.equal(info.country, 'United States of America', 'a preset value is left as it is');
+  assert.equal(info.middleName, '', 'an optional field the bank has no answer for stays empty');
+  assert.equal(exp.resume, 'Testy_Resume.pdf');
+  assert.equal(exp.linkedin, 'https://linkedin.com/in/testy');
+  assert.deepEqual([qs.auth, qs.sponsor, qs.salary], ['Yes', 'No', '150000']);
+  assert.match(qs.why, /\.NET services/);
+  assert.equal(qs.ssn, '', 'a Social Security Number is never filled');
+  assert.ok(!asked.some((q) => /social security/i.test(q.question)), 'and never sent to the AI');
+  assert.match(vol.gender, /do not wish/);
+  assert.match(vol.veteran, /do not wish/);
+  assert.equal(vol.consent, true);
+  assert.equal(self.sdName, 'Testy Tester');
+  assert.match(self.sdDate, /^\d\d\/\d\d\/\d{4}$/);
+  assert.equal(self.disability, 'I do not want to answer');
+  assert.equal(log.errors.length, 0, 'Next never hit a missing required field');
+  assert.ok(r.pages.flatMap((p) => p.fields).some((f) => f.source === 'ai'));
+});
+
+test('with submit turned on it sends the application and sees the confirmation', async () => {
+  const { r, log } = await run('/job', { submit: true });
+  assert.equal(r.status, 'submitted', r.reason);
+  assert.equal(log.submitted, 1);
+});
+
+test('without the AI, a question the bank cannot answer stops that page for you', async () => {
+  const { r, log } = await run('/job', { ai: null });
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /My Information.*worked for Acme/);
+  assert.equal(log.steps.length, 0, 'Next was not pressed with a blank required field');
+});
+
+test('a consent box the bank has no answer for is left to you, not the AI', async () => {
+  const { r, log } = await run('/job', { bank: testBank({ consent: false }) });
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /Voluntary Disclosures.*consent/);
+  assert.equal(log.steps.length, 3);
+});
+
+test('a closed job is reported and nothing is filled', async () => {
+  const { r } = await run('/closed');
+  assert.equal(r.status, 'closed');
+});
+
+test('a sign-in page is handed to the sign-in step, then the form is filled', async () => {
+  const { r, log } = await run('/job-account', { signIn: (page, state) => signInWith(page, state, 'testy@example.com', 'Test-Only-Pa55!') });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.deepEqual(log.signins, [{ e: 'testy@example.com', p: 'Test-Only-Pa55!' }]);
+});
+
+test("a job the skip rules rule out (citizenship, clearance) stops before filling", async () => {
+  const { r, log } = await run('/job', { jobCheck: async (qs) => (qs.some((q) => /worked for acme/i.test(q)) ? 'Asks about something you skip' : null) });
+  assert.equal(r.status, 'skipped');
+  assert.equal(log.steps.length, 0);
+});

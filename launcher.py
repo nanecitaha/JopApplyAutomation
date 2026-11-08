@@ -212,6 +212,9 @@ def first_run_setup():
     if not os.path.isdir(os.path.join(ROOT, 'accounts', 'node_modules')):
         print('Installing the account creator...', flush=True)
         subprocess.run(['npm', 'ci', '--silent'], cwd=os.path.join(ROOT, 'accounts'), check=True)
+    if not os.path.isdir(os.path.join(ROOT, 'smart-filler', 'node_modules')):
+        print('Installing the page-by-page filler...', flush=True)
+        subprocess.run(['npm', 'ci', '--silent'], cwd=os.path.join(ROOT, 'smart-filler'), check=True)
     os.makedirs(os.path.join(ROOT, 'private'), exist_ok=True)
     config = os.path.join(ROOT, 'private', 'config.json')
     if not os.path.exists(config):

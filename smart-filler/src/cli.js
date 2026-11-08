@@ -1,0 +1,79 @@
+#!/usr/bin/env node
+// node smart-filler/src/cli.js fill <job or apply URL> [--submit] [--no-ai] [--resume file] [--headless] [--server URL]
+//
+// Fills the application page by page in your Chrome (its own profile, shared with the account creator) and stops at
+// Review. Nothing is submitted unless you pass --submit. A site that wants an account gets one from the account creator,
+// or is signed in to with the account saved for it.
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { ROOT, loadConfig } from '../../accounts/src/config.js';
+import { createGmail, loadCredentials, waitForVerification } from '../../accounts/src/gmail.js';
+import { createAccount } from '../../accounts/src/signup.js';
+import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
+import { classifyUrl } from '../../finder/src/shared/ats.js';
+import { loadBank, serverApi } from './answers.js';
+import { fillApplication, signInWith } from './engine.js';
+
+const { positionals, values } = parseArgs({ allowPositionals: true, options: {
+  submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
+  resume: { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
+} });
+const [command, url] = positionals;
+
+async function fill() {
+  if (!url) throw new Error('Give the job or apply page address.');
+  const config = loadConfig();
+  const app = JSON.parse(readFileSync(resolve(ROOT, 'private', 'config.json'), 'utf8'));
+  const resume = resolve(values.resume || resolve(ROOT, app.backup_resume_path || 'private/resume-backup.pdf'));
+  if (!existsSync(resume)) throw new Error(`No resume at ${resume}. Pass --resume <file>.`);
+  const db = await openDb(config.dbPath);
+  const bank = loadBank(db);
+  const api = serverApi(values.server);
+  let gmail = null;
+  try { gmail = createGmail(loadCredentials(config.gmailFile)); } catch { /* sites that email a code will wait for you */ }
+
+  const signIn = async (page, state) => {
+    const siteKey = siteKeyOf(page.url());
+    const saved = config.email && findAccount(db, siteKey, config.email);
+    if (saved?.password) return signInWith(page, state, config.email, saved.password);
+    if (!config.email) return { ok: false, reason: 'The site wants an account. Set "accounts": { "email": ... } in private/config.json.' };
+    console.log(`  No account on ${siteKey} yet: creating one.`);
+    const r = await createAccount(page, { url: page.url(), email: config.email, profile: profileFromBank(db), acceptTerms: config.acceptTerms,
+      readEmail: gmail && ((o) => waitForVerification(gmail, { ...o, company: values.company || '' })), log: (t) => console.log(`    ${t}`) });
+    saveAccount(db, { siteKey, site: classifyUrl(url)?.ats ?? null, company: values.company ?? null, email: config.email, password: r.password, status: r.status, reason: r.reason, signupUrl: page.url() });
+    console.log(`  Account: ${r.status}. ${r.reason}`);
+    return ['verified', 'created', 'not_needed'].includes(r.status) ? { ok: true } : { ok: false, status: r.status === 'closed' ? 'closed' : 'needs_human', reason: `Account: ${r.reason}` };
+  };
+
+  const { chromium } = await import('playwright-core');
+  const ctx = await chromium.launchPersistentContext(config.profileDir, { channel: 'chrome', headless: values.headless, viewport: { width: 1280, height: 900 } });
+  const page = ctx.pages()[0] || (await ctx.newPage());
+  const r = await fillApplication(page, { url, bank, resume, submit: values.submit, signIn,
+    ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
+    jobCheck: (questions) => api.jobCheck(questions),
+    log: (t) => console.log(`  ${t}`) });
+
+  for (const p of r.pages) {
+    console.log(`\n${p.step}`);
+    for (const f of p.fields) console.log(`  ${f.status.padEnd(8)} ${(f.source || '').padEnd(6)} ${f.question.slice(0, 70)}${f.answer ? ` = ${String(f.answer).slice(0, 50)}` : ''}${f.reason ? `  (${f.reason})` : ''}`);
+  }
+  console.log(`\n${r.status}: ${r.reason}`);
+  const dir = resolve(ROOT, 'data', 'smart-filler');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${siteKeyOf(url)}.json`);
+  writeFileSync(file, JSON.stringify({ url, ...r }, null, 2));
+  console.log(`Report: ${file}`);
+  if (!values.headless && r.status !== 'submitted') {
+    console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
+    await new Promise((done) => { ctx.on('close', done); setTimeout(done, 30 * 60_000); });
+  }
+  await ctx.close().catch(() => {});
+}
+
+async function main() {
+  if (command === 'fill') return fill();
+  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X]');
+}
+
+main().catch((e) => { console.error(e.message); process.exit(1); });

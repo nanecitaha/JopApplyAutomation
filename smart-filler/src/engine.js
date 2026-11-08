@@ -1,0 +1,263 @@
+// Fills a multi-page application one page at a time, with no per-site code: look at the page, decide each answer
+// (answer bank first, then the AI from the resume), fill it, check, and move on with Next. It stops at Review unless
+// it was told to submit, and hands the job to you whenever it can't be sure.
+//
+// Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
+import { readOpenOptions, readPage } from './page.js';
+import { M, bankAnswer } from './answers.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const NEXT = /^(next|continue|save (and|&) continue|save and next)$/i;
+const SUBMIT = /^(submit( application)?|send application)$/i;
+const APPLY = /^apply( now| for (this )?job)?$/i;
+const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account)\b/i;
+const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
+const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
+const YES = /^(yes|y|true|on|i agree|agree|checked)$/i;
+
+const look = (page) => page.evaluate(readPage);
+const at = (page, id) => page.locator(`[data-sf="${id}"]`).first();
+
+// Waits after a click until the page shows something new (address, step, fields or an error), or a few seconds pass.
+async function settle(page, before, ms = 10000) {
+  const sig = (s) => `${s.url}|${s.step.n}|${s.step.name}|${s.fields.map((f) => f.question).join(',')}|${s.errors}|${(s.passwords || []).length}|${(s.buttons || []).map((b) => b.label).join(',')}`;
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await sleep(300);
+    const now = await look(page).catch(() => null);
+    if (now && sig(now) !== sig(before)) { await sleep(700); return look(page); }
+  }
+  return look(page);
+}
+
+async function closePopup(page) {
+  await page.keyboard.press('Escape').catch(() => {});
+  await sleep(150);
+}
+
+async function openOptions(page, field) {
+  await at(page, field.id).click();
+  for (let i = 0; i < 15; i++) {
+    await sleep(150);
+    const options = await page.evaluate(readOpenOptions);
+    if (options.length) return options;
+  }
+  return [];
+}
+
+// Puts one answer into one field. Returns true when the field now holds it.
+async function put(page, field, answer, hints = []) {
+  const el = at(page, field.id);
+  switch (field.kind) {
+    case 'text':
+    case 'textarea':
+      await el.fill(String(answer));
+      await el.evaluate((e) => e.dispatchEvent(new Event('blur', { bubbles: true })));
+      await el.blur().catch(() => {});
+      return true;
+    case 'select': {
+      const i = M.bestOption(field.options, answer, hints);
+      if (i < 0) return false;
+      await el.selectOption({ label: field.options[i] });
+      return true;
+    }
+    case 'checkbox':
+      if (YES.test(String(answer).trim())) await el.check({ force: true });
+      return true;
+    case 'radio':
+    case 'checkgroup': {
+      for (const part of String(answer).split(/\s*;\s*/)) {
+        const i = M.bestOption(field.options, part, hints);
+        if (i < 0) return false;
+        await at(page, field.ids[i]).check({ force: true });
+        if (field.kind === 'radio') break;
+      }
+      return true;
+    }
+    case 'listbox': {
+      const options = await openOptions(page, field);
+      const i = M.bestOption(options.map((o) => o.label), answer, hints);
+      if (i < 0) { await closePopup(page); return false; }
+      await at(page, options[i].id).click();
+      await sleep(300);
+      return true;
+    }
+    case 'multiselect': {
+      // Type to search, like a person would; if that finds nothing that fits, look through the whole list.
+      for (const typed of [String(answer).split(/\s*;\s*/)[0], '']) {
+        await el.click();
+        await el.fill(typed);
+        if (typed) await el.press('Enter');
+        let options = [];
+        for (let i = 0; i < 15 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
+        let i = M.bestOption(options.map((o) => o.label), answer, hints);
+        if (i < 0) continue;
+        await at(page, options[i].id).click();
+        await sleep(400);
+        // A category ("Job Sites") opens its own list: choose again inside it.
+        const inner = await page.evaluate(readOpenOptions);
+        if (options[i].parent && inner.length) {
+          i = M.bestOption(inner.map((o) => o.label), answer, hints);
+          if (i < 0) { await closePopup(page); return false; }
+          await at(page, inner[i].id).click();
+          await sleep(400);
+        }
+        await closePopup(page);
+        return true;
+      }
+      await el.fill('').catch(() => {});
+      await closePopup(page);
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+// The choices of a dropdown, read by opening and closing it, so the bank and the AI can pick among them.
+async function optionsOf(page, field) {
+  if (field.kind !== 'listbox' && field.kind !== 'multiselect') return field.options || [];
+  const options = await openOptions(page, field).catch(() => []);
+  await closePopup(page);
+  if (field.kind === 'listbox' && options.length) await sleep(100);
+  return options.map((o) => o.label).filter((o) => !/^(select one|select)$/i.test(o));
+}
+
+// Fills every empty field on the page it can. Returns what it did, field by field.
+async function fillPage(page, state, ctx) {
+  const done = [];
+  const forAi = [];
+  for (const field of state.fields) {
+    if (field.value || field.kind === 'file') continue;
+    if (ctx.tried.has(`${state.step.n}:${field.question}`)) continue;
+    ctx.tried.add(`${state.step.n}:${field.question}`);
+    if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
+    const a = bankAnswer(field, ctx.bank);
+    if (a && a.skip) { done.push({ question: field.question, status: 'skipped', reason: a.skip, required: field.required }); continue; }
+    if (a) {
+      const ok = await put(page, field, a.answer, a.hints).catch(() => false);
+      done.push({ question: field.question, answer: a.answer, source: a.source, status: ok ? 'filled' : 'failed', required: field.required });
+      continue;
+    }
+    // A checkbox nobody answered (a consent box, for example) is the owner's call, not the AI's.
+    if (field.kind === 'checkbox') { done.push({ question: field.question, status: 'unknown', required: field.required }); continue; }
+    forAi.push(field);
+  }
+  if (forAi.length && ctx.ai) {
+    let answers = {};
+    try {
+      answers = await ctx.ai(forAi.map((f) => ({ id: f.id, question: f.question, kind: f.kind, options: f.options || [], section: f.section })));
+    } catch (e) {
+      ctx.log(`AI: ${e.message}`);
+    }
+    for (const field of forAi) {
+      const a = answers[field.id];
+      if (!a || a.status !== 'answered') { done.push({ question: field.question, status: 'unknown', reason: a ? a.reason : 'No AI answer.', required: field.required }); continue; }
+      const ok = await put(page, field, a.answer).catch(() => false);
+      done.push({ question: field.question, answer: a.answer, source: 'ai', status: ok ? 'filled' : 'failed', required: field.required });
+    }
+  } else {
+    for (const field of forAi) done.push({ question: field.question, status: 'unknown', reason: ctx.ai ? '' : 'The AI is off.', required: field.required });
+  }
+  // The resume goes into the first empty upload box.
+  const upload = state.fields.find((f) => f.kind === 'file' && !f.value);
+  if (upload && ctx.resume) {
+    await at(page, upload.id).setInputFiles(ctx.resume);
+    await sleep(1500);
+    done.push({ question: upload.question, answer: ctx.resume.split('/').pop(), source: 'resume', status: 'filled', required: upload.required });
+  }
+  return done;
+}
+
+// Signs in with a saved account: email, password, then the sign-in button. Returns { ok, reason }.
+export async function signInWith(page, state, email, password) {
+  const box = state.fields.find((f) => f.kind === 'text' && (f.type === 'email' || /e-?mail|user ?name/i.test(f.question)));
+  if (!box || !state.passwords.length) return { ok: false, reason: 'No sign-in form found.' };
+  await at(page, box.id).fill(email);
+  await at(page, state.passwords[0]).fill(password);
+  const go = state.buttons.find((b) => /^(sign ?in|log ?in|continue)$/i.test(b.label));
+  if (!go) return { ok: false, reason: 'No sign-in button found.' };
+  await at(page, go.id).click();
+  const after = await settle(page, state);
+  if (after.passwords.length && after.errors) return { ok: false, reason: `Sign-in refused: ${after.errors}` };
+  return { ok: true };
+}
+
+const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
+
+export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
+  const ctx = { bank, ai, log, resume, tried: new Set() };
+  const pages = [];
+  const result = (status, reason) => ({ status, reason, pages, url: page.url() });
+  let stuck = 0;
+  let signIns = 0;
+
+  for (let turn = 0; turn < maxPages + 6; turn++) {
+    if (state.captcha) return result('needs_human', 'A CAPTCHA is on the page.');
+    if (DONE.test(state.body) && !state.fields.length) return result('submitted', 'The site confirmed the application.');
+    if (CLOSED.test(state.body) && !state.step.n) return result('closed', 'The job is no longer open.');
+
+    // Not in the form yet: Apply, a guest path, or a sign-in page.
+    if (!state.step.n && !state.fields.some((f) => f.kind !== 'text' || f.required)) {
+      if (state.passwords.length) {
+        if (!signIn) return result('needs_human', 'The site wants you to sign in, and no account is set up for it.');
+        if (++signIns > 2) return result('needs_human', 'Still on the sign-in page after signing in.');
+        log('Signing in…');
+        const r = await signIn(page, state);
+        if (!r.ok) return result(r.status || 'needs_human', r.reason);
+        state = await settle(page, state);
+        continue;
+      }
+      const go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
+      if (!go) return result('failed', 'No application form and no Apply button on the page.');
+      log(`Opening "${go.label}"`);
+      await at(page, go.id).click();
+      state = await settle(page, state);
+      continue;
+    }
+
+    const label = state.step.name || `page ${turn + 1}`;
+    if (jobCheck) {
+      const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
+      if (skip) return result('skipped', skip);
+    }
+    const next = pick(state.buttons, NEXT, /pageFooterNextButton|bottom-navigation-next-button/);
+    const send = pick(state.buttons, SUBMIT, /pageFooterSubmitButton/);
+
+    // Review: everything is filled. Submitting is a separate decision.
+    if (send && !next) {
+      pages.push({ step: label, fields: [] });
+      if (!submit) return result('ready', 'Filled every page; stopped at Review without submitting.');
+      log('Submitting…');
+      await at(page, send.id).click();
+      state = await settle(page, state, 15000);
+      if (DONE.test(state.body)) return result('submitted', 'The site confirmed the application.');
+      return result('needs_human', state.errors ? `The site did not take it: ${state.errors}` : 'Clicked Submit, but no confirmation showed.');
+    }
+
+    log(`${label}: filling`);
+    const filled = await fillPage(page, state, ctx);
+    pages.push({ step: label, fields: filled });
+    state = await look(page);
+    const blank = state.fields.filter((f) => f.required && !f.value);
+    if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
+    if (!next) return result('needs_human', `${label}: no Next button found.`);
+    const before = state;
+    log(`${label}: Next`);
+    await at(page, next.id).click();
+    state = await settle(page, before);
+    const moved = state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name;
+    if (!moved) {
+      if (state.errors) {
+        // The site found a problem: let the fields it flags be filled again once, then hand over.
+        if (++stuck > 1) return result('needs_human', `${label}: the site says ${state.errors}`);
+        for (const f of state.fields) if (f.invalid || (f.required && !f.value)) ctx.tried.delete(`${state.step.n}:${f.question}`);
+        continue;
+      }
+      if (++stuck > 2) return result('needs_human', `${label}: Next did not move on.`);
+    } else stuck = 0;
+  }
+  return result('needs_human', 'Too many pages.');
+}

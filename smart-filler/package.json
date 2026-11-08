@@ -1,0 +1,13 @@
+{
+  "name": "job-smart-filler",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fills multi-page application forms (Workday first) page by page, with no per-site code.",
+  "scripts": {
+    "test": "node --test --test-force-exit"
+  },
+  "dependencies": {
+    "playwright-core": "~1.64.1"
+  }
+}

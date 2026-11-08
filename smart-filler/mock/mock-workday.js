@@ -1,0 +1,150 @@
+// A mock Workday site on localhost, built like the real one: formField-* blocks, button dropdowns with a role=listbox
+// popup, a "How did you hear" multiselect, radio fieldsets, a progress bar and pageFooterNextButton. Six steps, the
+// last one Review with Submit. Every Next is recorded, so tests can check what was sent and that nothing was submitted.
+import { createServer } from 'node:http';
+
+const css = `<style>body{font:14px sans-serif} [role=listbox].popup{border:1px solid #888;background:#fff;max-height:200px;overflow:auto}
+  .hidden{display:none} input[type=radio],input[type=checkbox]{opacity:0} [data-uxi-widget-type=selectinput]{opacity:0.01} li[role=option],div[role=option]{padding:3px;cursor:pointer}</style>`;
+
+const STEPS = ['My Information', 'My Experience', 'Application Questions', 'Voluntary Disclosures', 'Self Identify', 'Review'];
+
+const progress = (n) => `<ol data-automation-id="progressBar">${STEPS.map((s, i) => `<li data-automation-id="${i === n ? 'progressBarActiveStep' : 'progressBarInactiveStep'}"><label>${i === n ? 'current ' : ''}step ${i + 1} of 6</label><label>${s}</label></li>`).join('')}</ol>`;
+
+const req = (r) => (r ? '<abbr aria-hidden="true">*</abbr>' : '');
+const text = (id, label, r = false, type = 'text') => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
+  <input type="${type}" id="${id}" name="${id}" aria-required="${r}" value=""></div>`;
+const area = (id, label, r = false) => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
+  <textarea id="${id}" name="${id}" aria-required="${r}"></textarea></div>`;
+const dropdown = (id, label, options, r = false, preset = '') => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
+  <button aria-haspopup="listbox" type="button" id="${id}" name="${id}" aria-label="${label} ${preset || 'Select One'}${r ? ' Required' : ''}" data-value="${preset}">${preset || 'Select One'}</button>
+  <ul role="listbox" class="popup hidden" data-for="${id}">${['Select One', ...options].map((o) => `<li role="option">${o}</li>`).join('')}</ul></div>`;
+const radio = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
+  <div name="${id}" aria-labelledby="${id}-l" aria-required="${r}">${options.map((o, i) => `<div><input id="${id}${i}" name="${id}" type="radio" value="${o}"><label for="${id}${i}">${o}</label></div>`).join('')}</div></fieldset></div>`;
+const check = (id, label, r = false) => `<div data-automation-id="formField-${id}"><input id="${id}" type="checkbox" name="${id}" aria-required="${r}"><label for="${id}">${label}${req(r)}</label></div>`;
+const multiselect = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
+  <div data-automation-id="multiSelectContainer"><div data-automation-id="multiselectInputContainer"><input id="${id}" placeholder="Search" aria-required="${r}" autocomplete="off" data-uxi-widget-type="selectinput" value="">
+  <div data-automation-id="promptAriaInstruction" class="hidden">0 items selected</div></div><ul data-automation-id="selectedItemList" role="listbox" aria-label="items selected"></ul></div>
+  <div data-automation-id="activeListContainer" role="listbox" class="popup hidden" data-for="${id}">${options.map((o) => `<div role="option" data-automation-id="menuItem"><div data-automation-id="promptLeafNode">${o}</div></div>`).join('')}</div></div>`;
+const upload = () => `<div data-automation-id="formField-resume"><label><span>Resume/CV${req(true)}</span></label><div data-automation-id="attachments-FileUpload">
+  <input type="file" data-automation-id="file-upload-input-ref" id="resume" aria-required="true"><button type="button" data-automation-id="select-files">Select files</button><div id="files"></div></div></div>`;
+
+const PAGES = [
+  () => multiselect('source', 'How Did You Hear About Us?', ['College & University', 'Company Website', 'Job Sites', 'LinkedIn', 'Other'], true)
+    + radio('previousWorker', 'Have you ever worked for Acme or any of its affiliated companies?', ['Yes', 'No'], true)
+    + dropdown('country', 'Country', ['United States of America', 'Canada'], true, 'United States of America')
+    + text('firstName', 'First Name', true) + text('middleName', 'Middle Name') + text('lastName', 'Last Name', true)
+    + text('addressLine1', 'Address Line 1') + text('city', 'City', true)
+    + dropdown('countryRegion', 'State', ['Alabama', 'Arizona', 'California', 'Texas'], true) + text('postalCode', 'Postal Code')
+    + text('email', 'Email', true) + dropdown('phoneType', 'Phone Device Type', ['Home', 'Mobile'], true, 'Mobile') + text('phoneNumber', 'Phone Number', true, 'tel'),
+  () => `<h3>Work Experience</h3><button type="button" data-automation-id="add-button">Add</button>` + upload() + text('linkedin', 'LinkedIn'),
+  () => dropdown('auth', 'Are you legally authorized to work in the United States?', ['Yes', 'No'], true)
+    + dropdown('sponsor', 'Will you now or in the future require sponsorship for employment visa status?', ['Yes', 'No'], true)
+    + text('salary', 'What are your salary expectations?', true)
+    + area('why', 'Why are you interested in working at Acme?', true)
+    + text('ssn', 'Social Security Number'),
+  () => dropdown('gender', 'Gender', ['Male', 'Female', 'I do not wish to answer'], true)
+    + dropdown('ethnicity', 'Please select the ethnicity which most accurately describes how you identify yourself', ['Hispanic or Latino', 'White', 'I do not wish to answer'], true)
+    + dropdown('veteran', 'Veteran Status', ['I am a protected veteran', 'I am not a protected veteran', 'I do not wish to answer'], true)
+    + check('consent', 'Yes, I have read and consent to the terms and conditions', true),
+  () => text('sdName', 'Name', true) + text('sdDate', 'Date', true)
+    + radio('disability', 'Please check one of the boxes below', ['Yes, I have a disability (or previously had a disability)', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'], true),
+  () => '<h3>Review</h3><p>Please review your application.</p>',
+];
+
+const script = (n) => `<script>
+const $ = (s, r = document) => r.querySelector(s);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('.popup').forEach((p) => p.classList.add('hidden')); });
+document.querySelectorAll('button[aria-haspopup=listbox]').forEach((b) => {
+  const pop = $('ul[data-for="' + b.id + '"]');
+  b.onclick = () => pop.classList.toggle('hidden');
+  pop.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => { const v = o.textContent === 'Select One' ? '' : o.textContent; b.textContent = o.textContent; b.dataset.value = v; pop.classList.add('hidden'); });
+});
+document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((inp) => {
+  const pop = $('[data-automation-id=activeListContainer][data-for="' + inp.id + '"]');
+  const chosen = inp.closest('[data-automation-id=multiSelectContainer]').querySelector('[data-automation-id=selectedItemList]');
+  const filter = () => pop.querySelectorAll('[role=option]').forEach((o) => o.style.display = !inp.value || o.textContent.toLowerCase().includes(inp.value.toLowerCase()) ? '' : 'none');
+  inp.onclick = () => { pop.classList.remove('hidden'); filter(); };
+  inp.oninput = () => { pop.classList.remove('hidden'); filter(); };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') { pop.classList.remove('hidden'); filter(); } };
+  pop.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => {
+    chosen.innerHTML = '<li data-automation-id="menuItem"><div role="option" data-automation-id="selectedItem">' + o.textContent + '</div></li>';
+    inp.value = ''; pop.classList.add('hidden');
+  });
+});
+const f = $('#resume');
+if (f) f.onchange = () => { $('#files').innerHTML = [...f.files].map((x) => '<div data-automation-id="file-upload-item">' + x.name + '</div>').join(''); };
+function values() {
+  const out = {};
+  document.querySelectorAll('input[type=text], input[type=tel], input:not([type]), textarea').forEach((i) => { if (i.id && !i.dataset.uxiWidgetType) out[i.id] = i.value; });
+  document.querySelectorAll('button[aria-haspopup=listbox]').forEach((b) => out[b.id] = b.dataset.value);
+  document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((i) => out[i.id] = [...i.closest('[data-automation-id=multiSelectContainer]').querySelectorAll('[data-automation-id=selectedItem]')].map((x) => x.textContent).join(';'));
+  document.querySelectorAll('input[type=radio]:checked').forEach((r) => out[r.name] = r.value);
+  document.querySelectorAll('input[type=checkbox]').forEach((c) => out[c.id] = c.checked);
+  if (f) out.resume = [...f.files].map((x) => x.name).join(';');
+  return out;
+}
+function missing(v) {
+  return [...document.querySelectorAll('[aria-required=true]')].map((e) => e.getAttribute('name') || e.id).filter((k) => !v[k]);
+}
+async function go(path) {
+  const v = values();
+  const miss = missing(v);
+  if (miss.length) {
+    let box = $('[data-automation-id=errorMessage]');
+    if (!box) { box = document.createElement('div'); box.setAttribute('data-automation-id', 'errorMessage'); box.setAttribute('role', 'alert'); document.body.prepend(box); }
+    box.textContent = 'Errors Found: ' + miss.length + ' required field(s) are missing: ' + miss.join(', ');
+    await fetch('/log?step=${n}&error=1', { method: 'POST', body: JSON.stringify(v) });
+    return;
+  }
+  await fetch('/log?step=${n}', { method: 'POST', body: JSON.stringify(v) });
+  location.href = path;
+}
+const next = $('[data-automation-id=pageFooterNextButton]');
+if (next) next.onclick = () => go('/step/${n + 1}');
+const submit = $('[data-automation-id=pageFooterSubmitButton]');
+if (submit) submit.onclick = async () => { await fetch('/submit', { method: 'POST', body: '{}' }); location.href = '/done'; };
+</script>`;
+
+export function stepPage(n) {
+  const footer = n === 5 ? '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterSubmitButton">Submit</button>'
+    : '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterNextButton">Next</button>';
+  return `<!doctype html><meta charset=utf-8><title>Acme Careers</title>${css}<main><h2>Senior Engineer</h2>${progress(n)}<h2>${STEPS[n]}</h2>${PAGES[n]()}${footer}</main>${script(n)}`;
+}
+
+const JOB = `<!doctype html><meta charset=utf-8><title>Senior Engineer</title>${css}<h2>Senior Engineer</h2><p>Remote, United States</p>
+  <a data-automation-id="adventureButton" role="button" href="/apply" onclick="event.preventDefault();document.getElementById('modal').classList.remove('hidden')">Apply</a>
+  <div id="modal" class="hidden" role="dialog"><h3>Start Your Application</h3><a role="button" href="/autofill">Autofill with Resume</a><a role="button" href="/step/0">Apply Manually</a></div>`;
+const CLOSED = `<!doctype html><meta charset=utf-8><title>Acme</title><p>The page you are looking for doesn't exist.</p>`;
+const SIGNIN = `<!doctype html><meta charset=utf-8><title>Sign In</title><h2>Sign In</h2><form onsubmit="event.preventDefault();fetch('/signin',{method:'POST',body:JSON.stringify({e:document.getElementById('e').value,p:document.getElementById('p').value})}).then(()=>location.href='/step/0')">
+  <label for=e>Email Address</label><input id=e type=email><label for=p>Password</label><input id=p type=password><button type=submit>Sign In</button></form>
+  <button type=button onclick="location.href='/signup'">Create Account</button>`;
+
+export function startMock() {
+  const log = { steps: [], errors: [], submitted: 0, signins: [] };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.method === 'POST') {
+      let body = '';
+      req.on('data', (d) => { body += d; });
+      req.on('end', () => {
+        if (url.pathname === '/submit') log.submitted++;
+        else if (url.pathname === '/signin') log.signins.push(JSON.parse(body));
+        else if (url.searchParams.get('error')) log.errors.push({ step: Number(url.searchParams.get('step')), values: JSON.parse(body) });
+        else log.steps[Number(url.searchParams.get('step'))] = JSON.parse(body);
+        res.end('{}');
+      });
+      return;
+    }
+    if (url.pathname === '/job') return res.end(JOB);
+    if (url.pathname === '/job-account') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/signin">Apply Manually'));
+    if (url.pathname === '/signin') return res.end(SIGNIN);
+    if (url.pathname === '/closed') return res.end(CLOSED);
+    if (url.pathname === '/done') return res.end('<!doctype html><meta charset=utf-8><h2>Application Submitted</h2><p>Thank you for applying.</p>');
+    const m = /^\/step\/(\d)$/.exec(url.pathname);
+    if (m) return res.end(stepPage(Number(m[1])));
+    res.statusCode = 404;
+    res.end('not found');
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, log, base: `http://127.0.0.1:${server.address().port}` })));
+}
