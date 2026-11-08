@@ -153,3 +153,20 @@ CREATE TABLE IF NOT EXISTS ai_answers (
   created_at TEXT NOT NULL,
   PRIMARY KEY (job_url, question_key, context_key)
 );
+-- Sign-in accounts on application sites (Workday and the like), made by accounts/. The password is never stored here:
+-- password_ref says where it lives (the macOS Keychain or private/.env).
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  site_key TEXT NOT NULL,           -- the host the account belongs to, like acme.wd5.myworkdayjobs.com
+  site TEXT,                        -- the platform, like workday
+  company TEXT,
+  email TEXT NOT NULL,
+  password_ref TEXT NOT NULL,
+  status TEXT NOT NULL,             -- created, verified, exists, needs_human, failed
+  reason TEXT,
+  signup_url TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  verified_at TEXT,
+  UNIQUE (site_key, email)
+);

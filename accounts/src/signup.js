@@ -1,0 +1,154 @@
+// Creates an account on any application site without knowing the site: find the sign-up form, fill the fixed email and
+// password, submit, then finish an email code or link if the site asks for one. No site-specific code.
+//
+// Outcomes: verified (signed in or email confirmed), created (form accepted, nothing to confirm), exists (the site says
+// the email already has an account), needs_human (CAPTCHA, terms not allowed, a question it can't answer), failed.
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const CREATE = /^(create( an| your| new)? account|sign ?up|register|new user|join( now)?|get started)\b/i;
+const SIGN_IN = /^(sign ?in|log ?in)\b/i;
+const SUBMIT = /^(create( an| your| new)? account|sign ?up|register|submit|continue|next|verify|confirm)\b/i;
+const EXISTS = /already (exists|registered|in use|have an account|been registered)|account (with|for) this email|email (address )?is (already )?(taken|in use|registered)/i;
+const CHECK_EMAIL = /verify your email|check your (email|inbox)|(sent|emailed) (you )?(an? )?(email|link|code)|confirmation (email|link)|activate your account/i;
+const TERMS = /agree|terms|privacy|consent|policy/i;
+
+// Everything the engine needs to know about the page, read in one pass inside it. Elements get a data-jaa id so the
+// next step can act on exactly what was read.
+function readPage() {
+  let n = 0;
+  const id = (el) => el.dataset.jaa || (el.dataset.jaa = String(++n + Math.random()).replace('.', ''));
+  const visible = (el) => { const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+  const text = (el) => (el ? (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '') : '').replace(/\s+/g, ' ').trim();
+  const labelOf = (el) => {
+    const l = (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label');
+    const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((x) => document.getElementById(x)).filter(Boolean).map(text).join(' ');
+    return [text(l), by, el.getAttribute('aria-label'), el.placeholder, el.name, el.id, el.getAttribute('autocomplete'), el.getAttribute('data-automation-id')].filter(Boolean).join(' ');
+  };
+  const inputs = [...document.querySelectorAll('input, textarea, select')].filter((e) => visible(e) && !e.disabled && !['hidden', 'submit', 'button', 'image', 'file', 'reset'].includes(e.type))
+    .map((e) => ({ id: id(e), tag: e.tagName, type: e.type || '', label: labelOf(e).slice(0, 200), value: e.type === 'password' ? (e.value ? 'x' : '') : e.type === 'checkbox' ? (e.checked ? 'on' : '') : e.value,
+      required: e.required || e.getAttribute('aria-required') === 'true' }));
+  const buttons = [...document.querySelectorAll('button, input[type="submit"], input[type="button"], a, [role="button"], [role="link"]')].filter(visible)
+    .map((e) => ({ id: id(e), label: text(e).slice(0, 80), submit: e.type === 'submit', inForm: !!e.closest('form') })).filter((b) => b.label);
+  const captcha = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile')]
+    .some((w) => { const r = w.getBoundingClientRect(); return visible(w) && r.width >= 30 && r.height >= 30 && !/invisible/.test((w.getAttribute('data-size') || '') + (w.getAttribute('src') || '')) && !w.closest('.grecaptcha-badge'); });
+  const alerts = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"], [class*="error" i]')].filter(visible).map(text).filter(Boolean).join(' | ').slice(0, 300);
+  return { url: location.href, inputs, buttons, captcha, alerts, body: (document.body?.innerText || '').slice(0, 5000) };
+}
+
+const isEmail = (i) => i.type === 'email' || /e-?mail/i.test(i.label);
+const isCode = (i) => i.type !== 'password' && /one-time-code|\bcode\b|otp|verification|passcode/i.test(i.label);
+const NAME = { firstName: /first|given/i, lastName: /last|family|surname/i, phone: /phone|mobile/i };
+
+async function act(page, id, fn) {
+  const loc = page.locator(`[data-jaa="${id}"]`).first();
+  await fn(loc);
+}
+
+async function look(page) {
+  return page.evaluate(readPage);
+}
+
+// Waits for the page to settle after a click: the address or the visible fields change, or a few seconds pass.
+async function settle(page, before, ms = 8000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await sleep(400);
+    const now = await look(page).catch(() => null);
+    if (now && (now.url !== before.url || now.inputs.map((i) => i.id + i.label).join() !== before.inputs.map((i) => i.id + i.label).join() || now.alerts !== before.alerts)) {
+      await sleep(600);
+      return look(page);
+    }
+  }
+  return look(page);
+}
+
+// Fills the sign-up form on the page. Returns null when filled, or the reason it can't be.
+async function fillSignup(page, state, { email, password, profile, acceptTerms }) {
+  const passwords = state.inputs.filter((i) => i.type === 'password');
+  const emailBox = state.inputs.find(isEmail);
+  if (!emailBox || !passwords.length) return 'No sign-up form found on the page.';
+  await act(page, emailBox.id, (l) => l.fill(email));
+  for (const p of passwords.slice(0, 2)) await act(page, p.id, (l) => l.fill(password)); // password, then "confirm password"
+  for (const i of state.inputs) {
+    if (i.value || i.type === 'checkbox' || i.type === 'password' || isEmail(i)) continue;
+    const key = Object.keys(NAME).find((k) => NAME[k].test(i.label));
+    if (key && profile[key]) await act(page, i.id, (l) => l.fill(profile[key]));
+  }
+  for (const box of state.inputs.filter((i) => i.type === 'checkbox' && !i.value)) {
+    if (!TERMS.test(box.label) && !box.required) continue;
+    if (!acceptTerms) return `The site asks you to accept its terms ("${box.label.slice(0, 80)}"). Accepting is off in the settings.`;
+    await act(page, box.id, (l) => l.check({ force: true }));
+  }
+  const after = await look(page);
+  const blank = after.inputs.filter((i) => i.required && !i.value && i.type !== 'checkbox');
+  if (blank.length) return `The sign-up form asks for more than email and password: ${blank.map((b) => b.label.slice(0, 40)).join('; ')}`;
+  return null;
+}
+
+function pick(buttons, re, avoid) {
+  return buttons.find((b) => re.test(b.label) && !(avoid && avoid.test(b.label)));
+}
+
+export async function createAccount(page, { url, email, password, profile = {}, acceptTerms = false, readEmail = null, log = () => {} }) {
+  const since = new Date();
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  let state = await settle(page, { url: '', inputs: [], alerts: '' }, 4000);
+
+  // Get to the sign-up form: many sites open on a sign-in form, with "Create account" as a link or a second step.
+  for (let hop = 0; hop < 3; hop++) {
+    if (state.captcha) return { status: 'needs_human', reason: 'CAPTCHA on the sign-up page.' };
+    const passwords = state.inputs.filter((i) => i.type === 'password').length;
+    // A sign-up form: "confirm password", or one password box sent by a Create-account button of its own form.
+    const signupForm = passwords >= 2 || (passwords === 1 && state.buttons.some((b) => b.inForm && b.submit && CREATE.test(b.label)));
+    if (signupForm && state.inputs.some(isEmail)) break;
+    const go = pick(state.buttons, CREATE) || (!passwords && pick(state.buttons, SIGN_IN));
+    if (!go) break;
+    log(`Opening "${go.label}"`);
+    await act(page, go.id, (l) => l.click());
+    state = await settle(page, state);
+  }
+
+  const problem = await fillSignup(page, state, { email, password, profile, acceptTerms });
+  if (problem) return { status: problem.startsWith('No sign-up') ? 'failed' : 'needs_human', reason: problem };
+  state = await look(page);
+  const inForm = state.buttons.filter((b) => b.inForm);
+  const submit = pick(inForm, CREATE, SIGN_IN) || inForm.find((b) => b.submit && !SIGN_IN.test(b.label)) || pick(state.buttons, CREATE, SIGN_IN) || pick(state.buttons, SUBMIT, SIGN_IN);
+  if (!submit) return { status: 'needs_human', reason: 'Filled the sign-up form, but found no button to create the account.' };
+  log(`Clicking "${submit.label}"`);
+  await act(page, submit.id, (l) => l.click());
+  state = await settle(page, state, 12000);
+  return finish(page, state, { since, readEmail, log });
+}
+
+// After the sign-up click: read what the site says and finish an email step if there is one.
+async function finish(page, state, { since, readEmail, log }) {
+  if (state.captcha) return { status: 'needs_human', reason: 'CAPTCHA after creating the account.' };
+  const said = `${state.alerts} ${state.body}`;
+  if (EXISTS.test(said)) return { status: 'exists', reason: 'The site says this email already has an account.' };
+  const codeBox = state.inputs.find(isCode);
+  if (codeBox || CHECK_EMAIL.test(said)) {
+    if (!readEmail) return { status: 'needs_human', reason: 'The site sent a verification email, and Gmail isn\'t set up.' };
+    log('Waiting for the verification email…');
+    const mail = await readEmail({ since, hostHint: new URL(state.url).hostname, want: codeBox ? 'code' : 'any' });
+    if (!mail) return { status: 'needs_human', reason: 'No verification email arrived in time.' };
+    if (codeBox && mail.code) {
+      await act(page, codeBox.id, (l) => l.fill(mail.code));
+      const now = await look(page);
+      const go = pick(now.buttons, SUBMIT, SIGN_IN) || now.buttons.find((b) => b.submit);
+      if (go) await act(page, go.id, (l) => l.click());
+      const after = await settle(page, now, 10000);
+      if (after.inputs.some(isCode) && after.alerts) return { status: 'needs_human', reason: `The site didn't accept the code: ${after.alerts}` };
+      return { status: 'verified', reason: `Confirmed with the code from "${mail.subject}".` };
+    }
+    if (mail.link) {
+      await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
+      await sleep(2000);
+      return { status: 'verified', reason: `Confirmed with the link in "${mail.subject}".` };
+    }
+    return { status: 'needs_human', reason: 'The verification email had no code or link the engine could use.' };
+  }
+  if (state.alerts && state.inputs.some((i) => i.type === 'password')) return { status: 'failed', reason: `The site refused the sign-up: ${state.alerts}` };
+  if (!state.inputs.some((i) => i.type === 'password')) return { status: 'verified', reason: 'Signed in after creating the account.' };
+  return { status: 'created', reason: 'The form was sent; the site showed nothing more.' };
+}

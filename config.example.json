@@ -9,5 +9,11 @@
   "db_path": "data/jobs.db",
   "prompt_path": "prompts/jd-keyword-extraction-prompt.md",
   "home_location": "",
-  "location_placeholder": "{{LOCATION}}"
+  "location_placeholder": "{{LOCATION}}",
+  "accounts": {
+    "email": "",
+    "password_source": "keychain",
+    "keychain_service": "job-apply-sites",
+    "accept_terms": false
+  }
 }

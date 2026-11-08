@@ -143,6 +143,19 @@ Form and job text comes from other people's sites and may try to instruct the AI
 - The AI may only answer from your resume and bank. If those don't support an answer, it returns "unknown".
 - Every answer is checked before use: exact option match, length limit, no links or emails that aren't yours, no markup, and no claim that a person wrote it or that no AI was used.
 
+## Accounts on application sites
+
+Sites like Workday want an account at each company before you can apply. `accounts/` makes one with your fixed job-site email and password, reads the verification email from Gmail, and records it in the `accounts` table. It works on any sign-up form without site-specific code. It's separate from the filler.
+
+**Once:**
+1. In `private/config.json`, add `"accounts": { "email": "you@example.com", "password_source": "keychain", "accept_terms": false }`.
+2. Put the password in the macOS Keychain, so it's in no file: `security add-generic-password -s job-apply-sites -a you@example.com -w`. Or set `"password_source": "env"` and add `JOB_SITE_PASSWORD=...` to `private/.env`. Use a password only for job sites. The database never stores it, only where it lives.
+3. Gmail, read-only: create a "Desktop app" OAuth client in Google Cloud with the Gmail API turned on, then run `node accounts/src/cli.js gmail-setup --client-id ... --client-secret ...` and approve in your browser. `gmail-check` tests it.
+
+**Use:** `node accounts/src/cli.js create <sign-up or apply page> --company Acme`, and `node accounts/src/cli.js list` to see them.
+
+What it does on its own: opens "Create account" from a sign-in page, fills email, password and confirm password, fills name and phone from your answer bank, sends the form, and enters the emailed code or opens the emailed link. It stops and leaves the window open for you on a CAPTCHA, a terms box while `accept_terms` is false, a field it can't fill, or a code the site rejects. An email that already has an account is recorded as `exists`.
+
 ## Tests
 
 ```bash
@@ -159,6 +172,10 @@ server/venv/bin/python -m unittest discover -s server
 
 ```bash
 node filler/test-harness/match-tests.js
+```
+
+```bash
+cd accounts && npm test
 ```
 
 End-to-end, on mock forms on localhost with a fake AI (needs `cd filler && npm i` and `npx playwright install chromium`):

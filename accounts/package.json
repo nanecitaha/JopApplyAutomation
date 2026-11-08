@@ -1,0 +1,17 @@
+{
+  "name": "job-accounts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Creates sign-in accounts on application sites and reads their verification emails.",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "accounts": "node src/cli.js",
+    "test": "node --test --test-force-exit"
+  },
+  "dependencies": {
+    "playwright-core": "^1.64.1"
+  }
+}
