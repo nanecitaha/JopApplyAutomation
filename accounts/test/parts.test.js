@@ -13,6 +13,9 @@ test('codes and links are read out of verification emails', () => {
   assert.equal(extractLink('<a href="https://x.com/unsubscribe">u</a><a href="https://acme.wd5.myworkdayjobs.com/en-US/verify?token=1&amp;a=2">Verify</a>', '', 'acme.wd5.myworkdayjobs.com'),
     'https://acme.wd5.myworkdayjobs.com/en-US/verify?token=1&a=2');
   assert.equal(extractLink('', 'Confirm here: https://other.example/confirm?t=9 and https://acme.com/activate/7', 'careers.acme.com'), 'https://acme.com/activate/7');
+  // Workday writes the link out as text in the HTML, with no <a> and no plain-text part.
+  assert.equal(extractLink('<div>Click this link to confirm your email<br>https://acme.wd1.myworkdayjobs.com/site/activate/abc123/?redirect=x%2Fy<br>The link will expire.</div>', '', 'acme.wd1.myworkdayjobs.com'),
+    'https://acme.wd1.myworkdayjobs.com/site/activate/abc123/?redirect=x%2Fy');
   assert.equal(extractLink('<a href="https://acme.com/jobs">Jobs</a>', ''), null);
 });
 

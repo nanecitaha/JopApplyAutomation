@@ -39,7 +39,8 @@ export function extractCode(text) {
 // A link that verifies or activates the account, preferring one on the site that sent it.
 export function extractLink(html, plain, hostHint = '') {
   const links = [...String(html || '').matchAll(/href=["']([^"']+)["']/gi)].map((m) => m[1].replace(/&amp;/g, '&'))
-    .concat([...String(plain || '').matchAll(/https?:\/\/[^\s<>"')]+/g)].map((m) => m[0]));
+    // Bare addresses too, in the plain text and in the HTML's text (Workday writes its link out without an <a>).
+    .concat([...`${plain || ''} ${html || ''}`.matchAll(/https?:\/\/[^\s<>"')]+/g)].map((m) => m[0].replace(/&amp;/g, '&')));
   const verifying = links.filter((l) => /^https?:/i.test(l) && /verif|confirm|activat|validat|token|registration/i.test(l) && !/unsubscribe|privacy|terms/i.test(l));
   const base = hostHint.split('.').slice(-2).join('.');
   return verifying.find((l) => base && l.includes(base)) || verifying[0] || null;
