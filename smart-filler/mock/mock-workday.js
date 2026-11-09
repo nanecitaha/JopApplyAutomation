@@ -160,7 +160,8 @@ export function stepPage(n) {
 
 // Like OpenLane's, the job page has a language picker in its header: a dropdown that isn't part of any application.
 const JOB = `<!doctype html><meta charset=utf-8><title>Senior Engineer</title>${css}<header>${dropdown('siteLanguage', 'Language', ['English', 'Deutsch'], false, 'English')}</header><h2>Senior Engineer</h2><p>Remote, United States</p>
-  <a data-automation-id="adventureButton" role="button" href="/apply" onclick="event.preventDefault();document.getElementById('modal').classList.remove('hidden')">Apply</a>
+  <a id="applyBtn" class="hidden" data-automation-id="adventureButton" role="button" href="/apply" onclick="event.preventDefault();document.getElementById('modal').classList.remove('hidden')">Apply</a>
+  <script>setTimeout(() => document.getElementById('applyBtn').classList.remove('hidden'), 2500)</script>
   <div id="modal" class="hidden" role="dialog"><h3>Start Your Application</h3><a role="button" href="/autofill">Autofill with Resume</a><a role="button" href="/step/0">Apply Manually</a></div>`;
 const CLOSED = `<!doctype html><meta charset=utf-8><title>Acme</title><p>The page you are looking for doesn't exist.</p>`;
 const SIGNIN = `<!doctype html><meta charset=utf-8><title>Sign In</title><h2>Sign In</h2><form onsubmit="event.preventDefault();fetch('/signin',{method:'POST',body:JSON.stringify({e:document.getElementById('e').value,p:document.getElementById('p').value})}).then(()=>location.href='/step/0')">

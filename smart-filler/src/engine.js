@@ -415,9 +415,10 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     }
     // Not in the form yet: Apply or a guest path. A page header's own controls (a language picker, a search box) don't
     // make it a form: only a step bar, a required field, or other fields with no Apply button left to click do.
+    // Job pages draw their Apply button after the header, so a missing button means "wait", not "this is the form".
     const entry = (s) => pick(s.buttons, GUEST) || pick(s.buttons, APPLY, /adventureButton/);
-    const inForm = (s) => s.step.n || s.fields.some((f) => f.required) || (s.fields.some((f) => f.kind !== 'text') && !entry(s));
-    if (!state.step.n && (pick(state.buttons, GUEST) || !inForm(state))) {
+    const inForm = (s) => s.step.n || s.fields.some((f) => f.required);
+    if (!state.step.n && !ctx.formWithoutApply && (pick(state.buttons, GUEST) || !inForm(state))) {
       let go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
       // Sites built in the browser (Workday) draw the page a few seconds after it loads: wait for it.
       for (let wait = 0; !go && wait < 20; wait++) {
@@ -427,6 +428,8 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
         go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
       }
       if (!go && (state.passwords.length || inForm(state))) continue;
+      // Still no Apply button after waiting, but there are fields: a form with nothing marked required. Fill it.
+      if (!go && state.fields.length) { ctx.formWithoutApply = true; continue; }
       if (!go) return result('failed', 'No application form and no Apply button on the page.');
       // On the job posting itself (its description is on the page): a chance to make the tailored resume.
       if (onJobPage && !ctx.jobPageSeen) {
