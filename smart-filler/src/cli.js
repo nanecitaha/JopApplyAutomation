@@ -4,8 +4,8 @@
 // Fills the application page by page in your Chrome (its own profile, shared with the account creator) and stops at
 // Review. Nothing is submitted unless you pass --submit. A site that wants an account gets one from the account creator,
 // or is signed in to with the account saved for it.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ROOT, loadConfig } from '../../accounts/src/config.js';
 import { createGmail, loadCredentials, waitForVerification } from '../../accounts/src/gmail.js';
@@ -25,10 +25,19 @@ async function fill() {
   if (!url) throw new Error('Give the job or apply page address.');
   const config = loadConfig();
   const app = JSON.parse(readFileSync(resolve(ROOT, 'private', 'config.json'), 'utf8'));
-  const resume = resolve(values.resume || resolve(ROOT, app.backup_resume_path || 'private/resume-backup.pdf'));
+  let resume = resolve(values.resume || resolve(ROOT, app.backup_resume_path || 'private/resume-backup.pdf'));
   if (!existsSync(resume)) throw new Error(`No resume at ${resume}. Pass --resume <file>.`);
   const db = await openDb(config.dbPath);
   const bank = loadBank(db);
+  // Sites show the uploaded file's name to recruiters: send it as First_Last_Resume.pdf, not resume-backup.pdf.
+  const nameOf = (id) => String(bank[id]?.answer || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '');
+  if (nameOf('first_name') && nameOf('last_name')) {
+    const dir = resolve(ROOT, 'data', 'smart-filler', 'upload');
+    mkdirSync(dir, { recursive: true });
+    const named = resolve(dir, `${nameOf('first_name')}_${nameOf('last_name')}_Resume${extname(resume) || '.pdf'}`);
+    copyFileSync(resume, named);
+    resume = named;
+  }
   const api = serverApi(values.server);
   let gmail = null;
   try { gmail = createGmail(loadCredentials(config.gmailFile)); } catch { /* sites that email a code will wait for you */ }
