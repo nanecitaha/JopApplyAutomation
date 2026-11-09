@@ -158,7 +158,8 @@ export function stepPage(n) {
   return `<!doctype html><meta charset=utf-8><title>Acme Careers</title>${css}<main><h2>Senior Engineer</h2>${progress(n)}<h2>${STEPS[n]}</h2>${PAGES[n]()}${footer}</main>${script(n)}`;
 }
 
-const JOB = `<!doctype html><meta charset=utf-8><title>Senior Engineer</title>${css}<h2>Senior Engineer</h2><p>Remote, United States</p>
+// Like OpenLane's, the job page has a language picker in its header: a dropdown that isn't part of any application.
+const JOB = `<!doctype html><meta charset=utf-8><title>Senior Engineer</title>${css}<header>${dropdown('siteLanguage', 'Language', ['English', 'Deutsch'], false, 'English')}</header><h2>Senior Engineer</h2><p>Remote, United States</p>
   <a data-automation-id="adventureButton" role="button" href="/apply" onclick="event.preventDefault();document.getElementById('modal').classList.remove('hidden')">Apply</a>
   <div id="modal" class="hidden" role="dialog"><h3>Start Your Application</h3><a role="button" href="/autofill">Autofill with Resume</a><a role="button" href="/step/0">Apply Manually</a></div>`;
 const CLOSED = `<!doctype html><meta charset=utf-8><title>Acme</title><p>The page you are looking for doesn't exist.</p>`;
