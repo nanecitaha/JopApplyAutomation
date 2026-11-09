@@ -81,7 +81,15 @@ async function fill() {
   const { chromium } = await import('playwright-core');
   const ctx = await chromium.launchPersistentContext(config.profileDir, { channel: 'chrome', headless: values.headless, viewport: { width: 1280, height: 900 } });
   const page = ctx.pages()[0] || (await ctx.newPage());
-  const r = await fillApplication(page, { url, bank, resume, experience, submit: values.submit, signIn,
+  // A copy of every page as filled, for checking what the site kept: data/smart-filler/pages/<run>/<n>-<step>.html
+  const run = `${new Date().toISOString().replace(/[:.]/g, '-')}-${siteKeyOf(url)}`;
+  const pagesDir = resolve(ROOT, 'data', 'smart-filler', 'pages', run);
+  let pageNo = 0;
+  const snapshot = async (label) => {
+    mkdirSync(pagesDir, { recursive: true });
+    writeFileSync(join(pagesDir, `${String(++pageNo).padStart(2, '0')}-${label.replace(/[^\w]+/g, '-')}.html`), await page.content().catch(() => ''));
+  };
+  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, submit: values.submit, signIn,
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
     log: (t) => console.log(`  ${t}`) });

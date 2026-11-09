@@ -375,7 +375,7 @@ async function fillExperience(page, state, ctx) {
 
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
-export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
+export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, snapshot = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   const ctx = { bank, ai, log, resume, experience, tried: new Set(), entryIds: new Set(), step: 0 };
@@ -471,6 +471,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       if (!got.length) break;
     }
     pages.push({ step: label, fields: filled });
+    if (snapshot) await snapshot(label).catch(() => {});
     let blank = state.fields.filter((f) => f.required && !f.value);
     // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank.
     if (blank.length) { await sleep(2000); state = await look(page); blank = state.fields.filter((f) => f.required && !f.value); }
