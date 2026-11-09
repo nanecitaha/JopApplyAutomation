@@ -5,7 +5,7 @@
 // Review. Nothing is submitted unless you pass --submit. A site that wants an account gets one from the account creator,
 // or is signed in to with the account saved for it.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { basename, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ROOT, loadConfig } from '../../accounts/src/config.js';
 import { createGmail, loadCredentials, waitForVerification } from '../../accounts/src/gmail.js';
@@ -20,6 +20,15 @@ const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   resume: { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
 } });
 const [command, url] = positionals;
+
+const post = async (base, path, body) => {
+  try {
+    const r = await fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return await r.json();
+  } catch (e) {
+    return { ok: false, message: `the server at ${base} is not answering` };
+  }
+};
 
 async function fill() {
   if (!url) throw new Error('Give the job or apply page address.');
@@ -89,7 +98,24 @@ async function fill() {
     mkdirSync(pagesDir, { recursive: true });
     writeFileSync(join(pagesDir, `${String(++pageNo).padStart(2, '0')}-${label.replace(/[^\w]+/g, '-')}.html`), await page.content().catch(() => ''));
   };
-  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, submit: values.submit, signIn,
+  // The resume tailored to this job, made by the server from the posting (as the extension does); the backup otherwise.
+  const onJobPage = async (state) => {
+    const jd = await page.evaluate(() => document.body.innerText).catch(() => state.body);
+    const stack = await post(values.server, '/tech-stack', { url, jd });
+    if (!stack.ok) { console.log(`  Resume: backup (${stack.message || 'no tech stack'})`); return null; }
+    const res = await fetch(`${values.server}/tailor`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobUrl: url, techStack: stack.tools, jd, pageTitle: state.title }) });
+    if (!res.ok) { console.log(`  Resume: backup (the server could not make one, HTTP ${res.status})`); return null; }
+    const source = res.headers.get('X-Resume-Source') || 'tailored';
+    const dir = resolve(ROOT, 'data', 'smart-filler', 'upload', run);
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, basename(resume));
+    writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+    const note = res.headers.get('X-Resume-Note') || res.headers.get('X-Resume-Location') || '';
+    console.log(`  Resume: ${source}${source === 'tailored' ? ` for ${stack.tools.slice(0, 8).join(', ')}` : ''}${note ? ` (${note})` : ''}`);
+    return file;
+  };
+  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, submit: values.submit, signIn,
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
     log: (t) => console.log(`  ${t}`) });

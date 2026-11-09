@@ -375,7 +375,7 @@ async function fillExperience(page, state, ctx) {
 
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
-export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, snapshot = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
+export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, snapshot = null, onJobPage = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   const ctx = { bank, ai, log, resume, experience, tried: new Set(), entryIds: new Set(), step: 0 };
@@ -423,6 +423,12 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       }
       if (!go && (state.passwords.length || state.step.n || state.fields.some((f) => f.required))) continue;
       if (!go) return result('failed', 'No application form and no Apply button on the page.');
+      // On the job posting itself (its description is on the page): a chance to make the tailored resume.
+      if (onJobPage && !ctx.jobPageSeen) {
+        ctx.jobPageSeen = true;
+        const made = await onJobPage(state).catch((e) => { log(`Resume: ${e.message}`); return null; });
+        if (made) ctx.resume = made;
+      }
       log(`Opening "${go.label}"`);
       await at(page, go.id).click();
       state = await settle(page, state);

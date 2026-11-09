@@ -175,6 +175,16 @@ test('Work Experience and Education are added from experience.json, one Add per 
   assert.equal(v['work-3-title'], undefined);
 });
 
+test('the resume made on the job page (tailored) is the one uploaded', async () => {
+  const tailored = join(mkdtempSync(join(tmpdir(), 'sf-')), 'Testy_Tester_Resume.pdf');
+  writeFileSync(tailored, '%PDF-1.4 tailored');
+  let seen = '';
+  const { r, log } = await run('/job', { onJobPage: async (state) => { seen = state.body; return tailored; } });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.match(seen, /Senior Engineer/);
+  assert.equal(log.steps[1].resume, 'Testy_Tester_Resume.pdf');
+});
+
 test("a job the skip rules rule out (citizenship, clearance) stops before filling", async () => {
   const { r, log } = await run('/job', { jobCheck: async (qs) => (qs.some((q) => /worked for acme/i.test(q)) ? 'Asks about something you skip' : null) });
   assert.equal(r.status, 'skipped');
