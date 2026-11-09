@@ -13,11 +13,11 @@ import { createAccount } from '../../accounts/src/signup.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
 import { classifyUrl } from '../../finder/src/shared/ats.js';
 import { loadBank, serverApi } from './answers.js';
-import { fillApplication, signInWith } from './engine.js';
+import { DONE, fillApplication, signInWith } from './engine.js';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
-  resume: { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
+  resume: { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
 } });
 const [command, url] = positionals;
 
@@ -30,7 +30,15 @@ const post = async (base, path, body) => {
   }
 };
 
+// Progress for the extension (through the server): { state: running | waiting | done, message, status, reason, ... }.
+const progress = (fields) => {
+  if (!values['status-file']) return;
+  try { writeFileSync(values['status-file'], JSON.stringify({ ...fields, at: new Date().toISOString() })); } catch { /* the run goes on */ }
+};
+const say = (t) => { console.log(`  ${t}`); progress({ state: 'running', message: t.trim() }); };
+
 async function fill() {
+  progress({ state: 'running', message: 'Starting…' });
   if (!url) throw new Error('Give the job or apply page address.');
   const config = loadConfig();
   const app = JSON.parse(readFileSync(resolve(ROOT, 'private', 'config.json'), 'utf8'));
@@ -67,11 +75,11 @@ async function fill() {
         saveAccount(db, { ...where, status: 'needs_human', reason: 'Verify the account with the link in its email.' });
         return { ok: false, reason: `${siteKey} wants the account verified first. Click the link in its email, then run this again (or connect Gmail: node accounts/src/cli.js gmail-setup).` };
       }
-      console.log('  The site wants the account verified: looking in Gmail for its email…');
+      say('The site wants the account verified: looking in Gmail for its email…');
       const since = new Date(new Date(saved.created_at).getTime() - 10 * 60_000);
       const mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: 120_000 });
       if (!mail?.link) return { ok: false, reason: 'No verification email with a link turned up in Gmail.' };
-      console.log(`  Opening the link in "${mail.subject}"`);
+      say(`Opening the link in "${mail.subject}"`);
       await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
       await new Promise((r) => setTimeout(r, 4000));
       saveAccount(db, { ...where, status: 'verified', reason: `Verified with the link in "${mail.subject}".` });
@@ -79,11 +87,11 @@ async function fill() {
       return { ok: true };
     }
     if (!config.email) return { ok: false, reason: 'The site wants an account. Set "accounts": { "email": ... } in private/config.json.' };
-    console.log(`  No account on ${siteKey} yet: creating one.`);
+    say(`No account on ${siteKey} yet: creating one.`);
     const r = await createAccount(page, { url: page.url(), stay: true, email: config.email, profile: profileFromBank(db), acceptTerms: config.acceptTerms,
-      readEmail: gmail && ((o) => waitForVerification(gmail, { ...o, company: values.company || '' })), log: (t) => console.log(`    ${t}`) });
+      readEmail: gmail && ((o) => waitForVerification(gmail, { ...o, company: values.company || '' })), log: say });
     saveAccount(db, { siteKey, site: classifyUrl(url)?.ats ?? null, company: values.company ?? null, email: config.email, password: r.password, status: r.status, reason: r.reason, signupUrl: page.url() });
-    console.log(`  Account: ${r.status}. ${r.reason}`);
+    say(`Account: ${r.status}. ${r.reason}`);
     return ['verified', 'created', 'not_needed'].includes(r.status) ? { ok: true } : { ok: false, status: r.status === 'closed' ? 'closed' : 'needs_human', reason: `Account: ${r.reason}` };
   };
 
@@ -99,26 +107,28 @@ async function fill() {
     writeFileSync(join(pagesDir, `${String(++pageNo).padStart(2, '0')}-${label.replace(/[^\w]+/g, '-')}.html`), await page.content().catch(() => ''));
   };
   // The resume tailored to this job, made by the server from the posting (as the extension does); the backup otherwise.
+  let resumeSource = 'backup';
   const onJobPage = async (state) => {
     const jd = await page.evaluate(() => document.body.innerText).catch(() => state.body);
     const stack = await post(values.server, '/tech-stack', { url, jd });
-    if (!stack.ok) { console.log(`  Resume: backup (${stack.message || 'no tech stack'})`); return null; }
+    if (!stack.ok) { say(`Resume: backup (${stack.message || 'no tech stack'})`); return null; }
     const res = await fetch(`${values.server}/tailor`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jobUrl: url, techStack: stack.tools, jd, pageTitle: state.title }) });
-    if (!res.ok) { console.log(`  Resume: backup (the server could not make one, HTTP ${res.status})`); return null; }
+    if (!res.ok) { say(`Resume: backup (the server could not make one, HTTP ${res.status})`); return null; }
     const source = res.headers.get('X-Resume-Source') || 'tailored';
     const dir = resolve(ROOT, 'data', 'smart-filler', 'upload', run);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, basename(resume));
     writeFileSync(file, Buffer.from(await res.arrayBuffer()));
     const note = res.headers.get('X-Resume-Note') || res.headers.get('X-Resume-Location') || '';
-    console.log(`  Resume: ${source}${source === 'tailored' ? ` for ${stack.tools.slice(0, 8).join(', ')}` : ''}${note ? ` (${note})` : ''}`);
+    resumeSource = source;
+    say(`Resume: ${source}${source === 'tailored' ? ` for ${stack.tools.slice(0, 8).join(', ')}` : ''}${note ? ` (${note})` : ''}`);
     return file;
   };
   const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, submit: values.submit, signIn,
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
-    log: (t) => console.log(`  ${t}`) });
+    log: say });
 
   for (const p of r.pages) {
     console.log(`\n${p.step}`);
@@ -135,10 +145,23 @@ async function fill() {
     console.log(`Screenshot: ${file.replace(/\.json$/, '.png')}`);
     writeFileSync(file.replace(/\.json$/, '.html'), await page.content().catch(() => ''));
   }
+  const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step) };
   if (!values.headless && r.status !== 'submitted') {
     console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
-    await new Promise((done) => { ctx.on('close', done); setTimeout(done, 30 * 60_000); });
+    progress({ state: 'waiting', ...final, message: r.status === 'ready' ? 'Filled to Review. Check it and click Submit in the filler window, or close the window to leave it.' : `Needs you: ${r.reason}` });
+    // Watch the window: a confirmation page means you submitted it; a closed window means you left it.
+    const submitted = await new Promise((done) => {
+      const end = setTimeout(() => done(false), 30 * 60_000);
+      ctx.on('close', () => { clearTimeout(end); done(false); });
+      const watch = setInterval(async () => {
+        const body = await page.evaluate(() => document.body.innerText).catch(() => '');
+        if (DONE.test(body)) { clearInterval(watch); clearTimeout(end); done(true); }
+      }, 2000);
+    });
+    if (submitted) Object.assign(final, { status: 'submitted', reason: 'You submitted it in the filler window.' });
+    else if (r.status === 'ready') Object.assign(final, { status: 'needs_human', reason: 'Filled to Review; the window was closed without submitting.' });
   }
+  progress({ state: 'done', ...final, message: final.reason });
   await ctx.close().catch(() => {});
 }
 
@@ -147,4 +170,4 @@ async function main() {
   console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X]');
 }
 
-main().catch((e) => { console.error(e.message); process.exit(1); });
+main().catch((e) => { console.error(e.message); progress({ state: 'done', status: 'failed', reason: e.message, message: e.message }); process.exit(1); });

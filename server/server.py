@@ -299,7 +299,10 @@ def batch_start():
 @app.route('/batch/next', methods=['POST'])
 def batch_next():
     data = request.json or {}
-    return jsonify(store.next_in_batch(db(), data.get('runId'), 'auto' if data.get('mode') == 'auto' else 'manual'))
+    job = store.next_in_batch(db(), data.get('runId'), 'auto' if data.get('mode') == 'auto' else 'manual')
+    if job.get('done') is False:
+        job['filler'] = filler_for(job.get('applyUrl'))
+    return jsonify(job)
 
 @app.route('/batch/stop', methods=['POST'])
 def batch_stop():
@@ -409,6 +412,98 @@ def tailor():
 @app.route('/test', methods=['GET'])
 def test():
     return jsonify({"status": "success"})
+
+# ---------- the page-by-page filler (smart-filler/) ----------
+# Multi-page sites that need an account (Workday) are filled by smart-filler in its own Chrome window. The extension
+# starts it here and polls for its progress; one run at a time, since it has one browser profile.
+SMART_HOSTS = re.compile(r'\.(myworkdayjobs|myworkdaysite)\.com$', re.I)
+SMART_DIR = os.path.join(ROOT, 'data', 'smart-filler', 'runs')
+SMART_CLI = os.path.join(ROOT, 'smart-filler', 'src', 'cli.js')
+smart_runs = {}  # run id -> Popen
+
+
+def filler_for(url):
+    """'smart' for a site the page-by-page filler handles, 'page' for the extension's own filler."""
+    from urllib.parse import urlparse
+    try:
+        host = urlparse(url or '').hostname or ''
+    except ValueError:
+        host = ''
+    return 'smart' if SMART_HOSTS.search(host) else 'page'
+
+
+def node_path():
+    import shutil
+    for path in (shutil.which('node'), '/opt/homebrew/bin/node', '/usr/local/bin/node'):
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+def smart_running():
+    return next((rid for rid, p in smart_runs.items() if p.poll() is None), None)
+
+
+@app.route('/filler-for', methods=['POST'])
+def which_filler():
+    return jsonify({"filler": filler_for((request.json or {}).get('url', ''))})
+
+
+@app.route('/smart-fill/start', methods=['POST'])
+def smart_fill_start():
+    data = request.json or {}
+    url = data.get('url', '')
+    if not url.startswith('http'):
+        return jsonify({"ok": False, "message": "No job address to fill."})
+    busy = smart_running()
+    if busy:
+        return jsonify({"ok": False, "message": "The page-by-page filler is already filling a job. Finish or close that window first."})
+    node = node_path()
+    if not node:
+        return jsonify({"ok": False, "message": "Node.js was not found, so the page-by-page filler can't run."})
+    run_id = uuid.uuid4().hex[:10]
+    os.makedirs(SMART_DIR, exist_ok=True)
+    status_file = os.path.join(SMART_DIR, f'{run_id}.json')
+    args = [node, SMART_CLI, 'fill', url, '--status-file', status_file, '--server', request.host_url.rstrip('/')]
+    if data.get('company'):
+        args += ['--company', str(data['company'])]
+    log = open(os.path.join(SMART_DIR, f'{run_id}.log'), 'w')
+    # Fill only: the filler stops at Review and you submit in its window. Submitting for you is not offered here.
+    smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    print(f"Page-by-page filler started for {url} (run {run_id})")
+    return jsonify({"ok": True, "id": run_id})
+
+
+@app.route('/smart-fill/<run_id>', methods=['GET'])
+def smart_fill_status(run_id):
+    if not re.fullmatch(r'[0-9a-f]{10}', run_id):
+        return jsonify({"state": "done", "status": "failed", "reason": "Unknown filler run."}), 404
+    status = {}
+    try:
+        with open(os.path.join(SMART_DIR, f'{run_id}.json')) as f:
+            status = json.load(f)
+    except (OSError, ValueError):
+        pass
+    proc = smart_runs.get(run_id)
+    if status.get('state') != 'done' and (proc is None or proc.poll() is not None):
+        tail = ''
+        try:
+            with open(os.path.join(SMART_DIR, f'{run_id}.log')) as f:
+                tail = ' '.join(f.read().strip().splitlines()[-2:])[:300]
+        except OSError:
+            pass
+        status = {**status, "state": "done", "status": status.get('status') or 'failed',
+                  "reason": status.get('reason') or f"The filler stopped unexpectedly. {tail}".strip()}
+    return jsonify(status or {"state": "starting", "message": "Starting…"})
+
+
+@app.route('/smart-fill/<run_id>/stop', methods=['POST'])
+def smart_fill_stop(run_id):
+    proc = smart_runs.get(run_id)
+    if proc and proc.poll() is None:
+        proc.terminate()
+    return jsonify({"ok": True})
+
 
 if __name__ == '__main__':
     # Not 5000 (macOS AirPlay) or 5060 (Chrome blocks it).

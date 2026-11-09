@@ -185,6 +185,12 @@ async function run() {
   $('runBtn').disabled = true;
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const adapter = adapterFor(tab && tab.url);
+    if (adapter) {
+      const outcome = await adapter.apply({ applyUrl: tab.url });
+      status(`${adapter.name}: ${outcome.outcome === 'applied' ? 'submitted.' : outcome.reason || outcome.outcome}`);
+      return;
+    }
     await fillPage(tab);
     status('Done. Review the page, answer anything in red, then submit yourself.');
   } catch (e) {
@@ -520,6 +526,47 @@ async function markApplied() {
   if (r.ok) openedJobUrl = null;
 }
 
+// ---------- adapters: which filler a site gets ----------
+// Most application forms are one page and are filled here, in your tab. Multi-page sites that need an account
+// (Workday) go to the page-by-page filler, which the server runs in its own Chrome window. It stops at Review: you
+// check it and click Submit in that window, and this panel sees the result.
+const ADAPTERS = [
+  { name: 'Page-by-page filler', hosts: /\.(myworkdayjobs|myworkdaysite)\.com$/i, apply: applyWithSmartFiller },
+];
+function adapterFor(url) {
+  let host = '';
+  try { host = new URL(url).hostname; } catch (e) { return null; }
+  return ADAPTERS.find(a => a.hosts.test(host)) || null;
+}
+
+const SMART_OUTCOME = { submitted: 'applied', closed: 'closed', skipped: 'skipped' };
+
+// Runs the page-by-page filler on one job and waits for it. Returns { outcome, reason, submitted }.
+async function applyWithSmartFiller(job) {
+  const start = await jobApi('/smart-fill/start', { url: job.applyUrl, company: job.company || '' });
+  if (!start.ok) return { outcome: 'needs_human', reason: start.message || 'The page-by-page filler could not start.' };
+  const say = t => (batch ? batchMsg : status)(t);
+  manualChoice = null;
+  if (batch) $('batchManual').hidden = false;
+  try {
+    for (;;) {
+      await sleep(2000);
+      if (batch && (batch.stop || manualChoice)) {
+        await jobApi(`/smart-fill/${start.id}/stop`, {});
+        return batch.stop ? { outcome: 'stopped' } : manualChoice;
+      }
+      const s = await jobApi(`/smart-fill/${start.id}`);
+      if (s.message) say(`${job.company ? job.company + ': ' : ''}${s.message}`);
+      if (s.state !== 'done') continue;
+      if (batch) batch.resumeSource = s.resumeSource || null;
+      const outcome = SMART_OUTCOME[s.status] || 'needs_human';
+      return { outcome, reason: outcome === 'applied' ? null : s.reason, submitted: s.status === 'submitted' };
+    }
+  } finally {
+    $('batchManual').hidden = true;
+  }
+}
+
 // ---------- batches ----------
 let batch = null;
 let manualChoice = null; // set by the Applied, Needs me later and Skip buttons
@@ -566,8 +613,15 @@ async function batchLoop() {
     if (job.done !== false) { showBatchEnd(job); return; }
     currentJob = job;
     batchMsg(`${batch.notice ? batch.notice + ' ' : ''}Job ${job.position} of ${job.planned}: ${job.company || ''} - ${job.title} (${job.platform})`);
-    const tab = await openAndWait(batch.tabId, job.applyUrl);
-    const outcome = await applyToCurrent(tab);
+    const adapter = job.filler === 'smart' ? ADAPTERS[0] : adapterFor(job.applyUrl);
+    let outcome;
+    if (adapter) {
+      batchMsg(`Job ${job.position} of ${job.planned}: ${job.company || ''} - ${job.title} goes to the ${adapter.name.toLowerCase()}, in its own window.`);
+      outcome = await adapter.apply(job);
+    } else {
+      const tab = await openAndWait(batch.tabId, job.applyUrl);
+      outcome = await applyToCurrent(tab);
+    }
     if (outcome.outcome === 'stopped') continue; // never sent: stopping the batch puts it back in the queue
     await jobApi(`/applications/${job.applicationId}/finish`, { outcome: outcome.outcome, reason: outcome.reason, answers: batch.answers || [], resumeSource: batch.resumeSource });
     batch.answers = null;

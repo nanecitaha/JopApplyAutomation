@@ -4,6 +4,7 @@ import sqlite3
 import shutil
 import os
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -569,6 +570,51 @@ class Bank(Base):
         self.web.post('/bank/upsert', json={'entries': [], 'deleted': ['a']})
         self.assertEqual(self.web.get('/bank').get_json()['entries'], {})
 
+
+
+class SmartFiller(Base):
+    def test_workday_goes_to_the_page_by_page_filler_and_others_stay_in_the_page(self):
+        self.assertEqual(server.filler_for('https://acme.wd5.myworkdayjobs.com/en-US/careers/job/X_R1'), 'smart')
+        self.assertEqual(server.filler_for('https://job-boards.greenhouse.io/acme/jobs/1'), 'page')
+        self.assertEqual(server.filler_for('https://evil.com/?x=.myworkdayjobs.com'), 'page')
+        self.assertEqual(self.web.post('/filler-for', json={'url': 'https://x.myworkdaysite.com/a'}).get_json()['filler'], 'smart')
+
+    def test_batch_hands_a_workday_job_to_the_page_by_page_filler(self):
+        url = add_job(self.conn, 1, ats='workday')
+        self.conn.execute("UPDATE jobs SET apply_url = 'https://acme.wd5.myworkdayjobs.com/careers/job/X_R1' WHERE url = ?", (url,))
+        self.conn.commit()
+        run = self.web.post('/batch/start', json={'count': 1}).get_json()
+        job = self.web.post('/batch/next', json={'runId': run['runId']}).get_json()
+        self.assertEqual((job['platform'], job['filler']), ('Workday', 'smart'))
+
+    def test_a_run_reports_its_progress_and_its_result(self):
+        fake = os.path.join(TMP, 'fake-filler.js')
+        with open(fake, 'w') as f:
+            f.write("""const fs = require('fs'); const a = process.argv; const file = a[a.indexOf('--status-file') + 1];
+fs.writeFileSync(file, JSON.stringify({ state: 'running', message: 'My Information: filling' }));
+setTimeout(() => fs.writeFileSync(file, JSON.stringify({ state: 'done', status: 'submitted', reason: 'You submitted it.', url: a[3] })), 300);""")
+        with mock.patch.object(server, 'SMART_CLI', fake), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')):
+            start = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/1', 'company': 'Acme'}).get_json()
+            self.assertTrue(start['ok'], start)
+            busy = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/2'}).get_json()
+            self.assertFalse(busy['ok'])  # one run at a time: one browser profile
+            for _ in range(50):
+                s = self.web.get(f"/smart-fill/{start['id']}").get_json()
+                if s.get('state') == 'done':
+                    break
+                time.sleep(0.1)
+            self.assertEqual((s['state'], s['status'], s['url']), ('done', 'submitted', 'https://acme.wd5.myworkdayjobs.com/job/1'))
+
+    def test_a_run_that_dies_is_reported_as_failed(self):
+        fake = os.path.join(TMP, 'dead-filler.js')
+        with open(fake, 'w') as f:
+            f.write("console.log('boom'); process.exit(1);")
+        with mock.patch.object(server, 'SMART_CLI', fake), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')):
+            start = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/3'}).get_json()
+            server.smart_runs[start['id']].wait(10)
+            s = self.web.get(f"/smart-fill/{start['id']}").get_json()
+        self.assertEqual((s['state'], s['status']), ('done', 'failed'))
+        self.assertIn('boom', s['reason'])
 
 
 class ResumeLocation(unittest.TestCase):

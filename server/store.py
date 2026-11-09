@@ -24,8 +24,8 @@ TRACKING_PARAMS = {'gh_src', 'source', 'src', 'ref', 'referrer', 'lever-source',
                    'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'}
 
 # The sites the filler handles well. The finder only supports these, and the queue never offers anything else.
-QUEUE_ATS = ('greenhouse', 'ashby', 'lever')
-PLATFORM_NAMES = {'greenhouse': 'Greenhouse', 'ashby': 'Ashby', 'lever': 'Lever'}
+QUEUE_ATS = ('greenhouse', 'ashby', 'lever', 'workday')
+PLATFORM_NAMES = {'greenhouse': 'Greenhouse', 'ashby': 'Ashby', 'lever': 'Lever', 'workday': 'Workday'}
 JOB_STATUS = {'applied': 'Applied', 'needs_human': 'NeedsHuman', 'unconfirmed': 'Unconfirmed', 'skipped': 'Skipped'}
 OUTCOMES = set(JOB_STATUS) | {'closed'}
 NOT_SENT_REASON = 'The site rejected the form'  # the filler's reason when Submit showed errors (panel.js autoSubmit)

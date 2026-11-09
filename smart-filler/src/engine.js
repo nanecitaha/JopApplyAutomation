@@ -13,7 +13,7 @@ const SUBMIT = /^(submit( application)?|send application)$/i;
 const APPLY = /^(apply( now| for (this )?job)?|continue (my |your )?application)$/i;
 const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account)\b/i;
 const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
-const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
+export const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
 // Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…".
 const OOPS = /something went wrong[\s\S]{0,120}refresh the page|error code:\s*vps\|/i;
 const YES = /^(yes|y|true|on|i agree|agree|checked)$/i;

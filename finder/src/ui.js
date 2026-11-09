@@ -196,7 +196,7 @@ export function applyView(db) {
   const counts = Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS n FROM applications GROUP BY status').all().map((r) => [r.status, r.n]));
   const submitted = (counts.applied ?? 0) + (counts.unconfirmed ?? 0);
   const queueRows = db.prepare(`SELECT j.title, d.description, (d.description IS NOT NULL AND d.description <> '') AS described FROM jobs j LEFT JOIN job_details d ON d.url = j.url
-    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever') AND j.apply_url LIKE 'http%'`).all().filter((r) => titleMatches(settings, r.title) && !ruledOut(settings, r.description));
+    WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply') AND j.ats IN ('greenhouse', 'ashby', 'lever', 'workday') AND j.apply_url LIKE 'http%'`).all().filter((r) => titleMatches(settings, r.title) && !ruledOut(settings, r.description));
   return {
     settings,
     models: AI_MODELS,
