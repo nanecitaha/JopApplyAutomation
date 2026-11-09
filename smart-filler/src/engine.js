@@ -381,7 +381,7 @@ async function fillExperience(page, state, ctx) {
 
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
-export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
+export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   const ctx = { bank, ai, log, resume, experience, tried: new Set(), entryIds: new Set(), step: 0 };
@@ -455,9 +455,13 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       const drawn = (s) => s.buttons.some((b) => NEXT.test(b.label) || SUBMIT.test(b.label) || /pageFooter(Next|Submit)Button/.test(b.auto));
       const shape = (s) => s.fields.map((f) => f.question + f.kind).join('|');
       let last = '';
+      // Stable for three looks in a row (1.5 s): Workday draws a page in waves, the header and Next first, the form
+      // fields a few seconds later, and one quiet moment between waves isn't the end.
+      let calm = 0;
       for (let wait = 0; wait < 60; wait++) {
         if (state.passwords.length || OOPS.test(state.body)) break;
-        if (drawn(state) && shape(state) === last && (state.fields.length || wait >= 16)) break;
+        calm = drawn(state) && shape(state) === last ? calm + 1 : 0;
+        if (calm >= 3 && (state.fields.some((f) => f.question) || wait >= 16)) break;
         last = drawn(state) ? shape(state) : '';
         await sleep(500);
         state = await look(page);
@@ -484,12 +488,15 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     // Jobs and schools first: their Add buttons bring up fields the rest of the page shouldn't guess at.
     const entries = await fillExperience(page, state, ctx);
     if (entries.length) { filled.push(...entries); state = await look(page); }
-    for (let round = 0; round < 3; round++) {
+    // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
+    // empty fields that haven't been tried yet.
+    const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(f.id) && !ctx.tried.has(`${s.step.n}:${f.question}`));
+    for (let round = 0; round < 4; round++) {
       const got = await fillPage(page, state, ctx);
       filled.push(...got);
       await sleep(500);
       state = await look(page);
-      if (!got.length) break;
+      if (!untried(state)) { await sleep(1500); state = await look(page); if (!untried(state)) break; }
     }
     pages.push({ step: label, fields: filled });
     if (snapshot) await snapshot(label).catch(() => {});
@@ -499,6 +506,8 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
     // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
     // and the only place the engine ever clicks Submit.
+    // Dry run (tests and probes): fill the first form page, then stop before anything is sent.
+    if (dryRun) return result('dry_run', `${label}: filled; stopped before Next (dry run).`);
     if (lastStep || (send && !next)) {
       if (!send) return result('needs_human', `${label}: the last step has no Submit button.`);
       if (!submit) return result('ready', 'Filled every page; stopped at Review without submitting.');

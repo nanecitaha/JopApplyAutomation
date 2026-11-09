@@ -155,7 +155,12 @@ if (submit) submit.onclick = async () => { await fetch('/submit', { method: 'POS
 export function stepPage(n) {
   const footer = n === 5 ? '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterNextButton">Submit</button>'
     : '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterNextButton">Next</button>';
-  return `<!doctype html><meta charset=utf-8><title>Acme Careers</title>${css}<main><h2>Senior Engineer</h2>${progress(n)}<h2>${STEPS[n]}</h2>${PAGES[n]()}${footer}</main>${script(n)}`;
+  // Like Workday (OpenLane), My Information comes in two waves: an unlabeled language picker and the buttons first, the
+  // form fields 2.5 seconds later.
+  const body = n === 0
+    ? `<header><button aria-haspopup="listbox" type="button" id="lang" aria-label="">English</button><ul role="listbox" class="popup hidden" data-for="lang"><li role="option">English</li></ul></header><div id="wave" class="hidden">${PAGES[n]()}</div><script>setTimeout(() => document.getElementById('wave').classList.remove('hidden'), 2500)</script>`
+    : PAGES[n]();
+  return `<!doctype html><meta charset=utf-8><title>Acme Careers</title>${css}<main><h2>Senior Engineer</h2>${progress(n)}<h2>${STEPS[n]}</h2>${body}${footer}</main>${script(n)}`;
 }
 
 // Like OpenLane's, the job page has a language picker in its header: a dropdown that isn't part of any application.

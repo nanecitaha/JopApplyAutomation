@@ -39,9 +39,12 @@ export function bankAnswer(field, entries) {
   // A non-exact match whose answer isn't one of the choices is most likely a different question.
   if (m && m.kind !== 'exact' && CHOICE.has(field.kind) && options.length && m.entry.answer &&
     !String(m.entry.answer).split(/\s*;\s*/).every((part) => M.bestOption(options, part, m.entry.hints) >= 0)) m = null;
+  // Some fields look like a better-known one but must never take its answer: a phone extension isn't the phone number.
+  if (m && m.kind !== 'exact' && EXACT_ONLY.test(q)) m = null;
   if (m && m.entry.answer) return { answer: m.entry.answer, hints: m.entry.hints || [], source: 'bank', kind: m.kind, matched: m.entry.q };
   return null;
 }
+const EXACT_ONLY = /\bextension\b|\bext\.?$|middle name|address line 2|suffix|alternate (phone|email)|secondary (phone|email)/i;
 
 const AI_KIND = { listbox: 'select', multiselect: 'combo', checkgroup: 'checkbox', textarea: 'textarea', text: 'text', select: 'select', radio: 'radio', checkbox: 'checkbox' };
 
