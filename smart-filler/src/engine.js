@@ -88,12 +88,16 @@ async function put(page, field, answer, hints = [], alts = []) {
       if (YES.test(String(answer).trim())) await tick(page, field.id);
       return true;
     case 'date': {
-      const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(String(answer).trim());
-      if (!m) return false;
+      // MM/DD/YYYY, MM/YYYY (work history) or YYYY (school years).
+      const a = String(answer).trim();
+      const full = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(a);
+      const month = /^(\d{1,2})[/.-](\d{4})$/.exec(a);
+      const digits = full ? full[1].padStart(2, '0') + full[2].padStart(2, '0') + full[3] : month ? month[1].padStart(2, '0') + month[2] : /^\d{4}$/.test(a) ? a : '';
+      if (!digits) return false;
       // The real inputs can be zero-size under a drawn MM/DD/YYYY: click the drawn section, then focus the month.
       await el.evaluate((e) => { (e.parentElement || e).click(); e.focus(); });
       await sleep(200);
-      await page.keyboard.type(m[1].padStart(2, '0') + m[2].padStart(2, '0') + m[3], { delay: 60 });
+      await page.keyboard.type(digits, { delay: 60 });
       await page.keyboard.press('Tab');
       return true;
     }
@@ -176,7 +180,7 @@ async function fillPage(page, state, ctx) {
   const forAi = [];
   for (const field of state.fields) {
     if (field.value || field.kind === 'file') continue;
-    if (ctx.tried.has(`${state.step.n}:${field.question}`)) continue;
+    if (ctx.entryIds.has(field.id) || ctx.tried.has(`${state.step.n}:${field.question}`)) continue;
     ctx.tried.add(`${state.step.n}:${field.question}`);
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
     const a = bankAnswer(field, ctx.bank);
@@ -282,12 +286,99 @@ export async function signInWith(page, state, email, password) {
   return { ok: true };
 }
 
+// ---------- Work Experience and Education ("Add" sections) ----------
+// Finds the Add button that belongs to a section ("Work Experience", "Education"): the first Add / Add Another
+// button after the section's heading and before the next heading.
+const addButtonOf = (page, title) => page.evaluate((title) => {
+  const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+  const heads = [...document.querySelectorAll('h1, h2, h3, h4, h5, legend, [role="heading"]')];
+  const head = heads.find((h) => clean(h.innerText).toLowerCase() === title.toLowerCase());
+  if (!head) return null;
+  const nextHead = heads.find((h) => head.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING && h !== head && !/^\S+ \d+$/.test(clean(h.innerText)) && !h.closest('[role="group"]') && !(head.parentElement && head.parentElement.contains(h) && /\d+$/.test(clean(h.innerText))));
+  for (const b of document.querySelectorAll('button, [role="button"]')) {
+    if (!(head.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+    if (nextHead && !(b.compareDocumentPosition(nextHead) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+    const label = clean(b.innerText || b.getAttribute('aria-label'));
+    if (/^add( another)?$/i.test(label) || new RegExp('^add (another )?' + title + '$', 'i').test(clean(b.getAttribute('aria-label')))) {
+      const root = document.documentElement;
+      let n = Number(root.dataset.sfN || 0);
+      if (!b.dataset.sf) { b.dataset.sf = String(++n); root.dataset.sfN = String(n); }
+      return b.dataset.sf;
+    }
+  }
+  return null;
+}, title);
+
+// Which part of an entry a field is, by its label.
+const WORK_PARTS = [
+  ['title', /job title|^title|position/i], ['company', /company|employer/i], ['location', /location|city/i],
+  ['current', /currently work|current(ly)? (job|employ|position)|i work here/i], ['from', /^from|start/i], ['to', /^to$|^to\b|end date/i],
+  ['description', /description|responsibilit|duties|summary/i],
+];
+const SCHOOL_PARTS = [
+  ['school', /school|university|college|institution/i], ['degree', /degree/i], ['field', /field of study|major|discipline/i],
+  ['gpa', /gpa|grade average|overall result/i], ['from', /^from|first year|start/i], ['to', /^to$|^to\b|last year|end|graduat/i],
+];
+const DEGREE_NAMES = { bachelor: ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's", 'Bachelor of Science', 'Bachelors', 'BS', 'B.S.', 'Undergraduate'],
+  master: ["Master's Degree", 'Masters Degree', "Master's", 'Master of Science', 'Masters', 'MS', 'M.S.'] };
+
+// Adds one entry per job or school that the page doesn't have yet, and fills each from experience.json.
+async function addEntries(page, ctx, title, items, parts) {
+  const done = [];
+  for (const item of items) {
+    const add = await addButtonOf(page, title);
+    if (!add) break;
+    const before = new Set((await look(page)).fields.map((f) => f.id));
+    await press(page, add);
+    let fresh = [];
+    for (let i = 0; i < 12 && !fresh.length; i++) { await sleep(400); fresh = (await look(page)).fields.filter((f) => !before.has(f.id)); }
+    if (!fresh.length) { done.push({ question: `${title}: Add`, status: 'failed', reason: 'Clicking Add showed no new fields.', required: false }); break; }
+    await sleep(500);
+    fresh = (await look(page)).fields.filter((f) => !before.has(f.id));
+    const name = item.company || item.school || title;
+    for (const field of fresh) {
+      ctx.tried.add(`${ctx.step}:${field.question}`);
+      ctx.entryIds.add(field.id);
+      const part = (parts.find(([, re]) => re.test(field.question)) || [])[0];
+      let answer = part ? item[part] : undefined;
+      if (part === 'current') {
+        if (item.current) { await tick(page, field.id); done.push({ question: `${name}: ${field.question}`, answer: 'Yes', source: 'experience', status: 'filled', required: field.required }); }
+        continue;
+      }
+      if (part === 'to' && item.current) continue;
+      if (answer === undefined || answer === null || answer === '') {
+        done.push({ question: `${name}: ${field.question}`, status: 'left', reason: 'Not in experience.json.', required: field.required });
+        continue;
+      }
+      const alts = part === 'degree' ? DEGREE_NAMES[/master/i.test(answer) ? 'master' : 'bachelor'] : [];
+      if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
+      const ok = await put(page, field, answer, [], alts).catch(() => false);
+      done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : 'failed', required: field.required });
+    }
+  }
+  return done;
+}
+
+// Fills the Work Experience and Education sections of a page, once, if they're empty.
+async function fillExperience(page, state, ctx) {
+  const exp = ctx.experience;
+  if (!exp || ctx.experienceDone) return [];
+  const has = (re) => re.test(state.body);
+  if (!has(/work experience|education/i)) return [];
+  const already = (re) => state.fields.some((f) => re.test(f.question) && f.value);
+  const done = [];
+  if (exp.jobs?.length && !already(/job title/i)) done.push(...await addEntries(page, ctx, 'Work Experience', exp.jobs, WORK_PARTS));
+  if (exp.education?.length && !already(/school|university/i)) done.push(...await addEntries(page, ctx, 'Education', exp.education, SCHOOL_PARTS));
+  if (done.length) ctx.experienceDone = true;
+  return done;
+}
+
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
-export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
+export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
-  const ctx = { bank, ai, log, resume, tried: new Set() };
+  const ctx = { bank, ai, log, resume, experience, tried: new Set(), entryIds: new Set(), step: 0 };
   const pages = [];
   const result = (status, reason) => ({ status, reason, pages, url: page.url() });
   let stuck = 0;
@@ -368,6 +459,10 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     log(`${label}: filling`);
     // Answers can make new questions appear ("If yes, explain"): fill again until nothing new shows up.
     const filled = [];
+    ctx.step = state.step.n;
+    // Jobs and schools first: their Add buttons bring up fields the rest of the page shouldn't guess at.
+    const entries = await fillExperience(page, state, ctx);
+    if (entries.length) { filled.push(...entries); state = await look(page); }
     for (let round = 0; round < 3; round++) {
       const got = await fillPage(page, state, ctx);
       filled.push(...got);

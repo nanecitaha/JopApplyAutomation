@@ -150,6 +150,31 @@ test("Workday's 'Something went wrong, please refresh' page is reloaded, then fi
   assert.equal(log.oops, 2);
 });
 
+test('Work Experience and Education are added from experience.json, one Add per job and school', async () => {
+  const experience = {
+    jobs: [
+      { title: 'Senior Software Engineer', company: 'Acme', location: 'Remote', from: '07/2023', current: true, description: 'Built things.' },
+      { title: 'Developer', company: 'Beta Co', location: 'Chicago, IL', from: '02/2022', to: '07/2023', description: 'Built more things.' },
+    ],
+    education: [{ school: 'Test University', degree: "Bachelor's", field: 'Computer Science' }],
+  };
+  const { r, log } = await run('/job', { experience });
+  assert.equal(r.status, 'ready', r.reason);
+  const v = log.steps[1];
+  assert.equal(v['work-1-title'], 'Senior Software Engineer');
+  assert.equal(v['work-1-company'], 'Acme');
+  assert.equal(v['work-1-current'], true);
+  assert.equal(v['work-1-from'], '07/2023');
+  assert.equal(v['work-1-to'], '');
+  assert.equal(v['work-2-company'], 'Beta Co');
+  assert.equal(v['work-2-to'], '07/2023');
+  assert.equal(v['work-2-desc'], 'Built more things.');
+  assert.equal(v['edu-1-school'], 'Test University');
+  assert.equal(v['edu-1-degree'], "Bachelor's Degree");
+  assert.equal(v['edu-1-field'], 'Computer Science');
+  assert.equal(v['work-3-title'], undefined);
+});
+
 test("a job the skip rules rule out (citizenship, clearance) stops before filling", async () => {
   const { r, log } = await run('/job', { jobCheck: async (qs) => (qs.some((q) => /worked for acme/i.test(q)) ? 'Asks about something you skip' : null) });
   assert.equal(r.status, 'skipped');

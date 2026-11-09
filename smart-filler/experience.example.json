@@ -1,0 +1,29 @@
+{
+  "jobs": [
+    {
+      "title": "Software Engineer",
+      "company": "Acme Corp",
+      "location": "Chicago, IL",
+      "from": "07/2023",
+      "current": true,
+      "description": "What you did, one line per point."
+    },
+    {
+      "title": "Developer",
+      "company": "Example Inc",
+      "location": "Remote",
+      "from": "02/2021",
+      "to": "07/2023",
+      "description": "..."
+    }
+  ],
+  "education": [
+    {
+      "school": "Example University",
+      "degree": "Bachelor's",
+      "field": "Computer Science",
+      "from": "",
+      "to": ""
+    }
+  ]
+}

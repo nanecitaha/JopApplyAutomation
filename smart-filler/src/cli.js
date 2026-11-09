@@ -39,6 +39,10 @@ async function fill() {
     resume = named;
   }
   const api = serverApi(values.server);
+  // Jobs and schools for Work Experience / Education: private/experience.json (see smart-filler/experience.example.json).
+  const expFile = resolve(ROOT, 'private', 'experience.json');
+  const experience = existsSync(expFile) ? JSON.parse(readFileSync(expFile, 'utf8')) : null;
+  if (!experience) console.log('  No private/experience.json: Work Experience and Education will be left for you.');
   let gmail = null;
   try { gmail = createGmail(loadCredentials(config.gmailFile)); } catch { /* sites that email a code will wait for you */ }
 
@@ -77,7 +81,7 @@ async function fill() {
   const { chromium } = await import('playwright-core');
   const ctx = await chromium.launchPersistentContext(config.profileDir, { channel: 'chrome', headless: values.headless, viewport: { width: 1280, height: 900 } });
   const page = ctx.pages()[0] || (await ctx.newPage());
-  const r = await fillApplication(page, { url, bank, resume, submit: values.submit, signIn,
+  const r = await fillApplication(page, { url, bank, resume, experience, submit: values.submit, signIn,
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
     log: (t) => console.log(`  ${t}`) });

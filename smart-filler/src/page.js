@@ -49,6 +49,9 @@ export function readPage() {
   for (const wrap of document.querySelectorAll('[data-automation-id="dateInputWrapper"], [role="group"]')) {
     const parts = [...wrap.querySelectorAll('input[role="spinbutton"], input[data-automation-id^="dateSection"]')];
     if (!parts.length || !parts.some((p) => /month|day|year/i.test((p.getAttribute('aria-label') || '') + (p.getAttribute('data-automation-id') || '')))) continue;
+    // A group that holds a whole entry (a job: title, company, dates) is not itself a date.
+    if (wrap.querySelector('input:not([role="spinbutton"]):not([data-automation-id^="dateSection"]), textarea, select, button[aria-haspopup="listbox"]')) continue;
+    if (wrap.getAttribute('data-automation-id') !== 'dateInputWrapper' && wrap.querySelector('[data-automation-id="dateInputWrapper"]')) continue;
     if (!present(wrap)) continue;
     parts.forEach((p) => dateParts.add(p));
     const field = wrap.closest('[data-automation-id^="formField-"]') || wrap.parentElement;

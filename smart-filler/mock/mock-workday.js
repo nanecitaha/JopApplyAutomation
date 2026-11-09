@@ -43,7 +43,9 @@ const PAGES = [
     + text('addressLine1', 'Address Line 1') + text('city', 'City', true)
     + dropdown('countryRegion', 'State', ['Alabama', 'Arizona', 'California', 'Texas'], true) + text('postalCode', 'Postal Code')
     + text('email', 'Email', true) + dropdown('phoneType', 'Phone Device Type', ['Home', 'Mobile'], true, 'Mobile') + text('phoneNumber', 'Phone Number', true, 'tel'),
-  () => `<h3>Work Experience</h3><button type="button" data-automation-id="add-button">Add</button>` + upload() + text('linkedin', 'LinkedIn'),
+  () => `<h3>Work Experience</h3><div id="work"></div><button type="button" data-automation-id="add-button" aria-label="Add Work Experience" onclick="addWork()">Add</button>`
+    + `<h3>Education</h3><div id="edu"></div><button type="button" data-automation-id="add-button" aria-label="Add Education" onclick="addEdu()">Add</button>`
+    + upload() + text('linkedin', 'LinkedIn'),
   () => dropdown('auth', 'Are you legally authorized to work in the United States?', ['Yes', 'No'], true)
     + dropdown('sponsor', 'Will you now or in the future require sponsorship for employment visa status?', ['Yes', 'No'], true)
     + dropdown('heard2', 'Where did you learn about this position?', ['Employee Referral', 'Career Site', 'Other'], true)
@@ -61,8 +63,30 @@ const PAGES = [
   () => '<h3>Review</h3><p>Please review your application.</p>',
 ];
 
+// Workday's month/year date (work history).
+const monthYear = (id, label, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
+  <div id="${id}" name="${id}" role="group" data-automation-id="dateInputWrapper" aria-required="${r}">${['Month', 'Year'].map((p) => `<input role="spinbutton" aria-label="${p}" data-automation-id="dateSection${p}-input" aria-required="${r}" size="4" value="">`).join('/')}</div></fieldset></div>`;
+const workBlock = (k) => `<div role="group" aria-labelledby="work-${k}-h"><h4 id="work-${k}-h">Work Experience ${k}</h4>${text(`work-${k}-title`, 'Job Title', true)}${text(`work-${k}-company`, 'Company', true)}${text(`work-${k}-location`, 'Location')}${check(`work-${k}-current`, 'I currently work here')}${monthYear(`work-${k}-from`, 'From', true)}${monthYear(`work-${k}-to`, 'To')}${area(`work-${k}-desc`, 'Role Description')}</div>`;
+const eduBlock = (k) => `<div role="group" aria-labelledby="edu-${k}-h"><h4 id="edu-${k}-h">Education ${k}</h4>${text(`edu-${k}-school`, 'School or University', true)}${dropdown(`edu-${k}-degree`, 'Degree', ['High School', "Bachelor's Degree", "Master's Degree"], true)}${text(`edu-${k}-field`, 'Field of Study')}</div>`;
+
 const script = (n) => `<script>
 const $ = (s, r = document) => r.querySelector(s);
+const workBlock = ${workBlock.toString()};
+const eduBlock = ${eduBlock.toString()};
+const text = ${text.toString()}, area = ${area.toString()}, check = ${check.toString()}, monthYear = ${monthYear.toString()}, dropdown = ${dropdown.toString()}, req = ${req.toString()};
+function addWork() { const w = $('#work'); w.insertAdjacentHTML('beforeend', workBlock(w.children.length + 1)); bind(w.lastElementChild); $('[aria-label="Add Work Experience"]').textContent = 'Add Another'; }
+function addEdu() { const e = $('#edu'); e.insertAdjacentHTML('beforeend', eduBlock(e.children.length + 1)); bind(e.lastElementChild); $('[aria-label="Add Education"]').textContent = 'Add Another'; }
+function bind(root) {
+  root.querySelectorAll('button[aria-haspopup=listbox]').forEach((b) => {
+    const pop = $('ul[data-for="' + b.id + '"]');
+    b.onclick = () => pop.classList.toggle('hidden');
+    pop.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => { const v = o.textContent === 'Select One' ? '' : o.textContent; b.textContent = o.textContent; b.dataset.value = v; pop.classList.add('hidden'); });
+  });
+  root.querySelectorAll('[data-automation-id=dateInputWrapper]').forEach((w) => {
+    const parts = [...w.querySelectorAll('input')];
+    parts.forEach((p, i) => p.oninput = () => { if (p.value.length >= (/Year/.test(p.getAttribute('aria-label')) ? 4 : 2) && parts[i + 1]) parts[i + 1].focus(); });
+  });
+}
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('.popup').forEach((p) => p.classList.add('hidden')); });
 document.querySelectorAll('button[aria-haspopup=listbox]').forEach((b) => {
   const pop = $('ul[data-for="' + b.id + '"]');
