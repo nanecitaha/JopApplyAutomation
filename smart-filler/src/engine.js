@@ -69,7 +69,11 @@ async function tick(page, id) {
 }
 
 // Puts one answer into one field. Returns true when the field now holds it.
+// Told which field is being filled, so a slow one can be named (the CLI shows it after a few seconds).
+let tracer = () => {};
+
 async function put(page, field, answer, hints = [], alts = []) {
+  tracer(field.question);
   const el = at(page, field.id);
   switch (field.kind) {
     case 'text':
@@ -377,10 +381,12 @@ async function fillExperience(page, state, ctx) {
 
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
-export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, snapshot = null, onJobPage = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
+export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15 }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   const ctx = { bank, ai, log, resume, experience, tried: new Set(), entryIds: new Set(), step: 0 };
+  let stepLabel = '';
+  tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
   const pages = [];
   const result = (status, reason) => ({ status, reason, pages, url: page.url() });
   let stuck = 0;
@@ -460,6 +466,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     // Password boxes that showed up while waiting: this step is the account step (Workday draws it late).
     if (state.passwords.length || OOPS.test(state.body)) continue;
     const label = state.step.name || `page ${turn + 1}`;
+    stepLabel = label;
     if (jobCheck) {
       const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
       if (skip) return result('skipped', skip);

@@ -100,6 +100,15 @@ async function fill() {
   const { chromium } = await import('playwright-core');
   const ctx = await chromium.launchPersistentContext(config.profileDir, { channel: 'chrome', headless: values.headless, viewport: { width: 1280, height: 900 } });
   const page = ctx.pages()[0] || (await ctx.newPage());
+  // A field that doesn't respond (Workday redraws them) is given up on after 5 seconds, not Playwright's 30: it's
+  // marked failed and the run moves on. Page loads keep their longer limit.
+  page.setDefaultTimeout(5000);
+  page.setDefaultNavigationTimeout(30000);
+  // The field being filled goes to the progress file; the terminal names it only if it takes more than 3 seconds.
+  let onField = null;
+  let fieldSince = 0;
+  const trace = (label) => { onField = label; fieldSince = Date.now(); progress({ state: 'running', message: label }); };
+  setInterval(() => { if (onField && Date.now() - fieldSince > 3000) { console.log(`  … slow: ${onField}`); onField = null; } }, 1000).unref();
   // A copy of every page as filled, for checking what the site kept: data/smart-filler/pages/<run>/<n>-<step>.html
   const run = `${new Date().toISOString().replace(/[:.]/g, '-')}-${siteKeyOf(url)}`;
   const pagesDir = resolve(reportsDir, 'pages', run);
@@ -127,7 +136,7 @@ async function fill() {
     say(`Resume: ${source}${source === 'tailored' ? ` for ${stack.tools.slice(0, 8).join(', ')}` : ''}${note ? ` (${note})` : ''}`);
     return file;
   };
-  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, submit: values.submit, signIn,
+  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, submit: values.submit, signIn,
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
     log: say });
