@@ -43,7 +43,10 @@ const PAGES = [
     + text('addressLine1', 'Address Line 1') + text('city', 'City', true)
     + dropdown('countryRegion', 'State', ['Alabama', 'Arizona', 'California', 'Texas'], true) + text('postalCode', 'Postal Code')
     + text('email', 'Email', true) + dropdown('phoneType', 'Phone Device Type', ['Home', 'Mobile'], true, 'Mobile') + text('phoneNumber', 'Phone Number', true, 'tel'),
-  () => `<h3>Work Experience</h3><div id="work"></div><button type="button" data-automation-id="add-button" aria-label="Add Work Experience" onclick="addWork()">Add</button>`
+  (o = {}) => (o.jobBlock
+    // Buildertrend's way: the section is "Add a Job" and already shows one empty job box.
+    ? `<h3>Add a Job</h3><div id="work">${workBlock(1)}</div><button type="button" data-automation-id="add-button" aria-label="Add Work Experience" onclick="addWork()">Add Another</button>`
+    : `<h3>Work Experience</h3><div id="work"></div><button type="button" data-automation-id="add-button" aria-label="Add Work Experience" onclick="addWork()">Add</button>`)
     + `<h3>Education</h3><div id="edu"></div><button type="button" data-automation-id="add-button" aria-label="Add Education" onclick="addEdu()">Add</button>`
     + upload() + text('linkedin', 'LinkedIn'),
   () => dropdown('auth', 'Are you legally authorized to work in the United States?', ['Yes', 'No'], true)
@@ -69,7 +72,7 @@ const monthYear = (id, label, r = false) => `<div data-automation-id="formField-
 const workBlock = (k) => `<div role="group" aria-labelledby="work-${k}-h"><h4 id="work-${k}-h">Work Experience ${k}</h4>${text(`work-${k}-title`, 'Job Title', true)}${text(`work-${k}-company`, 'Company', true)}${text(`work-${k}-location`, 'Location')}${check(`work-${k}-current`, 'I currently work here')}${monthYear(`work-${k}-from`, 'From', true)}${monthYear(`work-${k}-to`, 'To')}${area(`work-${k}-desc`, 'Role Description')}</div>`;
 const eduBlock = (k) => `<div role="group" aria-labelledby="edu-${k}-h"><h4 id="edu-${k}-h">Education ${k}</h4>${text(`edu-${k}-school`, 'School or University', true)}${dropdown(`edu-${k}-degree`, 'Degree', ['High School', "Bachelor's Degree", "Master's Degree"], true)}${text(`edu-${k}-field`, 'Field of Study')}</div>`;
 
-const script = (n) => `<script>
+const script = (n, base = '') => `<script>
 const $ = (s, r = document) => r.querySelector(s);
 const workBlock = ${workBlock.toString()};
 const eduBlock = ${eduBlock.toString()};
@@ -147,20 +150,20 @@ async function go(path) {
 }
 // Like Workday, Review's Submit button has the Next button's automation id.
 const next = ${n} < 5 && $('[data-automation-id=pageFooterNextButton]');
-if (next) next.onclick = () => go('/step/${n + 1}');
+if (next) next.onclick = () => go('${base}/step/${n + 1}');
 const submit = ${n} === 5 && $('[data-automation-id=pageFooterNextButton]');
 if (submit) submit.onclick = async () => { await fetch('/submit', { method: 'POST', body: '{}' }); location.href = '/done'; };
 </script>`;
 
-export function stepPage(n) {
+export function stepPage(n, o = {}) {
   const footer = n === 5 ? '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterNextButton">Submit</button>'
     : '<button type="button" data-automation-id="pageFooterBackButton">Back</button><button type="button" data-automation-id="pageFooterNextButton">Next</button>';
   // Like Workday (OpenLane), My Information comes in two waves: an unlabeled language picker and the buttons first, the
   // form fields 2.5 seconds later.
   const body = n === 0
-    ? `<header><button aria-haspopup="listbox" type="button" id="lang" aria-label="">English</button><ul role="listbox" class="popup hidden" data-for="lang"><li role="option">English</li></ul></header><div id="wave" class="hidden">${PAGES[n]()}</div><script>setTimeout(() => document.getElementById('wave').classList.remove('hidden'), 2500)</script>`
-    : PAGES[n]();
-  return `<!doctype html><meta charset=utf-8><title>Acme Careers</title>${css}<main><h2>Senior Engineer</h2>${progress(n)}<h2>${STEPS[n]}</h2>${body}${footer}</main>${script(n)}`;
+    ? `<header><button aria-haspopup="listbox" type="button" id="lang" aria-label="">English</button><ul role="listbox" class="popup hidden" data-for="lang"><li role="option">English</li></ul></header><div id="wave" class="hidden">${PAGES[n](o)}</div><script>setTimeout(() => document.getElementById('wave').classList.remove('hidden'), 2500)</script>`
+    : PAGES[n](o);
+  return `<!doctype html><meta charset=utf-8><title>Acme Careers</title>${css}<main><h2>Senior Engineer</h2>${progress(n)}<h2>${STEPS[n]}</h2>${body}${footer}</main>${script(n, o.base || '')}`;
 }
 
 // Like OpenLane's, the job page has a language picker in its header: a dropdown that isn't part of any application.
@@ -222,6 +225,10 @@ export function startMock() {
     if (url.pathname === '/done') return res.end('<!doctype html><meta charset=utf-8><h2>Application Submitted</h2><p>Thank you for applying.</p>');
     const m = /^\/step\/(\d)$/.exec(url.pathname);
     if (m) return res.end(stepPage(Number(m[1])));
+    // The same application laid out like Buildertrend's ("Add a Job" with one empty box shown).
+    if (url.pathname === '/job-b') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/b/step/0">Apply Manually'));
+    const b = /^\/b\/step\/(\d)$/.exec(url.pathname);
+    if (b) return res.end(stepPage(Number(b[1]), { jobBlock: true, base: '/b' }));
     res.statusCode = 404;
     res.end('not found');
   });

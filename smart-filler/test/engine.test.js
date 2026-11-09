@@ -175,6 +175,23 @@ test('Work Experience and Education are added from experience.json, one Add per 
   assert.equal(v['work-3-title'], undefined);
 });
 
+test("an 'Add a Job' section that already shows an empty box gets the first job there, then Add for the rest", async () => {
+  const experience = { jobs: [
+    { title: 'Senior Software Engineer', company: 'Acme', location: 'Remote', from: '07/2023', current: true, description: 'Built things.' },
+    { title: 'Developer', company: 'Beta Co', location: 'Chicago, IL', from: '02/2022', to: '07/2023', description: 'Built more things.' },
+  ], education: [{ school: 'Test University', degree: "Bachelor's", field: 'Computer Science' }] };
+  const { r, log } = await run('/job-b', { experience });
+  assert.equal(r.status, 'ready', r.reason);
+  const v = log.steps[1];
+  assert.equal(v['work-1-title'], 'Senior Software Engineer');
+  assert.equal(v['work-1-company'], 'Acme');
+  assert.equal(v['work-1-from'], '07/2023');
+  assert.equal(v['work-2-company'], 'Beta Co');
+  assert.equal(v['work-2-to'], '07/2023');
+  assert.equal(v['work-3-title'], undefined);
+  assert.equal(v['edu-1-school'], 'Test University');
+});
+
 test('the resume made on the job page (tailored) is the one uploaded', async () => {
   const tailored = join(mkdtempSync(join(tmpdir(), 'sf-')), 'Testy_Tester_Resume.pdf');
   writeFileSync(tailored, '%PDF-1.4 tailored');

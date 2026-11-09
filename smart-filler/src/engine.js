@@ -184,7 +184,7 @@ async function fillPage(page, state, ctx) {
   const forAi = [];
   for (const field of state.fields) {
     if (field.value || field.kind === 'file') continue;
-    if (ctx.entryIds.has(field.id) || ctx.tried.has(`${state.step.n}:${field.question}`)) continue;
+    if (ctx.entryIds.has(`${state.step.n}:${field.id}`) || ctx.tried.has(`${state.step.n}:${field.question}`)) continue;
     ctx.tried.add(`${state.step.n}:${field.question}`);
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
     const a = bankAnswer(field, ctx.bank);
@@ -295,10 +295,11 @@ export async function signInWith(page, state, email, password) {
 // ---------- Work Experience and Education ("Add" sections) ----------
 // Finds the Add button that belongs to a section ("Work Experience", "Education"): the first Add / Add Another
 // button after the section's heading and before the next heading.
-const addButtonOf = (page, title) => page.evaluate((title) => {
+const addButtonOf = (page, titles) => page.evaluate((titles) => {
   const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
   const heads = [...document.querySelectorAll('h1, h2, h3, h4, h5, legend, [role="heading"]')];
-  const head = heads.find((h) => clean(h.innerText).toLowerCase() === title.toLowerCase());
+  let title = '';
+  const head = heads.find((h) => (title = titles.find((t) => clean(h.innerText).toLowerCase() === t.toLowerCase())));
   if (!head) return null;
   const nextHead = heads.find((h) => head.compareDocumentPosition(h) & Node.DOCUMENT_POSITION_FOLLOWING && h !== head && !/^\S+ \d+$/.test(clean(h.innerText)) && !h.closest('[role="group"]') && !(head.parentElement && head.parentElement.contains(h) && /\d+$/.test(clean(h.innerText))));
   for (const b of document.querySelectorAll('button, [role="button"]')) {
@@ -313,7 +314,7 @@ const addButtonOf = (page, title) => page.evaluate((title) => {
     }
   }
   return null;
-}, title);
+}, titles);
 
 // Which part of an entry a field is, by its label.
 const WORK_PARTS = [
@@ -328,39 +329,71 @@ const SCHOOL_PARTS = [
 const DEGREE_NAMES = { bachelor: ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's", 'Bachelor of Science', 'Bachelors', 'BS', 'B.S.', 'Undergraduate'],
   master: ["Master's Degree", 'Masters Degree', "Master's", 'Master of Science', 'Masters', 'MS', 'M.S.'] };
 
-// Adds one entry per job or school that the page doesn't have yet, and fills each from experience.json.
-async function addEntries(page, ctx, title, items, parts) {
+// The headings sites use for the two sections ("Add a Job" on Buildertrend).
+const WORK_TITLES = ['Work Experience', 'Add a Job', 'Employment History', 'Employment', 'Experience', 'Jobs', 'Work History'];
+const SCHOOL_TITLES = ['Education', 'Add Education', 'Schools', 'Education History'];
+
+// Fills one job or school box from experience.json.
+async function fillBlock(page, ctx, item, fields, parts, title) {
   const done = [];
-  for (const item of items) {
-    const add = await addButtonOf(page, title);
+  const name = item.company || item.school || title;
+  for (const field of fields) {
+    ctx.tried.add(`${ctx.step}:${field.question}`);
+    ctx.entryIds.add(`${ctx.step}:${field.id}`); // ids start over on a new page: keyed by step
+    const part = (parts.find(([, re]) => re.test(field.question)) || [])[0];
+    const answer = part ? item[part] : undefined;
+    if (part === 'current') {
+      if (item.current) { await tick(page, field.id); done.push({ question: `${name}: ${field.question}`, answer: 'Yes', source: 'experience', status: 'filled', required: field.required }); }
+      continue;
+    }
+    if (part === 'to' && item.current) continue;
+    if (answer === undefined || answer === null || answer === '') {
+      done.push({ question: `${name}: ${field.question}`, status: 'left', reason: 'Not in experience.json.', required: field.required });
+      continue;
+    }
+    const alts = part === 'degree' ? DEGREE_NAMES[/master/i.test(answer) ? 'master' : 'bachelor'] : [];
+    if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
+    const ok = await put(page, field, answer, [], alts).catch(() => false);
+    done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : 'failed', required: field.required });
+  }
+  return done;
+}
+
+// Empty job or school boxes the site already shows (Buildertrend starts with "Add a Job 1"), in page order. A box is a
+// run of fields that starts again when a part repeats; it counts only if it has its anchor (a job title or company, a
+// school), so the dates under Education never pass for a job.
+function emptyBlocks(state, ctx, parts, anchor) {
+  const blocks = [];
+  let cur = null;
+  for (const f of state.fields) {
+    const part = (parts.find(([, re]) => re.test(f.question)) || [])[0];
+    if (!part || ctx.entryIds.has(`${ctx.step}:${f.id}`)) continue;
+    if (!cur || cur.parts.has(part)) { cur = { parts: new Set(), fields: [] }; blocks.push(cur); }
+    cur.parts.add(part);
+    cur.fields.push(f);
+  }
+  return blocks.filter((b) => anchor.some((a) => b.parts.has(a)) && b.fields.every((f) => !f.value || f.kind === 'checkbox'));
+}
+
+// Puts one entry per job or school on the page: first into the empty boxes the site already shows, then one Add each.
+async function addEntries(page, ctx, titles, items, parts, anchor) {
+  const done = [];
+  let next = 0;
+  for (const block of emptyBlocks(await look(page), ctx, parts, anchor)) {
+    if (next >= items.length) break;
+    done.push(...await fillBlock(page, ctx, items[next++], block.fields, parts, titles[0]));
+  }
+  for (; next < items.length; next++) {
+    const add = await addButtonOf(page, titles);
     if (!add) break;
     const before = new Set((await look(page)).fields.map((f) => f.id));
     await press(page, add);
     let fresh = [];
     for (let i = 0; i < 12 && !fresh.length; i++) { await sleep(400); fresh = (await look(page)).fields.filter((f) => !before.has(f.id)); }
-    if (!fresh.length) { done.push({ question: `${title}: Add`, status: 'failed', reason: 'Clicking Add showed no new fields.', required: false }); break; }
+    if (!fresh.length) { done.push({ question: `${titles[0]}: Add`, status: 'failed', reason: 'Clicking Add showed no new fields.', required: false }); break; }
     await sleep(500);
-    fresh = (await look(page)).fields.filter((f) => !before.has(f.id));
-    const name = item.company || item.school || title;
-    for (const field of fresh) {
-      ctx.tried.add(`${ctx.step}:${field.question}`);
-      ctx.entryIds.add(field.id);
-      const part = (parts.find(([, re]) => re.test(field.question)) || [])[0];
-      let answer = part ? item[part] : undefined;
-      if (part === 'current') {
-        if (item.current) { await tick(page, field.id); done.push({ question: `${name}: ${field.question}`, answer: 'Yes', source: 'experience', status: 'filled', required: field.required }); }
-        continue;
-      }
-      if (part === 'to' && item.current) continue;
-      if (answer === undefined || answer === null || answer === '') {
-        done.push({ question: `${name}: ${field.question}`, status: 'left', reason: 'Not in experience.json.', required: field.required });
-        continue;
-      }
-      const alts = part === 'degree' ? DEGREE_NAMES[/master/i.test(answer) ? 'master' : 'bachelor'] : [];
-      if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
-      const ok = await put(page, field, answer, [], alts).catch(() => false);
-      done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : 'failed', required: field.required });
-    }
+    fresh = (await look(page)).fields.filter((f) => !before.has(f.id) && !ctx.entryIds.has(`${ctx.step}:${f.id}`));
+    done.push(...await fillBlock(page, ctx, items[next], fresh, parts, titles[0]));
   }
   return done;
 }
@@ -369,12 +402,11 @@ async function addEntries(page, ctx, title, items, parts) {
 async function fillExperience(page, state, ctx) {
   const exp = ctx.experience;
   if (!exp || ctx.experienceDone) return [];
-  const has = (re) => re.test(state.body);
-  if (!has(/work experience|education/i)) return [];
+  if (!/work experience|add a job|employment|education/i.test(state.body)) return [];
   const already = (re) => state.fields.some((f) => re.test(f.question) && f.value);
   const done = [];
-  if (exp.jobs?.length && !already(/job title/i)) done.push(...await addEntries(page, ctx, 'Work Experience', exp.jobs, WORK_PARTS));
-  if (exp.education?.length && !already(/school|university/i)) done.push(...await addEntries(page, ctx, 'Education', exp.education, SCHOOL_PARTS));
+  if (exp.jobs?.length && !already(/job title/i)) done.push(...await addEntries(page, ctx, WORK_TITLES, exp.jobs, WORK_PARTS, ['title', 'company']));
+  if (exp.education?.length && !already(/school|university/i)) done.push(...await addEntries(page, ctx, SCHOOL_TITLES, exp.education, SCHOOL_PARTS, ['school']));
   if (done.length) ctx.experienceDone = true;
   return done;
 }
@@ -490,7 +522,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (entries.length) { filled.push(...entries); state = await look(page); }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
-    const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(f.id) && !ctx.tried.has(`${s.step.n}:${f.question}`));
+    const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));
     for (let round = 0; round < 4; round++) {
       const got = await fillPage(page, state, ctx);
       filled.push(...got);
