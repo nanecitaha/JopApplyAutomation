@@ -14,3 +14,12 @@ test('a phone extension, middle name or second address line never takes a look-a
   for (const question of ['Phone Extension', 'Middle Name', 'Address Line 2']) assert.equal(bankAnswer({ question, kind: 'text' }, bank()), null, question);
   assert.equal(bankAnswer({ question: 'Phone Number', kind: 'text' }, bank()).answer, '(555) 555-0123');
 });
+
+test('a date field takes only a whole date from the bank, never a saved date piece', () => {
+  const b = bank();
+  const add = (id, q, answer) => { b[id] = { id, q, aliases: [M.normalize(q)], notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 }; };
+  add('piece', 'Start Date - Date Day', '31');
+  assert.equal(bankAnswer({ question: 'What is your desired start date?', kind: 'date' }, b), null);
+  b.start_date.answer = '12/01/2026'; // the standard start-date entry, given a whole date
+  assert.equal(bankAnswer({ question: 'Available start date', kind: 'date' }, b).answer, '12/01/2026');
+});

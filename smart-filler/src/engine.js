@@ -195,6 +195,12 @@ async function fillPage(page, state, ctx) {
     if (field.value || field.kind === 'file') continue;
     if (ctx.entryIds.has(`${state.step.n}:${field.id}`) || ctx.tried.has(`${state.step.n}:${field.question}`)) continue;
     ctx.tried.add(`${state.step.n}:${field.question}`);
+    // On a page with job and school sections, their boxes come from experience.json only: bank entries such as
+    // "From" or "I currently work here" are true for one job and wrong for every other box.
+    if (ctx.experience && ctx.entryStep === `${state.step.n}:${state.step.name}` && ENTRY_PARTS.some(([, re]) => re.test(field.question))) {
+      done.push({ question: field.question, status: 'left', reason: 'Job and school boxes are filled from experience.json only.', required: field.required });
+      continue;
+    }
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
     const a = bankAnswer(field, ctx.bank);
     // A required consent the bank doesn't answer exactly is accepted: declining would end the application.
@@ -335,6 +341,7 @@ const SCHOOL_PARTS = [
   ['school', /school|university|college|institution/i], ['degree', /degree/i], ['field', /field of study|major|discipline/i],
   ['gpa', /gpa|grade average|overall result/i], ['from', /^from|first year|start/i], ['to', /^to$|^to\b|last year|end|graduat/i],
 ];
+const ENTRY_PARTS = [...WORK_PARTS, ...SCHOOL_PARTS].filter(([part]) => part !== 'location');
 const DEGREE_NAMES = { bachelor: ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's", 'Bachelor of Science', 'Bachelors', 'BS', 'B.S.', 'Undergraduate'],
   master: ["Master's Degree", 'Masters Degree', "Master's", 'Master of Science', 'Masters', 'MS', 'M.S.'] };
 
@@ -414,7 +421,11 @@ async function addEntries(page, ctx, titles, items, parts, anchor) {
 async function fillExperience(page, state, ctx) {
   const exp = ctx.experience;
   if (!exp || ctx.experienceDone) return [];
-  if (!/work experience|add a job|employment|education/i.test(state.body)) return [];
+  const hasSections = await page.evaluate((titles) => [...document.querySelectorAll('h1, h2, h3, h4, h5, legend, [role="heading"]')]
+    .some((h) => titles.includes((h.innerText || '').replace(/\s+/g, ' ').trim().toLowerCase())),
+  [...WORK_TITLES, ...SCHOOL_TITLES].map((t) => t.toLowerCase()));
+  if (!hasSections) return [];
+  ctx.entryStep = `${state.step.n}:${state.step.name}`; // actual history sections, not employment wording in disclosures
   const already = (re) => state.fields.some((f) => re.test(f.question) && f.value);
   const done = [];
   if (exp.jobs?.length && !already(/job title/i)) done.push(...await addEntries(page, ctx, WORK_TITLES, exp.jobs, WORK_PARTS, ['title', 'company']));
@@ -475,6 +486,8 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
         await sleep(750);
         state = await look(page);
         if (state.passwords.length || inForm(state)) break;
+        // A closed job's "page you are looking for doesn't exist" is drawn late too.
+        if (CLOSED.test(state.body)) return result('closed', 'The job is no longer open.');
         go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
       }
       if (!go && (state.passwords.length || inForm(state))) continue;

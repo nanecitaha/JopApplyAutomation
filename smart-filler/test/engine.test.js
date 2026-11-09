@@ -99,6 +99,14 @@ test('with submit turned on it sends the application and sees the confirmation',
   assert.equal(log.submitted, 1);
 });
 
+test('experience configuration does not suppress disclosure fields when employment wording appears', async () => {
+  const { r, log } = await run('/job', { experience: { jobs: [], education: [] }, snapshot: async () => {} });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.submitted, 0);
+  assert.match(log.steps[3].gender, /do not wish/);
+  assert.equal(log.steps[3].consent, true);
+});
+
 test('without the AI, a question the bank cannot answer stops that page for you', async () => {
   const { r, log } = await run('/job', { ai: null });
   assert.equal(r.status, 'needs_human');
