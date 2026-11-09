@@ -103,7 +103,16 @@ async function put(page, field, answer, hints = [], alts = []) {
       await sleep(200);
       await page.keyboard.type(digits, { delay: 60 });
       await page.keyboard.press('Tab');
-      return true;
+      // Check it stuck (a redraw can wipe it); type it once more if not.
+      const kept = () => el.evaluate((e) => { const w = e.closest('[data-automation-id="dateInputWrapper"], [role="group"]') || e.parentElement; return [...w.querySelectorAll('input')].every((i) => i.value); }).catch(() => false);
+      await sleep(300);
+      if (await kept()) return true;
+      await el.evaluate((e) => { (e.parentElement || e).click(); e.focus(); }).catch(() => {});
+      await sleep(200);
+      await page.keyboard.type(digits, { delay: 60 });
+      await page.keyboard.press('Tab');
+      await sleep(300);
+      return kept();
     }
     case 'radio':
     case 'checkgroup': {
@@ -337,6 +346,9 @@ const SCHOOL_TITLES = ['Education', 'Add Education', 'Schools', 'Education Histo
 async function fillBlock(page, ctx, item, fields, parts, title) {
   const done = [];
   const name = item.company || item.school || title;
+  // "I currently work here" first: ticking it makes Workday redraw the dates (it hides To) and wipes a From already typed.
+  const partOf = (f) => (parts.find(([, re]) => re.test(f.question)) || [])[0];
+  fields = [...fields].sort((a, b) => Number(partOf(b) === 'current') - Number(partOf(a) === 'current'));
   for (const field of fields) {
     ctx.tried.add(`${ctx.step}:${field.question}`);
     ctx.entryIds.add(`${ctx.step}:${field.id}`); // ids start over on a new page: keyed by step

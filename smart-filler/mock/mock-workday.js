@@ -79,7 +79,18 @@ const eduBlock = ${eduBlock.toString()};
 const text = ${text.toString()}, area = ${area.toString()}, check = ${check.toString()}, monthYear = ${monthYear.toString()}, dropdown = ${dropdown.toString()}, req = ${req.toString()};
 function addWork() { const w = $('#work'); w.insertAdjacentHTML('beforeend', workBlock(w.children.length + 1)); bind(w.lastElementChild); $('[aria-label="Add Work Experience"]').textContent = 'Add Another'; }
 function addEdu() { const e = $('#edu'); e.insertAdjacentHTML('beforeend', eduBlock(e.children.length + 1)); bind(e.lastElementChild); $('[aria-label="Add Education"]').textContent = 'Add Another'; }
+// Like Workday: ticking "I currently work here" redraws the dates, wiping From and hiding To.
+function bindCurrent(root) {
+  root.querySelectorAll('input[id$="-current"]').forEach((c) => c.addEventListener('change', () => {
+    const k = c.id.split('-')[1];
+    document.querySelectorAll('#work-' + k + '-from input').forEach((i) => { i.value = ''; });
+    const to = document.getElementById('work-' + k + '-to');
+    if (to) to.closest('[data-automation-id^="formField-"]').classList.toggle('hidden', c.checked);
+  }));
+}
+document.addEventListener('DOMContentLoaded', () => bindCurrent(document));
 function bind(root) {
+  bindCurrent(root);
   root.querySelectorAll('button[aria-haspopup=listbox]').forEach((b) => {
     const pop = $('ul[data-for="' + b.id + '"]');
     b.onclick = () => pop.classList.toggle('hidden');
