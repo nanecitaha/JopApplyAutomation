@@ -144,6 +144,12 @@ test('an account Workday wants verified first is reported as such, not as a fail
   assert.equal(log.signins.length, 0);
 });
 
+test("Workday's 'Something went wrong, please refresh' page is reloaded, then filled", async () => {
+  const { r, log } = await run('/oops-step');
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.oops, 2);
+});
+
 test("a job the skip rules rule out (citizenship, clearance) stops before filling", async () => {
   const { r, log } = await run('/job', { jobCheck: async (qs) => (qs.some((q) => /worked for acme/i.test(q)) ? 'Asks about something you skip' : null) });
   assert.equal(r.status, 'skipped');

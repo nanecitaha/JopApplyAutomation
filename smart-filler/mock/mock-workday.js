@@ -182,6 +182,11 @@ export function startMock() {
     if (url.pathname === '/job-wdaccount') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/wdaccount">Apply Manually'));
     if (url.pathname === '/wdaccount') return res.end(WD_ACCOUNT);
     if (url.pathname === '/closed') return res.end(CLOSED);
+    // Workday's error page the first time a step loads, the real step after a refresh.
+    if (url.pathname === '/oops-step') {
+      log.oops = (log.oops || 0) + 1;
+      return res.end(log.oops === 1 ? `<!doctype html><meta charset=utf-8>${progress(0)}<h2>Something went wrong</h2><p>Please refresh the page and then try again.</p><p>Error Code: VPS|test-1234</p>` : stepPage(0));
+    }
     if (url.pathname === '/done') return res.end('<!doctype html><meta charset=utf-8><h2>Application Submitted</h2><p>Thank you for applying.</p>');
     const m = /^\/step\/(\d)$/.exec(url.pathname);
     if (m) return res.end(stepPage(Number(m[1])));

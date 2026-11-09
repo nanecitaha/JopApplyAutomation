@@ -14,6 +14,8 @@ const APPLY = /^(apply( now| for (this )?job)?|continue (my |your )?application)
 const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account)\b/i;
 const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
 const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
+// Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…".
+const OOPS = /something went wrong[\s\S]{0,120}refresh the page|error code:\s*vps\|/i;
 const YES = /^(yes|y|true|on|i agree|agree|checked)$/i;
 
 const look = (page) => page.evaluate(readPage);
@@ -277,9 +279,20 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
   const result = (status, reason) => ({ status, reason, pages, url: page.url() });
   let stuck = 0;
   let signIns = 0;
+  let reloads = 0;
 
   for (let turn = 0; turn < maxPages + 6; turn++) {
     if (state.captcha) return result('needs_human', 'A CAPTCHA is on the page.');
+    // The site's own error page asks for a refresh: do what it says, twice at most.
+    if (OOPS.test(state.body)) {
+      const code = (/error code:\s*(\S+)/i.exec(state.body) || [])[1] || '';
+      if (++reloads > 2) return result('needs_human', `The site keeps showing "Something went wrong" ${code}. Close other windows on this application and try again later.`);
+      log(`The site showed an error ${code}: reloading`);
+      await sleep(2000);
+      await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+      state = await settle(page, state, 8000);
+      continue;
+    }
     if (DONE.test(state.body) && !state.fields.length) return result('submitted', 'The site confirmed the application.');
     if (CLOSED.test(state.body) && !state.step.n) return result('closed', 'The job is no longer open.');
 
@@ -319,7 +332,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       const shape = (s) => s.fields.map((f) => f.question + f.kind).join('|');
       let last = '';
       for (let wait = 0; wait < 60; wait++) {
-        if (state.passwords.length) break;
+        if (state.passwords.length || OOPS.test(state.body)) break;
         if (drawn(state) && shape(state) === last && (state.fields.length || wait >= 16)) break;
         last = drawn(state) ? shape(state) : '';
         await sleep(500);
@@ -327,7 +340,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       }
     }
     // Password boxes that showed up while waiting: this step is the account step (Workday draws it late).
-    if (state.passwords.length) continue;
+    if (state.passwords.length || OOPS.test(state.body)) continue;
     const label = state.step.name || `page ${turn + 1}`;
     if (jobCheck) {
       const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
