@@ -44,7 +44,9 @@ function readPage() {
 }
 
 const isEmail = (i) => i.type === 'email' || /e-?mail/i.test(i.label);
-const isCode = (i) => i.type !== 'password' && /one-time-code|\bcode\b|otp|verification|passcode/i.test(i.label);
+// A box for the code a site emails you. Not a postal, zip, phone, country, promo or referral code.
+const NOT_A_SIGNIN_CODE = /postal|zip|phone|country|area|promo|coupon|discount|referral|employee|job|req(uisition)?\b|source/i;
+export const isCode = (i) => i.type !== 'password' && /one-time-code|\bcode\b|otp|verification|passcode/i.test(i.label) && !NOT_A_SIGNIN_CODE.test(i.label);
 const NAME = { firstName: /first|given/i, lastName: /last|family|surname/i, phone: /phone|mobile/i };
 
 async function act(page, id, fn) {

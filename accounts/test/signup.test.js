@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright-core';
-import { createAccount } from '../src/signup.js';
+import { createAccount, isCode } from '../src/signup.js';
 
 const posts = {};
 const page = (body) => `<!doctype html><meta charset=utf-8><title>Mock</title>${body}`;
@@ -205,4 +205,9 @@ test("Workday's \"An email has been sent to you. Please verify your account.\" i
   assert.equal(r.status, 'needs_human', r.reason);
   assert.match(r.reason, /Gmail/);
   assert.ok(r.password, 'the password is kept: the account exists, waiting for the email');
+});
+
+test("a postal, zip or phone code box is not the site's emailed code", () => {
+  for (const label of ['Postal Code', 'Zip Code', 'Country Phone Code', 'Promo code', 'Referral code']) assert.equal(isCode({ type: 'text', label }), false, label);
+  for (const label of ['Verification code', 'Enter the code we emailed you', 'One-time passcode', 'Code']) assert.equal(isCode({ type: 'text', label }), true, label);
 });

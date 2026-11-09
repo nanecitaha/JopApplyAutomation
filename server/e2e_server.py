@@ -35,6 +35,10 @@ def create(**kwargs):
             answers.append({'id': q['id'], 'status': 'answered', 'answer': q['options'][-1] if q['options'] else 'NO OPTIONS READ'})
         elif 'in-office' in text:
             answers.append({'id': q['id'], 'status': 'answered', 'answer': 'Yes'})
+        elif 'worked for acme' in text:
+            answers.append({'id': q['id'], 'status': 'answered', 'answer': 'No'})
+        elif 'why are you interested' in text:
+            answers.append({'id': q['id'], 'status': 'answered', 'answer': 'I build .NET services like the ones this team runs.'})
         elif 'describe' in text:
             answers.append({'id': q['id'], 'status': 'answered', 'answer': 'I build .NET services and REST APIs.'})
         elif 'favorite' in text:

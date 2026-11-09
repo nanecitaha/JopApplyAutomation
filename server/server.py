@@ -417,7 +417,7 @@ def test():
 # Multi-page sites that need an account (Workday) are filled by smart-filler in its own Chrome window. The extension
 # starts it here and polls for its progress; one run at a time, since it has one browser profile.
 SMART_HOSTS = re.compile(r'\.(myworkdayjobs|myworkdaysite)\.com$', re.I)
-SMART_DIR = os.path.join(ROOT, 'data', 'smart-filler', 'runs')
+SMART_DIR = os.path.join(os.path.dirname(DB_PATH), 'smart-filler', 'runs')  # next to the database, like the filler's reports
 SMART_CLI = os.path.join(ROOT, 'smart-filler', 'src', 'cli.js')
 smart_runs = {}  # run id -> Popen
 
@@ -467,6 +467,8 @@ def smart_fill_start():
     args = [node, SMART_CLI, 'fill', url, '--status-file', status_file, '--server', request.host_url.rstrip('/')]
     if data.get('company'):
         args += ['--company', str(data['company'])]
+    if os.environ.get('SMART_FILL_HEADLESS'):  # tests only: no window to wait on
+        args.append('--headless')
     log = open(os.path.join(SMART_DIR, f'{run_id}.log'), 'w')
     # Fill only: the filler stops at Review and you submit in its window. Submitting for you is not offered here.
     # Same process group as the server: quitting the app (the launcher stops the whole group) also stops the filler

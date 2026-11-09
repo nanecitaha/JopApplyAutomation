@@ -174,7 +174,7 @@ const WD_ACCOUNT = `<!doctype html><meta charset=utf-8><title>Create Account</ti
   <div id=up class=hidden><h2>Create Account</h2><div data-automation-id="formField-email"><label for=ue>Email Address*</label><input id=ue type=text aria-required=true></div>
   <label for=up1>Password*</label><input id=up1 type=password><label for=up2>Verify New Password*</label><input id=up2 type=password>
   <input id=agree type=checkbox><label for=agree>Yes, I have read and understood the policies above and agree to create a Candidate Home account.</label>
-  <div role=button data-automation-id="createAccountSubmitButton">Create Account</div>
+  <div role=button data-automation-id="createAccountSubmitButton" onclick="if(!ue.value||!up1.value||up1.value!==up2.value||!agree.checked){return}fetch('/signup',{method:'POST',body:JSON.stringify({e:ue.value,p:up1.value})}).then(()=>location.href='/step/0')">Create Account</div>
   <p>Already have an account? <button type=button data-automation-id="signInLink" onclick="show('in')">Sign In</button></p></div>
   <div id=in class=hidden><h2>Sign In</h2><div data-automation-id="formField-email"><label for=ie>Email Address*</label><input id=ie type=text aria-required=true></div>
   <label for=ip>Password*</label><input id=ip type=password>
@@ -194,6 +194,7 @@ export function startMock() {
       req.on('end', () => {
         if (url.pathname === '/submit') log.submitted++;
         else if (url.pathname === '/signin') log.signins.push(JSON.parse(body));
+        else if (url.pathname === '/signup') (log.signups ||= []).push(JSON.parse(body));
         else if (url.searchParams.get('error')) log.errors.push({ step: Number(url.searchParams.get('step')), values: JSON.parse(body) });
         else log.steps[Number(url.searchParams.get('step'))] = JSON.parse(body);
         res.end('{}');

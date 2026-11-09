@@ -5,9 +5,9 @@
 // Review. Nothing is submitted unless you pass --submit. A site that wants an account gets one from the account creator,
 // or is signed in to with the account saved for it.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { ROOT, loadConfig } from '../../accounts/src/config.js';
+import { CONFIG_PATH, ROOT, loadConfig } from '../../accounts/src/config.js';
 import { createGmail, loadCredentials, waitForVerification } from '../../accounts/src/gmail.js';
 import { createAccount } from '../../accounts/src/signup.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
@@ -41,15 +41,17 @@ async function fill() {
   progress({ state: 'running', message: 'Starting…' });
   if (!url) throw new Error('Give the job or apply page address.');
   const config = loadConfig();
-  const app = JSON.parse(readFileSync(resolve(ROOT, 'private', 'config.json'), 'utf8'));
+  const app = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
   let resume = resolve(values.resume || resolve(ROOT, app.backup_resume_path || 'private/resume-backup.pdf'));
   if (!existsSync(resume)) throw new Error(`No resume at ${resume}. Pass --resume <file>.`);
+  // Reports, page copies and uploads sit next to the database (data/smart-filler for the app, a temp folder in tests).
+  const reportsDir = resolve(dirname(config.dbPath), 'smart-filler');
   const db = await openDb(config.dbPath);
   const bank = loadBank(db);
   // Sites show the uploaded file's name to recruiters: send it as First_Last_Resume.pdf, not resume-backup.pdf.
   const nameOf = (id) => String(bank[id]?.answer || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '');
   if (nameOf('first_name') && nameOf('last_name')) {
-    const dir = resolve(ROOT, 'data', 'smart-filler', 'upload');
+    const dir = resolve(reportsDir, 'upload');
     mkdirSync(dir, { recursive: true });
     const named = resolve(dir, `${nameOf('first_name')}_${nameOf('last_name')}_Resume${extname(resume) || '.pdf'}`);
     copyFileSync(resume, named);
@@ -57,7 +59,7 @@ async function fill() {
   }
   const api = serverApi(values.server);
   // Jobs and schools for Work Experience / Education: private/experience.json (see smart-filler/experience.example.json).
-  const expFile = resolve(ROOT, 'private', 'experience.json');
+  const expFile = config.experiencePath;
   const experience = existsSync(expFile) ? JSON.parse(readFileSync(expFile, 'utf8')) : null;
   if (!experience) console.log('  No private/experience.json: Work Experience and Education will be left for you.');
   let gmail = null;
@@ -100,7 +102,7 @@ async function fill() {
   const page = ctx.pages()[0] || (await ctx.newPage());
   // A copy of every page as filled, for checking what the site kept: data/smart-filler/pages/<run>/<n>-<step>.html
   const run = `${new Date().toISOString().replace(/[:.]/g, '-')}-${siteKeyOf(url)}`;
-  const pagesDir = resolve(ROOT, 'data', 'smart-filler', 'pages', run);
+  const pagesDir = resolve(reportsDir, 'pages', run);
   let pageNo = 0;
   const snapshot = async (label) => {
     mkdirSync(pagesDir, { recursive: true });
@@ -116,7 +118,7 @@ async function fill() {
       body: JSON.stringify({ jobUrl: url, techStack: stack.tools, jd, pageTitle: state.title }) });
     if (!res.ok) { say(`Resume: backup (the server could not make one, HTTP ${res.status})`); return null; }
     const source = res.headers.get('X-Resume-Source') || 'tailored';
-    const dir = resolve(ROOT, 'data', 'smart-filler', 'upload', run);
+    const dir = resolve(reportsDir, 'upload', run);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, basename(resume));
     writeFileSync(file, Buffer.from(await res.arrayBuffer()));
@@ -135,7 +137,7 @@ async function fill() {
     for (const f of p.fields) console.log(`  ${f.status.padEnd(8)} ${(f.source || '').padEnd(6)} ${f.question.slice(0, 70)}${f.answer ? ` = ${String(f.answer).slice(0, 50)}` : ''}${f.reason ? `  (${f.reason})` : ''}${f.status === 'unknown' && f.options?.length ? `\n           choices: ${f.options.join(' | ')}` : ''}`);
   }
   console.log(`\n${r.status}: ${r.reason}`);
-  const dir = resolve(ROOT, 'data', 'smart-filler');
+  const dir = reportsDir;
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${siteKeyOf(url)}.json`);
   writeFileSync(file, JSON.stringify({ url, ...r }, null, 2));
