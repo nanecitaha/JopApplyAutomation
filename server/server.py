@@ -469,7 +469,9 @@ def smart_fill_start():
         args += ['--company', str(data['company'])]
     log = open(os.path.join(SMART_DIR, f'{run_id}.log'), 'w')
     # Fill only: the filler stops at Review and you submit in its window. Submitting for you is not offered here.
-    smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    # Same process group as the server: quitting the app (the launcher stops the whole group) also stops the filler
+    # and closes its Chrome window.
+    smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
     print(f"Page-by-page filler started for {url} (run {run_id})")
     return jsonify({"ok": True, "id": run_id})
 
