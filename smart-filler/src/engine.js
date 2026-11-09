@@ -214,8 +214,10 @@ async function fillPage(page, state, ctx) {
       done.push({ question: field.question, answer: shown || answer, source: a.source, status: ok ? 'filled' : 'failed', required: field.required });
       continue;
     }
-    // A checkbox nobody answered (a consent box, for example) is the owner's call, not the AI's.
-    if (field.kind === 'checkbox') { done.push({ question: field.question, status: 'unknown', required: field.required }); continue; }
+    // An optional box the bank doesn't cover stays unticked: that is an answer ("Still Student?" left = No).
+    if (field.kind === 'checkbox' && !field.required) { done.push({ question: field.question, status: 'left', reason: 'Optional box, left unticked.', required: false }); continue; }
+    // A required box that isn't a consent ("I am a current student") is a yes/no question: the AI works it out.
+    if (field.kind === 'checkbox' && isConsent(field)) { done.push({ question: field.question, status: 'unknown', required: true }); continue; }
     // Optional questions the bank can't answer stay empty: no AI cost, and no guessing where nothing is needed.
     if (!field.required) { done.push({ question: field.question, status: 'left', reason: 'Optional, not in the bank.', required: false }); continue; }
     forAi.push(field);
@@ -223,7 +225,7 @@ async function fillPage(page, state, ctx) {
   if (forAi.length && ctx.ai) {
     let answers = {};
     try {
-      answers = await ctx.ai(forAi.map((f) => ({ id: f.id, question: f.question, kind: f.kind, options: f.options || [], section: f.section })));
+      answers = await ctx.ai(forAi.map((f) => ({ id: f.id, question: f.question, kind: f.kind === 'checkbox' ? 'check1' : f.kind, options: f.options || [], section: f.section })));
     } catch (e) {
       ctx.log(`AI: ${e.message}`);
     }
