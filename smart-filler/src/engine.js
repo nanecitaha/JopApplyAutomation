@@ -53,6 +53,12 @@ const chosenIn = (page, field) => at(page, field.id).evaluate((el) => {
   return [...box.querySelectorAll('[data-automation-id="selectedItem"]')].map((x) => x.textContent.trim()).filter(Boolean).join('; ');
 });
 
+// What a list field shows once chosen: the picked item(s), or the dropdown's text.
+async function shownValue(page, field) {
+  if (field.kind === 'multiselect') return (await chosenIn(page, field)).split(/\s*;\s*/)[0];
+  return at(page, field.id).evaluate((e) => (e.tagName === 'SELECT' ? e.options[e.selectedIndex]?.textContent : e.innerText || '').trim());
+}
+
 // Ticks a radio button or check box. Styled ones hide the real input, so the click goes to its label if the box
 // didn't take it.
 async function tick(page, id) {
@@ -193,8 +199,15 @@ async function fillPage(page, state, ctx) {
     }
     if (a && field.kind === 'checkbox' && a.kind !== 'exact') { done.push({ question: field.question, status: 'unknown', reason: 'Only an exact bank answer ticks a box.', required: field.required }); continue; }
     if (a) {
-      const ok = await put(page, field, a.answer, a.hints, a.alternates).catch(() => false);
-      done.push({ question: field.question, answer: a.answer, source: a.source, status: ok ? 'filled' : 'failed', required: field.required });
+      let { answer, alternates } = a;
+      // "How did you hear": once a list made us pick something other than the saved answer (no Indeed, so LinkedIn),
+      // give that same answer everywhere else in this application.
+      if (alternates && ctx.heard) { answer = ctx.heard; alternates = [ctx.heard, ...alternates]; }
+      const ok = await put(page, field, answer, a.hints, alternates).catch(() => false);
+      // Record what the page actually shows, which for a list can be an alternate.
+      const shown = ok && ['listbox', 'multiselect', 'select'].includes(field.kind) ? await shownValue(page, field).catch(() => '') : '';
+      if (alternates && shown && !ctx.heard) ctx.heard = shown;
+      done.push({ question: field.question, answer: shown || answer, source: a.source, status: ok ? 'filled' : 'failed', required: field.required });
       continue;
     }
     // A checkbox nobody answered (a consent box, for example) is the owner's call, not the AI's.
