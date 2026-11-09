@@ -9,7 +9,8 @@ import { acceptOption, bankAnswer, choiceOf, isConsent } from './answers.js';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const NEXT = /^(next|continue|save (and|&) continue|save and next)$/i;
 const SUBMIT = /^(submit( application)?|send application)$/i;
-const APPLY = /^apply( now| for (this )?job)?$/i;
+// "Continue Application": Workday's button once a draft of this application is saved.
+const APPLY = /^(apply( now| for (this )?job)?|continue (my |your )?application)$/i;
 const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account)\b/i;
 const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
 const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
