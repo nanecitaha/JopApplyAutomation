@@ -137,6 +137,7 @@ async function fill() {
     return file;
   };
   const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, submit: values.submit, signIn,
+    repair: values['no-ai'] ? null : field => api.repair(field),
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
     log: say });

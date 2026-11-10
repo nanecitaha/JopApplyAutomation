@@ -54,7 +54,7 @@ const AI_KIND = { listbox: 'select', multiselect: 'combo', checkgroup: 'checkbox
 // The local app's server: AI answers (from the resume, with its own safety checks and spend limit) and the skip rules.
 export function serverApi(base) {
   const post = async (path, body) => {
-    const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...(path === '/ai/repair' ? { signal: AbortSignal.timeout(45000) } : {}) });
     return r.json();
   };
   return {
@@ -62,6 +62,11 @@ export function serverApi(base) {
       const r = await post('/ai/answer', { url, questions: questions.map((q) => ({ ...q, kind: AI_KIND[q.kind] || q.kind })) });
       if (r.ok === false) throw new Error(r.message || 'The AI could not be asked.');
       return r.answers || {};
+    },
+    async repair(field) {
+      const r = await post('/ai/repair', { field });
+      if (!r.ok) throw new Error(r.message || 'Repair unavailable');
+      return r.repair;
     },
     async jobCheck(questions) {
       return (await post('/job-check', { questions })).skipReason || null;

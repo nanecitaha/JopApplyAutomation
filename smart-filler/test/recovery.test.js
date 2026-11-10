@@ -1,0 +1,30 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { fillApplication } from '../src/engine.js';
+import { M } from '../src/answers.js';
+
+for (const sample of [
+  { label: 'What is your desired annual salary?', original: '101000-120000', expected: '110000', error: 'The number entered is too large.', bankId: 'salary' },
+  { label: 'Phone Number', original: '+1 (555) 555-0123', expected: '5555550123', error: 'Enter 10 digits without country code.', bankId: 'phone' },
+  { label: 'Phone Number', original: '1234', expected: '9999999999', error: 'Invalid value.', bankId: 'phone', fail: true },
+]) test(`generic recovery ${sample.bankId} ${!!sample.fail}`, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.route('http://test.local/**', route => route.fulfill({ contentType: 'text/html', body: route.request().url().endsWith('/done')
+      ? '<h2>Review</h2><button>Submit</button>' : `<h2>Application Questions</h2><label for=v>${sample.label}</label>
+      <input id=v oninput="this.value=this.value.replace(/[^0-9]/g,'')" aria-describedby=err>
+      <p id=err role=alert></p><button onclick="if(v.value !== '${sample.expected}') {v.setAttribute('aria-invalid','true');err.textContent='${sample.error}'} else {location.href='/done'}">Next</button>` }));
+    const bank = M.seedBank().entries; bank[sample.bankId].answer = sample.original;
+    const packets = [];
+    const r = await fillApplication(page, { url: 'http://test.local/form', bank, repair: async evidence => {
+      packets.push(evidence); return { action: 'set', value: sample.fail ? '123' : sample.expected };
+    } });
+    assert.equal(r.status, sample.fail ? 'needs_human' : 'ready', r.reason);
+    assert.equal(packets.length, sample.fail ? 2 : 1);
+    assert.equal(packets[0].original, sample.original);
+    assert.ok(packets[0].error.includes(sample.error));
+    assert.ok(!JSON.stringify(packets[0]).includes('<input'));
+  } finally { await browser.close(); }
+});

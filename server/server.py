@@ -234,6 +234,15 @@ def tech_stack():
         store.save_tech_stack(conn, job['url'], tools)
     return jsonify({"ok": True, "tools": tools, "source": "ai", "fullJd": jd})
 
+@app.route('/ai/repair', methods=['POST'])
+def ai_repair():
+    try:
+        result = ai.repair_field(db(), (request.json or {}).get('field'))
+        return jsonify({'ok': True, 'repair': result})
+    except ai.AiUnavailable as e:
+        return jsonify({'ok': False, 'message': str(e)})
+
+
 # For the filler: answers to the questions the answer bank couldn't answer.
 @app.route('/ai/answer', methods=['POST'])
 def ai_answer():

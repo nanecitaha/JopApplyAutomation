@@ -220,3 +220,9 @@ node --no-warnings filler/test-harness/e2e-batch.js
 - Redesign the tailor. It currently adds the tech stack as hidden 1pt white text.
 - Ashby and Lever have no keyword search; companies are added one at a time.
 - Move the Node code to Python.
+
+### Automatic field recovery
+
+The smart filler asks `/ai/repair` only after ordinary filling fails, a required field stays blank, or Next reports a validation error. It sends the affected field's label, current and original answer, constraints, related error text, choices (up to 60), and prior failed corrections. It does not send full-page HTML or screenshots. The AI returns only `set` with a replacement value, or `stop`; browser code executes the existing field interaction and checks progress by retrying Next. Corrections stay in the run report, not the answer bank.
+
+Recovery uses the configured AI model and existing spending limit. It allows two requests per field and eight per application, with at most six fields considered per pass. `--no-ai` disables it. It adapts an existing answer rather than inventing missing personal facts; private identifiers and checkbox declarations are excluded. If no truthful correction works, it reports the remaining issue. Submission still requires `--submit`. Restart the Python server after updating so `/ai/repair` is available.

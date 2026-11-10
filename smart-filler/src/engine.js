@@ -3,6 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
+import { fieldEvidence, validRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { acceptOption, bankAnswer, choiceOf, isConsent } from './answers.js';
 
@@ -470,12 +471,48 @@ async function fillExperience(page, state, ctx) {
   return done;
 }
 
+// Ask only when ordinary filling or navigation failed. Repeated evidence cannot loop forever.
+async function recoverFields(page, state, ctx, filled) {
+  if (!ctx.repair) return false;
+  let changed = false;
+  const candidates = state.fields.filter(f => f.invalid || (f.required && !f.value) ||
+    filled.some(x => x.question.endsWith(f.question) && x.status === 'failed'));
+  for (const field of candidates.slice(0, 6)) {
+    if (M_SENSITIVE(field.question) || ['file', 'checkbox', 'checkgroup'].includes(field.kind)) continue;
+    const evidence = await at(page, field.id).evaluate(fieldEvidence).catch(() => ({ error: '', constraints: {} }));
+    const previous = [...filled].reverse().find(x => x.question.endsWith(field.question) && x.answer);
+    const saved = bankAnswer(field, ctx.bank);
+    const original = saved?.answer || previous?.answer || '';
+    const key = `${ctx.step}:${field.question}`;
+    const count = ctx.repairs.get(key) || 0;
+    if (count >= 2 || ctx.repairCalls >= 8) continue;
+    ctx.repairs.set(key, count + 1); ctx.repairCalls++;
+    if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
+    const packet = { question: field.question.slice(0, 400), kind: field.kind,
+      value: String(field.value || '').slice(0, 2000), original: String(original).slice(0, 2000),
+      options: (field.options || []).slice(0, 60), ...evidence,
+      history: ctx.repairHistory.get(key) || [] };
+    try {
+      ctx.log(`Repairing: ${field.question.slice(0, 60)}`);
+      const action = await ctx.repair(packet);
+      if (!validRepair(action, field)) continue;
+      if ((packet.history || []).some(h => h.value === action.value)) continue;
+      ctx.repairHistory.set(key, [...packet.history, { value: action.value, error: packet.error }]);
+      const ok = await put(page, field, action.value).catch(() => false);
+      filled.push({ question: field.question, answer: action.value, source: 'ai-repair', status: ok ? 'filled' : 'failed', required: field.required });
+      changed ||= ok;
+    } catch (e) { ctx.log(`Repair unavailable: ${e.message}`); }
+  }
+  return changed;
+}
+const M_SENSITIVE = q => /social security|passport|national id|password|credit card/i.test(q);
+
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
-export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
+export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
-  const ctx = { bank, ai, log, resume, experience, tried: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, experience, repair, repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), entryIds: new Set(), step: 0 };
   let stepLabel = '';
   tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
   const pages = [];
@@ -581,7 +618,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     // Jobs and schools first: their Add buttons bring up fields the rest of the page shouldn't guess at.
     const entries = await fillExperience(page, state, ctx);
     if (entries.length) { filled.push(...entries); state = await look(page); }
-    if (entries.some(f => f.status === 'failed')) { pages.push({ step: label, fields: filled }); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
+    if (entries.some(f => f.status === 'failed') && !await recoverFields(page, state, ctx, filled)) { pages.push({ step: label, fields: filled }); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
     const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));
@@ -594,9 +631,13 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     }
     pages.push({ step: label, fields: filled });
     if (snapshot) await snapshot(label).catch(() => {});
+    if (state.fields.some(f => f.invalid) || filled.some(f => f.status === 'failed')) {
+      if (await recoverFields(page, state, ctx, filled)) state = await look(page);
+    }
     let blank = state.fields.filter((f) => f.required && !f.value);
     // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank.
     if (blank.length) { await sleep(2000); state = await look(page); blank = state.fields.filter((f) => f.required && !f.value); }
+    if (blank.length && await recoverFields(page, state, ctx, filled)) { state = await look(page); blank = state.fields.filter(f => f.required && !f.value); }
     if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
     // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
     // and the only place the engine ever clicks Submit.
@@ -619,12 +660,17 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     state = await settle(page, before);
     const moved = state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name;
     if (!moved) {
-      if (state.errors) {
-        // The site found a problem: let the fields it flags be filled again once, then hand over.
-        if (++stuck > 1) return result('needs_human', `${label}: the site says ${state.errors}`);
-        for (const f of state.fields) if (f.invalid || (f.required && !f.value)) ctx.tried.delete(`${state.step.n}:${f.question}`);
-        continue;
+      if (await recoverFields(page, state, ctx, filled)) {
+        // Retry Next directly: ordinary bank filling must not overwrite the repaired value.
+        await at(page, next.id).click();
+        state = await settle(page, state);
+        if (state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name) { stuck = 0; continue; }
+        if (await recoverFields(page, state, ctx, filled)) {
+          await at(page, next.id).click(); state = await settle(page, state);
+          if (state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name) { stuck = 0; continue; }
+        }
       }
+      if (state.errors) return result('needs_human', `${label}: recovery exhausted: ${state.errors}`);
       if (++stuck > 2) return result('needs_human', `${label}: Next did not move on.`);
     } else stuck = 0;
   }
