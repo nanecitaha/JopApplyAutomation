@@ -121,6 +121,7 @@ export function readPage() {
     }
     if (type === 'search') continue;
     fields.push({ ...base, id: id(el), kind: el.tagName === 'TEXTAREA' ? 'textarea' : 'text', type, question, required: isRequired(el, label), value: el.value || '',
+      maxLength: el.maxLength > 0 ? el.maxLength : 0,
       invalid: el.getAttribute('aria-invalid') === 'true' });
   }
 

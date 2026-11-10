@@ -21,6 +21,8 @@ function bank() {
   b.first_name.answer = 'Testy';
   b.last_name.answer = 'Tester';
   b.city.answer = 'Springfield';
+  const add = (id, q, answer) => { b[id] = { id, q, aliases: [M.normalize(q)], notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 }; };
+  add('t_country', 'Country', 'United States of America');
   return b;
 }
 
@@ -61,7 +63,46 @@ test('a resume that never shows up in the upload box counts as failed', async ()
     onchange="this.value=''"><div id=files></div></div>`);
   const up = rows.find((f) => f.source === 'resume');
   assert.equal(up.status, 'failed');
-  assert.match(up.reason, /did not show up/);
+  assert.match(up.reason, /never listed/);
+});
+
+test('a resume the file box holds but the site never lists counts as failed (chosen is not uploaded)', async () => {
+  const { rows } = await fill(`<div data-automation-id="formField-resume"><label>Resume *</label><input type=file id=cv aria-required=true><div id=files></div></div>`);
+  const up = rows.find((f) => f.source === 'resume');
+  assert.equal(up.status, 'failed');
+  assert.match(up.reason, /never listed/);
+});
+
+test('a resume the site refuses counts as failed, with the site\'s reason', async () => {
+  const { rows } = await fill(`<div data-automation-id="formField-resume"><label>Resume *</label><input type=file id=cv aria-required=true
+    onchange="document.getElementById('files').innerHTML='<div role=alert>Upload failed: file type not supported</div>'"><div id=files></div></div>`);
+  const up = rows.find((f) => f.source === 'resume');
+  assert.equal(up.status, 'failed');
+  assert.match(up.reason, /not supported/);
+});
+
+test('a value the site swaps for another (Springfield to Wrongville) fails and stops the run before Next', async () => {
+  const { r, rows, values } = await fill(`<label for=city>City</label><input id=city>
+    <script>document.getElementById('city').addEventListener('blur', (e) => setTimeout(() => { e.target.value = 'Wrongville'; }, 50));</script>`);
+  assert.equal(values.city, 'Wrongville');
+  assert.equal(row(rows, 'City').status, 'failed');
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /City \(shows "Wrongville"\)/);
+});
+
+test('a dropdown the site switches to another choice (Canada) fails and stops the run', async () => {
+  const { r, rows } = await fill(`<label for=country>Country *</label><select id=country required><option value="">Select One</option><option>United States of America</option><option>Canada</option></select>
+    <script>document.getElementById('country').addEventListener('change', (e) => setTimeout(() => { e.target.value = 'Canada'; }, 50));</script>`);
+  assert.equal(row(rows, 'Country').status, 'failed');
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /Country \(shows "Canada"\)/);
+});
+
+test('a field redrawn into two alike boxes is not counted as filled when neither holds the answer', async () => {
+  const { rows } = await fill(`<div id=wrap><label for=city>City</label><input id=city></div>
+    <script>document.getElementById('city').addEventListener('blur', () => setTimeout(() => {
+      document.getElementById('wrap').innerHTML = '<label for=c1>City</label><input id=c1><label for=c2>City</label><input id=c2>'; }, 50));</script>`);
+  assert.equal(row(rows, 'City').status, 'failed');
 });
 
 test('a resume that shows up in the upload box counts as filled', async () => {
@@ -71,27 +112,35 @@ test('a resume that shows up in the upload box counts as filled', async () => {
 });
 
 test('what counts as the page holding the answer', () => {
-  // Text: same words; a phone number in the site's own format; text cut at the box's limit.
-  assert.ok(holds('text', 'Testy', 'testy'));
-  assert.ok(holds('text', '(555) 555-0123', '5555550123'));
-  assert.ok(holds('text', '+1 555 555 0123', '(555) 555-0123'));
-  assert.ok(holds('textarea', 'I build .NET services like the ones this', 'I build .NET services like the ones this team runs.'));
-  assert.ok(!holds('text', '', 'Testy'));
-  assert.ok(!holds('text', 'Test', 'Testy'));
-  assert.ok(!holds('text', '555', '5555550123'));
-  // Dates: the same numbers in order, leading zeros or not; a month-year answer in a full date box.
-  assert.ok(holds('date', '11/9/2026', '11/09/2026'));
-  assert.ok(holds('date', '07/2023', '07/2023'));
-  assert.ok(!holds('date', '', '07/2023'));
-  assert.ok(!holds('date', '08/2023', '07/2023'));
-  // Choices: something is now chosen that wasn't, or what is chosen is the answer.
-  assert.ok(holds('listbox', 'Mobile', 'Mobile', [], [], ''));
-  assert.ok(holds('listbox', 'Mobile', 'Mobile', [], [], 'Mobile'));
+  const t = (value, answer, o = {}) => holds('text', value, answer, o);
+  // Text: the same words, any case and spacing.
+  assert.ok(t('Testy ', 'testy'));
+  assert.ok(!t('', 'Testy') && !t('Test', 'Testy'));
+  // A phone number in the site's own format, only in a phone field.
+  assert.ok(t('(555) 555-0123', '5555550123', { question: 'Phone Number' }));
+  assert.ok(t('+1 555 555 0123', '(555) 555-0123', { type: 'tel' }));
+  assert.ok(!t('(555) 555-0123', '5555550123', { question: 'Employee ID' }));
+  assert.ok(!t('555', '5555550123', { question: 'Phone Number' }));
+  // A plain number with separators is the same number; a range is not its digits run together.
+  assert.ok(t('150,000', '150000'));
+  assert.ok(!t('100200', '100-200') && !t('100-200', '100200'));
+  // Cut text only counts when the box's own limit cut it.
+  assert.ok(t('I build .NET services', 'I build .NET services like these.', { maxLength: 21 }));
+  assert.ok(!t('I build .NET services', 'I build .NET services like these.'));
+  assert.ok(!t('I build .NET', 'I build .NET services like these.', { maxLength: 21 }));
+  // Dates: the same numbers in order, leading zeros or not.
+  assert.ok(holds('date', '11/9/2026', '11/09/2026') && holds('date', '07/2023', '07/2023'));
+  assert.ok(!holds('date', '', '07/2023') && !holds('date', '08/2023', '07/2023'));
+  // Choices: what the field shows is the option the fill clicked; a changed choice is not enough.
+  assert.ok(holds('listbox', 'Mobile', 'Mobile', { expect: { picked: ['Mobile'] } }));
+  assert.ok(!holds('listbox', 'Home', 'Mobile', { expect: { picked: ['Mobile'] } }));
+  assert.ok(!holds('listbox', 'Home', 'Mobile'));
   assert.ok(!holds('listbox', '', 'Mobile'));
-  assert.ok(!holds('listbox', 'Home', 'Mobile', [], [], 'Home'));
-  assert.ok(holds('checkgroup', 'I do not wish to answer.', "I don't wish to answer", ['not wish'], [], ''));
-  // Boxes: ticked when the answer is yes.
-  assert.ok(holds('checkbox', 'on', 'Yes'));
-  assert.ok(!holds('checkbox', '', 'Yes'));
-  assert.ok(holds('checkbox', '', 'No'));
+  assert.ok(holds('checkgroup', 'I do not wish to answer.', "I don't wish to answer", { expect: { picked: ['I do not wish to answer.'] } }));
+  // Every requested box in a group, not just one of them.
+  assert.ok(!holds('checkgroup', 'Asian', 'Asian; White', { expect: { picked: ['Asian', 'White'] } }));
+  assert.ok(holds('checkgroup', 'Asian; White', 'Asian; White', { expect: { picked: ['Asian', 'White'] } }));
+  // Boxes: ticked for yes, unticked for no.
+  assert.ok(holds('checkbox', 'on', 'Yes') && holds('checkbox', '', 'No'));
+  assert.ok(!holds('checkbox', '', 'Yes') && !holds('checkbox', 'on', 'No'));
 });

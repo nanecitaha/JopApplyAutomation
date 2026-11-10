@@ -64,7 +64,7 @@ async function shownValue(page, field) {
 // its label if the box didn't take it. Some pages (Workday's Self Identify grid) draw their boxes again all the time,
 // so the box is found anew by its own id, or by its label, rather than by the mark the page reader left on it; and
 // React sets the tick a moment after the click, so it is checked after a short wait, never clicked twice in a row.
-async function tick(page, id, label = '') {
+async function tick(page, id, label = '', on = true) {
   const domId = await page.evaluate(({ sf, label }) => {
     let el = document.querySelector(`[data-sf="${sf}"]`);
     const clean = (t) => String(t || '').replace(/\s+/g, ' ').replace(/\s*\*\s*$/, '').trim();
@@ -75,14 +75,14 @@ async function tick(page, id, label = '') {
     return el && el.id ? el.id : '';
   }, { sf: id, label }).catch(() => '');
   const el = domId ? page.locator(`[id="${domId}"]`).first() : at(page, id);
-  const checked = () => el.isChecked({ timeout: 2000 }).catch(() => false);
-  if (await checked()) return true;
-  await el.check({ force: true, timeout: 2000 }).catch(() => {});
+  const right = async () => (await el.isChecked({ timeout: 2000 }).catch(() => !on)) === on;
+  if (await right()) return true;
+  await el.setChecked(on, { force: true, timeout: 2000 }).catch(() => {});
   await sleep(400);
-  if (await checked()) return true;
+  if (await right()) return true;
   await el.evaluate((e) => { const l = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (l || e).click(); }, null, { timeout: 2000 }).catch(() => {});
   await sleep(400);
-  return checked();
+  return right();
 }
 
 // Puts one answer into one field. Returns true when the field now holds it.
@@ -90,51 +90,65 @@ async function tick(page, id, label = '') {
 let tracer = () => {};
 
 // Puts one answer into one field and checks the page kept it. Pages redraw fields and some take a value a moment
-// late or throw it away (a date wiped by a redraw, a tick React undoes), so a fill that ran without an error isn't
-// proof: the field is found again on the page as it is now, and what it holds is compared with the answer. If it didn't
-// stay, it is filled once more; if it still didn't, the fill counts as failed. Returns true only when the field holds it.
-async function put(page, field, answer, hints = [], alts = []) {
+// late or throw it away (a date wiped by a redraw, a tick React undoes, a country switched back), so a fill that ran
+// without an error isn't proof: the field is found again on the page as it is now, and what it holds is compared with
+// what was put in (the option clicked, the box state, the text typed). If it didn't stay, it is filled once more; if it
+// still didn't, the fill counts as failed, and a wrong value left in it is remembered so Next and Submit stop on it.
+// A field that can't be told apart from others after a redraw, or a page that can't be read, is not verified: failed.
+// refind: how the caller finds this field again (a job box knows its own heading), when it has a better way.
+const misses = new Map(); // field id -> the value the page held instead
+async function put(page, field, answer, hints = [], alts = [], { refind = null } = {}) {
   tracer(field.question);
-  if (!await operate(page, field, answer, hints, alts)) return false;
+  let target = field;
   for (let attempt = 0; attempt < 2; attempt++) {
+    const expect = await operate(page, target, answer, hints, alts);
+    if (!expect) return false;
     await sleep(attempt ? 700 : 120);
-    const now = await current(page, field);
-    // Several fields alike ("From" in each job box) and the mark gone: there's no telling which one it is now, so the
-    // operation's own result stands.
-    if (now === undefined) return true;
-    if (now && holds(field.kind, now.value, answer, hints, alts, field.value)) return true;
-    if (attempt || !now) break;
-    if (!await operate(page, now, answer, hints, alts).catch(() => false)) return false;
+    const now = refind ? await refind().catch(() => null) : await current(page, field);
+    if (now && holds(field.kind, now.value, answer, { hints, alts, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
+      misses.delete(field.id);
+      if (now.id !== field.id) misses.delete(now.id);
+      return true;
+    }
+    if (now && now.value) misses.set(now.id, now.value);
+    if (!now) return false;
+    target = now;
   }
   return false;
 }
 
-// The field as the page shows it now: by the page reader's mark if it's still there, else by kind and question.
-// null when it's gone; undefined when several fields could be it.
+// The field as the page shows it now: by the page reader's mark if it's still there, else the one field of the same
+// kind and question. null when it's gone, when several fields could be it, or when the page can't be read.
 async function current(page, field) {
   const state = await look(page).catch(() => null);
-  if (!state) return undefined;
+  if (!state) return null;
   const same = state.fields.find((f) => f.id === field.id && f.kind === field.kind);
   if (same) return same;
   const alike = state.fields.filter((f) => f.kind === field.kind && f.question === field.question);
-  return alike.length === 1 ? alike[0] : alike.length ? undefined : null;
+  return alike.length === 1 ? alike[0] : null;
 }
 
-// Whether a field's value (as the page reader reads it) is the answer that was put in.
-export function holds(kind, value, answer, hints = [], alts = [], before = '') {
-  const v = String(value ?? '').trim();
-  const want = String(answer ?? '').trim();
-  const words = (x) => x.toLowerCase().replace(/[^a-z0-9@#+]+/g, '');
+const PHONE_Q = /\b(phone|mobile|cell|telephone|tel)\b/i;
+const squash1 = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// Whether a field's value (as the page reader reads it) is what was put in.
+// expect: what the fill did, when it knows: { picked: [option labels clicked] } or { checked: true/false }.
+export function holds(kind, value, answer, { hints = [], alts = [], expect = null, question = '', type = '', maxLength = 0 } = {}) {
+  const v = squash1(value);
+  const want = squash1(answer);
   const digits = (x) => x.replace(/\D/g, '');
   switch (kind) {
     case 'text':
-    case 'textarea':
+    case 'textarea': {
       if (!want) return true;
-      if (words(v) === words(want)) return true;
-      // A phone number the site formats its own way: (555) 555-0123, +1 555 555 0123.
-      if (digits(want).length >= 7 && digits(want).length >= words(want).length - 3 && digits(v).endsWith(digits(want).slice(-10))) return true;
-      // Text cut at the box's length limit.
-      return words(v).length >= 20 && words(want).startsWith(words(v));
+      if (v === want) return true;
+      // A phone number the site formats its own way, (555) 555-0123 or +1 555 555 0123: only in a phone field.
+      if ((type === 'tel' || PHONE_Q.test(question)) && digits(want).length >= 7 && digits(v).length >= digits(want).length && digits(v).endsWith(digits(want).slice(-10))) return true;
+      // A plain number the site writes with separators: 150000 is 150,000 (never a range: 100-200 is not 100200).
+      if (/^[\d,.$\s]+$/.test(want) && /^[\d,.$\s]+$/.test(v) && Number(want.replace(/[,$\s]/g, '')) === Number(v.replace(/[,$\s]/g, ''))) return true;
+      // Text cut by the box's own length limit.
+      return maxLength > 0 && String(value).length === maxLength && want.startsWith(v);
+    }
     case 'date': {
       const nums = (x) => (x.match(/\d+/g) || []).map(Number);
       const a = nums(want), b = nums(v);
@@ -142,16 +156,20 @@ export function holds(kind, value, answer, hints = [], alts = [], before = '') {
       // MM/YYYY into a month-year box, YYYY into a year box, or the full MM/DD/YYYY: the numbers match in order.
       return a.length === b.length ? a.every((n, i) => n === b[i]) : b.length > a.length && a.every((n, i) => n === b[b.length - a.length + i]);
     }
-    case 'checkbox':
-      return !YES.test(want) || v === 'on';
+    case 'checkbox': {
+      const on = expect && typeof expect.checked === 'boolean' ? expect.checked : YES.test(want);
+      return (v === 'on') === on;
+    }
     case 'select':
     case 'listbox':
     case 'multiselect':
     case 'radio':
     case 'checkgroup': {
       if (!v) return false;
-      if (v !== String(before ?? '').trim()) return true;
-      return v.split(/\s*;\s*/).some((part) => choiceOf([part], want, hints, alts) === 0);
+      const shown = String(value).split(/\s*;\s*/).map(squash1).filter(Boolean);
+      // Every option the fill clicked is what the field now shows.
+      if (expect?.picked?.length) return expect.picked.every((p) => shown.includes(squash1(p)));
+      return shown.some((part) => choiceOf([part], answer, hints, alts) === 0);
     }
     default:
       return true;
@@ -166,16 +184,18 @@ async function operate(page, field, answer, hints = [], alts = []) {
       await el.fill(String(answer));
       await el.evaluate((e) => e.dispatchEvent(new Event('blur', { bubbles: true })));
       await el.blur().catch(() => {});
-      return true;
+      return {};
     case 'select': {
       const i = choiceOf(field.options, answer, hints, alts);
       if (i < 0) return false;
       await el.selectOption({ label: field.options[i] });
-      return true;
+      return { picked: [field.options[i]] };
     }
-    case 'checkbox':
-      if (YES.test(String(answer).trim())) return tick(page, field.id, field.question);
-      return true;
+    case 'checkbox': {
+      // Yes ticks it; anything else leaves it unticked (a box ticked by itself is unticked).
+      const on = YES.test(String(answer).trim());
+      return (await tick(page, field.id, field.question, on)) ? { checked: on } : false;
+    }
     case 'date': {
       // MM/DD/YYYY, MM/YYYY (work history) or YYYY (school years).
       const a = String(answer).trim();
@@ -197,17 +217,19 @@ async function operate(page, field, answer, hints = [], alts = []) {
       await page.keyboard.type(digits, { delay: 60 });
       await page.keyboard.press('Tab');
       await sleep(300);
-      return kept();
+      return (await kept()) ? {} : false;
     }
     case 'radio':
     case 'checkgroup': {
+      const picked = [];
       for (const part of String(answer).split(/\s*;\s*/)) {
         const i = choiceOf(field.options, part, hints, alts);
         if (i < 0) return false;
         if (!await tick(page, field.ids[i], field.options[i])) return false;
+        picked.push(field.options[i]);
         if (field.kind === 'radio') break;
       }
-      return true;
+      return { picked };
     }
     case 'listbox': {
       const options = await openOptions(page, field);
@@ -215,7 +237,7 @@ async function operate(page, field, answer, hints = [], alts = []) {
       if (i < 0) { await closePopup(page); return false; }
       await at(page, options[i].id).click();
       await sleep(300);
-      return true;
+      return { picked: [options[i].label] };
     }
     case 'multiselect': {
       // Type to search, like a person would; if that finds nothing that fits, look through the whole list.
@@ -224,8 +246,9 @@ async function operate(page, field, answer, hints = [], alts = []) {
         await el.fill(typed);
         if (typed) await el.press('Enter');
         await sleep(600);
-        // Workday picks the only search match on Enter by itself.
-        if (typed && (await chosenIn(page, field))) { await closePopup(page); return true; }
+        // Workday picks the only search match on Enter by itself: it has to be the answer.
+        const auto = typed ? (await chosenIn(page, field)).split(/\s*;\s*/).filter(Boolean) : [];
+        if (auto.length) { await closePopup(page); return auto.some((x) => choiceOf([x], answer, hints, alts) === 0) ? { picked: auto } : false; }
         let options = [];
         for (let i = 0; i < 15 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
         let i = choiceOf(options.map((o) => o.label), answer, hints, alts);
@@ -241,9 +264,11 @@ async function operate(page, field, answer, hints = [], alts = []) {
           if (i < 0) { await closePopup(page); return false; }
           await at(page, inner[i].id).click();
           await sleep(400);
+          await closePopup(page);
+          return { picked: [inner[i].label] };
         }
         await closePopup(page);
-        return true;
+        return { picked: [options[i].label] };
       }
       await el.fill('').catch(() => {});
       await closePopup(page);
@@ -354,24 +379,42 @@ async function fillPage(page, state, ctx) {
   // The resume goes into the first empty upload box.
   const upload = state.fields.find((f) => f.kind === 'file' && !f.value);
   if (upload && ctx.resume) {
-    // Checked like any other field: the file's name has to show up in the box (Workday lists it once it uploads).
+    // Counts only when the site itself lists the file (Workday shows it once the upload is done), never because the
+    // file box holds the selection. An error in the box, or no listing after waiting, is a failed upload.
     const name = ctx.resume.split('/').pop();
-    let ok = false;
-    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
-      const box = attempt ? await current(page, upload) : upload;
-      if (!box) break;
-      await at(page, box.id).setInputFiles(ctx.resume).catch(() => {});
-      for (let i = 0; i < 8 && !ok; i++) {
+    let state = 'selected';
+    for (let attempt = 0; attempt < 2 && state !== 'accepted' && !state.startsWith('rejected'); attempt++) {
+      await at(page, upload.id).setInputFiles(ctx.resume).catch(() => {});
+      for (let i = 0; i < 10; i++) {
         await sleep(750);
-        const now = await current(page, upload);
-        ok = !!now && String(now.value || '').includes(name);
-        if (now === undefined) ok = true;
+        state = await uploadState(page, upload, name);
+        if (state === 'accepted' || state.startsWith('rejected') || state === 'lost') break;
       }
+      if (state === 'lost') break;
     }
-    done.push({ question: upload.question, answer: name, source: 'resume', status: ok ? 'filled' : 'failed', required: upload.required,
-      ...(ok ? {} : { reason: 'The resume did not show up in the upload box.' }) });
+    const why = { selected: 'The file was chosen, but the site never listed it as uploaded.', uploading: 'The upload did not finish.',
+      lost: 'The upload box could not be found again to check it.' };
+    done.push({ question: upload.question, answer: name, source: 'resume', status: state === 'accepted' ? 'filled' : 'failed', required: upload.required,
+      ...(state === 'accepted' ? {} : { reason: why[state] || `The site refused the file (${state.slice(10, 150)}).` }) });
   }
   return done;
+}
+
+// Where a resume upload stands, from what the upload box shows: accepted (the site lists the file), rejected (an
+// error), uploading, selected (only chosen), or lost (the box can't be found again).
+async function uploadState(page, field, name) {
+  return page.evaluate(({ sf, name }) => {
+    let input = document.querySelector(`[data-sf="${sf}"]`);
+    if (!input) { const all = [...document.querySelectorAll('input[type="file"]')]; if (all.length === 1) [input] = all; }
+    if (!input) return 'lost';
+    const box = input.closest('[data-automation-id^="formField-"]') || input.parentElement;
+    const text = String(box.innerText || '');
+    const error = [...box.querySelectorAll('[role="alert"], [data-automation-id*="rror"], [aria-invalid="true"]')].map((e) => e.innerText || '').join(' ').trim();
+    if (error && /error|fail|too large|size|not supported|invalid|could not|unable/i.test(error)) return `rejected: ${error.slice(0, 140)}`;
+    if (box.querySelector('[role="progressbar"]') || /\buploading\b/i.test(text)) return 'uploading';
+    const listed = [...box.querySelectorAll('*')].some((e) => e !== input && !e.children.length && (e.textContent || '').includes(name));
+    return listed ? 'accepted' : 'selected';
+  }, { sf: field.id, name }).catch(() => 'lost');
 }
 
 // Workday puts a see-through layer over its buttons and redraws them, so a normal click can wait forever: try it
@@ -535,7 +578,9 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
         continue;
       }
       if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
-      const ok = await put(page, field, answer, [], alts).catch(() => false);
+      // Checked in this box: "From" is in every job box, so only the box's own heading says which one it is.
+      const refind = async () => (await find()).find((x) => x.part === part && x.question === field.question) || null;
+      const ok = await put(page, field, answer, [], alts, { refind }).catch(() => false);
       done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : (parts === SCHOOL_PARTS && !field.required ? 'left' : 'failed'), ...(ok ? {} : { reason: 'Could not fill the saved experience value; review this field.' }), required: field.required });
     }
   }
@@ -748,6 +793,7 @@ const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.aut
 export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
+  misses.clear();
   const ctx = { bank, ai, log, resume, experience, repair, repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), entryIds: new Set(), step: 0 };
   let stepLabel = '';
   tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
@@ -882,6 +928,10 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (blank.length) { await sleep(2000); state = await look(page); blank = state.fields.filter((f) => f.required && !f.value); }
     if (blank.length && await recoverFields(page, state, ctx, filled)) { state = await look(page); blank = state.fields.filter(f => f.required && !f.value); }
     if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
+    // A field that ended up holding something other than the answer given (the site changed it, or the wrong option
+    // stuck) stops the run before Next or Submit, required or not: it would be sent with a wrong answer.
+    const wrong = state.fields.filter((f) => f.value && misses.has(f.id));
+    if (wrong.length) return result('needs_human', `${label}: these don't hold the answer that was given: ${wrong.map((f) => `${f.question.slice(0, 50)} (shows "${String(f.value).slice(0, 40)}")`).join('; ')}`);
     // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
     // and the only place the engine ever clicks Submit.
     // Dry run (tests and probes): fill the first form page, then stop before anything is sent.
