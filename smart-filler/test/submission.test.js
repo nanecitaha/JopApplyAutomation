@@ -1,0 +1,45 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { fillApplication } from '../src/engine.js';
+
+for (const submit of [false, true]) test(`recovery cannot click a Next button that becomes Submit, submit=${submit}`, async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage(); let sent = 0;
+    await page.exposeFunction('recordSubmit', () => { sent++; });
+    await page.route('http://test.local/**', r => r.fulfill({ contentType: 'text/html', body: `<h2>Application Questions</h2>
+      <label for=v>Amount</label><input id=v value=123 aria-describedby=err oninput="if(window.attempt){document.querySelector('button').textContent='Submit';this.removeAttribute('aria-invalid');err.textContent=''}"><p id=err role=alert></p>
+      <button data-automation-id=pageFooterNextButton onclick="if(this.textContent==='Submit'){recordSubmit();document.body.innerHTML='Application submitted'}else{window.attempt=true;v.setAttribute('aria-invalid','true');err.textContent='Invalid value'}">Next</button>` }));
+    const result = await fillApplication(page, { url: 'http://test.local/form', submit,
+      repair: async () => ({ action: 'set', value: '456' }) });
+    assert.equal(sent, submit ? 1 : 0);
+    assert.equal(result.status, submit ? 'submitted' : 'ready', result.reason);
+  } finally { await browser.close(); }
+});
+
+test('authorized submit still refuses a review page with an invalid optional field', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage(); let sent = 0;
+    await page.exposeFunction('recordSubmit', () => { sent++; });
+    await page.route('http://test.local/**', r => r.fulfill({ contentType: 'text/html', body: '<h2>Review</h2><label for=v>Amount</label><input id=v value=123 aria-invalid=true><button onclick=recordSubmit()>Submit</button>' }));
+    const result = await fillApplication(page, { url: 'http://test.local/form', submit: true });
+    assert.equal(sent, 0); assert.equal(result.status, 'needs_human');
+  } finally { await browser.close(); }
+});
+
+test('implicit form submission while filling is blocked in manual mode', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage(); let sent = 0;
+    await page.exposeFunction('recordSubmit', () => { sent++; });
+    await page.route('http://test.local/**', r => r.fulfill({ contentType: 'text/html', body: `<h2>Review</h2>
+      <form onsubmit="event.preventDefault();recordSubmit()"><label for=v>Phone Number</label>
+      <input id=v oninput="this.form.requestSubmit()"><button type=submit>Submit</button></form>` }));
+    const { M } = await import('../src/answers.js');
+    const bank = M.seedBank().entries; bank.phone.answer = '5555550123';
+    const result = await fillApplication(page, { url: 'http://test.local/form', bank });
+    assert.equal(result.status, 'ready', result.reason); assert.equal(sent, 0);
+  } finally { await browser.close(); }
+});

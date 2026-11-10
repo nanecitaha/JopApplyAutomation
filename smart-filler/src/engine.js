@@ -507,6 +507,35 @@ async function recoverFields(page, state, ctx, filled) {
 }
 const M_SENSITIVE = q => /social security|passport|national id|password|credit card/i.test(q);
 
+// Every navigation attempt re-reads the current button. Never trust a stale Next id.
+async function safeNext(page, id) {
+  const current = await look(page);
+  if (/^review$/i.test(current.step.name) || (current.step.of && current.step.n === current.step.of)) return false;
+  const button = current.buttons.find(b => b.id === id);
+  if (!button || !NEXT.test(button.label) || SUBMIT.test(button.label)) return false;
+  return at(page, id).evaluate(el => {
+    const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
+    if (!/^(next|continue|save (and|&) continue|save and next)$/i.test(label)) return false;
+    window.__sfNextClick = true;
+    try { el.click(); return true; } finally { window.__sfNextClick = false; }
+  });
+}
+
+function guardSubmission() {
+  window.__sfAllowSubmit = false;
+  if (window.__sfSubmissionGuard) return;
+  window.__sfSubmissionGuard = true;
+  document.addEventListener('submit', e => {
+    if (!window.__sfAllowSubmit && !window.__sfNextClick) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  document.addEventListener('click', e => {
+    const el = e.target.closest('button, [role="button"], input[type="submit"]');
+    if (!el || window.__sfAllowSubmit) return;
+    const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
+    if (/^(submit( application)?|send application)$/i.test(label)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+}
+
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
 export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
@@ -611,6 +640,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     const lastStep = (state.step.of && state.step.n === state.step.of) || /^review$/i.test(state.step.name);
     const next = lastStep ? null : state.buttons.find((b) => !SUBMIT.test(b.label) && (NEXT.test(b.label) || /pageFooterNextButton|bottom-navigation-next-button/.test(b.auto)));
 
+    await page.evaluate(guardSubmission);
     log(`${label}: filling`);
     // Answers can make new questions appear ("If yes, explain"): fill again until nothing new shows up.
     const filled = [];
@@ -646,8 +676,16 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (lastStep || (send && !next)) {
       if (!send) return result('needs_human', `${label}: the last step has no Submit button.`);
       if (!submit) return result('ready', 'Filled every page; stopped at Review without submitting.');
+      // Re-read after filling/recovery; an optional invalid field can still block submission.
+      state = await look(page);
+      if (state.errors || state.fields.some(f => f.invalid || (f.required && !f.value)))
+        return result('needs_human', 'Review validation failed; application was not submitted.');
+      const currentSend = pick(state.buttons, SUBMIT, /pageFooterSubmitButton/);
+      if (!currentSend || !SUBMIT.test(currentSend.label)) return result('needs_human', 'No confirmed Submit action on the current page.');
       log('Submitting…');
-      await at(page, send.id).click();
+      await page.evaluate(() => { window.__sfAllowSubmit = true; });
+      try { await at(page, currentSend.id).click(); }
+      finally { await page.evaluate(() => { window.__sfAllowSubmit = false; }).catch(() => {}); }
       state = await settle(page, state, 15000);
       if (DONE.test(state.body)) return result('submitted', 'The site confirmed the application.');
       return result('needs_human', state.errors ? `The site did not take it: ${state.errors}` : 'Clicked Submit, but no confirmation showed.');
@@ -656,17 +694,18 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (SUBMIT.test(next.label)) return result('needs_human', `${label}: refusing to click "${next.label}" as Next.`);
     const before = state;
     log(`${label}: Next`);
-    await at(page, next.id).click();
+    if (!await safeNext(page, next.id)) { state = await look(page); continue; }
     state = await settle(page, before);
     const moved = state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name;
     if (!moved) {
       if (await recoverFields(page, state, ctx, filled)) {
         // Retry Next directly: ordinary bank filling must not overwrite the repaired value.
-        await at(page, next.id).click();
+        if (!await safeNext(page, next.id)) { state = await look(page); continue; }
         state = await settle(page, state);
         if (state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name) { stuck = 0; continue; }
         if (await recoverFields(page, state, ctx, filled)) {
-          await at(page, next.id).click(); state = await settle(page, state);
+          if (!await safeNext(page, next.id)) { state = await look(page); continue; }
+          state = await settle(page, state);
           if (state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name) { stuck = 0; continue; }
         }
       }
