@@ -100,7 +100,7 @@ test('with submit turned on it sends the application and sees the confirmation',
 });
 
 test('experience configuration does not suppress disclosure fields when employment wording appears', async () => {
-  const { r, log } = await run('/job', { experience: { jobs: [], education: [] }, snapshot: async () => {} });
+  const { r, log } = await run('/job', { experience: { jobs: [], education: [] } });
   assert.equal(r.status, 'ready', r.reason);
   assert.equal(log.submitted, 0);
   assert.match(log.steps[3].gender, /do not wish/);
@@ -194,7 +194,10 @@ test("an 'Add a Job' section that already shows an empty box gets the first job 
   assert.equal(v['work-1-title'], 'Senior Software Engineer');
   assert.equal(v['work-1-company'], 'Acme');
   assert.equal(v['work-1-from'], '07/2023');
+  assert.equal(v['work-1-current'], true);
+  assert.equal(v['work-2-title'], 'Developer'); // not written over job 1 after its box was redrawn
   assert.equal(v['work-2-company'], 'Beta Co');
+  assert.equal(v['work-2-current'], false);
   assert.equal(v['work-2-to'], '07/2023');
   assert.equal(v['work-3-title'], undefined);
   assert.equal(v['edu-1-school'], 'Test University');

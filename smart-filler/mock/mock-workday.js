@@ -55,7 +55,7 @@ const PAGES = [
     + text('salary', 'What are your salary expectations?', true)
     + area('why', 'Why are you interested in working at Acme?', true)
     + text('ssn', 'Social Security Number'),
-  () => dropdown('gender', 'Gender', ['Male', 'Female', 'I do not wish to answer'], true)
+  () => '<p>Equal employment opportunity disclosures</p>' + dropdown('gender', 'Gender', ['Male', 'Female', 'I do not wish to answer'], true)
     + dropdown('ethnicity', 'Please select the ethnicity which most accurately describes how you identify yourself', ['Hispanic or Latino', 'White', 'I do not wish to answer'], true)
     + dropdown('veteran', 'Veteran Status', ['I am a protected veteran', 'I am not a protected veteran', 'I do not wish to answer'], true)
     + check('consent', 'Yes, I have read and consent to the terms and conditions', true)
@@ -79,13 +79,24 @@ const eduBlock = ${eduBlock.toString()};
 const text = ${text.toString()}, area = ${area.toString()}, check = ${check.toString()}, monthYear = ${monthYear.toString()}, dropdown = ${dropdown.toString()}, req = ${req.toString()};
 function addWork() { const w = $('#work'); w.insertAdjacentHTML('beforeend', workBlock(w.children.length + 1)); bind(w.lastElementChild); $('[aria-label="Add Work Experience"]').textContent = 'Add Another'; }
 function addEdu() { const e = $('#edu'); e.insertAdjacentHTML('beforeend', eduBlock(e.children.length + 1)); bind(e.lastElementChild); $('[aria-label="Add Education"]').textContent = 'Add Another'; }
-// Like Workday: ticking "I currently work here" redraws the dates, wiping From and hiding To.
+// Like Workday: changing "I currently work here" redraws the whole job box. Every field becomes a new element (so
+// anything holding the old ones is stale), the typed From is wiped, and To is hidden while the box is ticked.
 function bindCurrent(root) {
   root.querySelectorAll('input[id$="-current"]').forEach((c) => c.addEventListener('change', () => {
     const k = c.id.split('-')[1];
-    document.querySelectorAll('#work-' + k + '-from input').forEach((i) => { i.value = ''; });
-    const to = document.getElementById('work-' + k + '-to');
-    if (to) to.closest('[data-automation-id^="formField-"]').classList.toggle('hidden', c.checked);
+    const box = c.closest('[role="group"]');
+    const keep = {};
+    box.querySelectorAll('input[type=text], textarea').forEach((i) => { keep[i.id] = i.value; });
+    const on = c.checked;
+    setTimeout(() => {
+      box.outerHTML = workBlock(Number(k));
+      const fresh = document.querySelector('[aria-labelledby="work-' + k + '-h"]');
+      fresh.querySelectorAll('input[type=text], textarea').forEach((i) => { if (keep[i.id] !== undefined) i.value = keep[i.id]; });
+      document.getElementById('work-' + k + '-current').checked = on;
+      const to = document.getElementById('work-' + k + '-to');
+      if (to) to.closest('[data-automation-id^="formField-"]').classList.toggle('hidden', on);
+      bind(fresh);
+    }, 150);
   }));
 }
 document.addEventListener('DOMContentLoaded', () => bindCurrent(document));

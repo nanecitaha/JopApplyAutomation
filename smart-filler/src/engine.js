@@ -349,70 +349,102 @@ const DEGREE_NAMES = { bachelor: ["Bachelor's Degree", 'Bachelors Degree', "Bach
 const WORK_TITLES = ['Work Experience', 'Add a Job', 'Employment History', 'Employment', 'Experience', 'Jobs', 'Work History'];
 const SCHOOL_TITLES = ['Education', 'Add Education', 'Schools', 'Education History'];
 
-// Fills one job or school box from experience.json.
-async function fillBlock(page, ctx, item, fields, parts, title) {
-  const done = [];
-  const name = item.company || item.school || title;
-  // "I currently work here" first: ticking it makes Workday redraw the dates (it hides To) and wipes a From already typed.
-  const partOf = (f) => (parts.find(([, re]) => re.test(f.question)) || [])[0];
-  fields = [...fields].sort((a, b) => Number(partOf(b) === 'current') - Number(partOf(a) === 'current'));
-  for (const field of fields) {
-    ctx.tried.add(`${ctx.step}:${field.question}`);
-    ctx.entryIds.add(`${ctx.step}:${field.id}`); // ids start over on a new page: keyed by step
-    const part = (parts.find(([, re]) => re.test(field.question)) || [])[0];
-    const answer = part ? item[part] : undefined;
-    if (part === 'current') {
-      if (item.current) { await tick(page, field.id); done.push({ question: `${name}: ${field.question}`, answer: 'Yes', source: 'experience', status: 'filled', required: field.required }); }
-      continue;
-    }
-    if (part === 'to' && item.current) continue;
-    if (answer === undefined || answer === null || answer === '') {
-      done.push({ question: `${name}: ${field.question}`, status: 'left', reason: 'Not in experience.json.', required: field.required });
-      continue;
-    }
-    const alts = part === 'degree' ? DEGREE_NAMES[/master/i.test(answer) ? 'master' : 'bachelor'] : [];
-    if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
-    const ok = await put(page, field, answer, [], alts).catch(() => false);
-    done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : 'failed', required: field.required });
+// Each field's numbered box ("Add a Job 2", "Work Experience 1", "Education 1"): the last numbered heading above it.
+// A box is found again by this label after Workday redraws it, when its fields are new elements.
+const boxLabels = (page) => page.evaluate(() => {
+  const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+  const heads = [...document.querySelectorAll('h1, h2, h3, h4, h5, h6, legend, [role="heading"]')].filter((h) => /\S\s+\d{1,2}$/.test(clean(h.innerText)));
+  const out = {};
+  for (const el of document.querySelectorAll('[data-sf]')) {
+    let label = '';
+    for (const h of heads) if (h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) label = clean(h.innerText);
+    if (label) out[el.dataset.sf] = label;
   }
+  return out;
+});
+
+// The job or school boxes on the page, by label, with their fields; only boxes that have the anchor (a job title or
+// company, a school), so a page's other numbered headings don't count.
+async function boxesOn(page, parts, anchor) {
+  const state = await look(page);
+  const labels = await boxLabels(page);
+  const boxes = new Map();
+  for (const f of state.fields) {
+    const label = labels[f.id];
+    const part = (parts.find(([, re]) => re.test(f.question)) || [])[0];
+    if (!label || !part) continue;
+    if (!boxes.has(label)) boxes.set(label, { label, parts: new Set(), fields: [] });
+    boxes.get(label).parts.add(part);
+    boxes.get(label).fields.push({ ...f, part });
+  }
+  return [...boxes.values()].filter((b) => anchor.some((a) => b.parts.has(a)));
+}
+
+async function setBox(page, id, on) {
+  const el = at(page, id);
+  if ((await el.isChecked().catch(() => null)) === on) return true;
+  await (on ? el.check({ force: true }) : el.uncheck({ force: true })).catch(() => {});
+  if ((await el.isChecked().catch(() => null)) !== on) await el.evaluate((e) => { const l = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (l || e).click(); }).catch(() => {});
+  await sleep(300);
+  return (await el.isChecked().catch(() => null)) === on;
+}
+
+// Fills one job or school box from experience.json. "I currently work here" is set first, because Workday redraws the
+// box when it changes (its fields become new elements and a typed From is wiped); the box is then read again by label.
+async function fillBox(page, ctx, item, label, parts, anchor) {
+  const done = [];
+  const name = item.company || item.school || label;
+  const find = async () => (await boxesOn(page, parts, anchor)).find((b) => b.label === label)?.fields || [];
+  let fields = await find();
+  const current = fields.find((f) => f.part === 'current');
+  if (current) {
+    const ok = await setBox(page, current.id, !!item.current);
+    done.push({ question: `${name}: ${current.question}`, answer: item.current ? 'Yes' : 'No', source: 'experience', status: ok ? 'filled' : 'failed', required: current.required });
+    await sleep(700);
+    fields = await find();
+  }
+  for (const part of ['title', 'company', 'location', 'from', 'to', 'description', 'school', 'degree', 'field', 'gpa']) {
+    for (const f of fields.filter((x) => x.part === part)) {
+      // Found by label and part each time, so a redraw between fields can't send an answer to the wrong box.
+      const field = (await find()).find((x) => x.part === part && x.question === f.question) || f;
+      ctx.tried.add(`${ctx.step}:${field.question}`);
+      ctx.entryIds.add(`${ctx.step}:${field.id}`); // ids start over on a new page: keyed by step
+      if (part === 'to' && item.current) continue;
+      const answer = item[part];
+      if (answer === undefined || answer === null || answer === '') {
+        done.push({ question: `${name}: ${field.question}`, status: 'left', reason: 'Not in experience.json.', required: field.required });
+        continue;
+      }
+      const alts = part === 'degree' ? DEGREE_NAMES[/master/i.test(answer) ? 'master' : 'bachelor'] : [];
+      if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
+      const ok = await put(page, field, answer, [], alts).catch(() => false);
+      done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : 'failed', required: field.required });
+    }
+  }
+  for (const f of await find()) ctx.entryIds.add(`${ctx.step}:${f.id}`);
   return done;
 }
 
-// Empty job or school boxes the site already shows (Buildertrend starts with "Add a Job 1"), in page order. A box is a
-// run of fields that starts again when a part repeats; it counts only if it has its anchor (a job title or company, a
-// school), so the dates under Education never pass for a job.
-function emptyBlocks(state, ctx, parts, anchor) {
-  const blocks = [];
-  let cur = null;
-  for (const f of state.fields) {
-    const part = (parts.find(([, re]) => re.test(f.question)) || [])[0];
-    if (!part || ctx.entryIds.has(`${ctx.step}:${f.id}`)) continue;
-    if (!cur || cur.parts.has(part)) { cur = { parts: new Set(), fields: [] }; blocks.push(cur); }
-    cur.parts.add(part);
-    cur.fields.push(f);
-  }
-  return blocks.filter((b) => anchor.some((a) => b.parts.has(a)) && b.fields.every((f) => !f.value || f.kind === 'checkbox'));
-}
-
-// Puts one entry per job or school on the page: first into the empty boxes the site already shows, then one Add each.
+// Puts one entry per job or school on the page: first into the empty numbered boxes the site already shows, then one
+// Add each, filling the box whose number is new.
 async function addEntries(page, ctx, titles, items, parts, anchor) {
   const done = [];
   let next = 0;
-  for (const block of emptyBlocks(await look(page), ctx, parts, anchor)) {
+  const empty = (b) => b.fields.every((f) => !f.value || f.kind === 'checkbox');
+  for (const box of (await boxesOn(page, parts, anchor)).filter(empty)) {
     if (next >= items.length) break;
-    done.push(...await fillBlock(page, ctx, items[next++], block.fields, parts, titles[0]));
+    done.push(...await fillBox(page, ctx, items[next++], box.label, parts, anchor));
   }
   for (; next < items.length; next++) {
     const add = await addButtonOf(page, titles);
     if (!add) break;
-    const before = new Set((await look(page)).fields.map((f) => f.id));
+    const seen = new Set((await boxesOn(page, parts, anchor)).map((b) => b.label));
     await press(page, add);
-    let fresh = [];
-    for (let i = 0; i < 12 && !fresh.length; i++) { await sleep(400); fresh = (await look(page)).fields.filter((f) => !before.has(f.id)); }
-    if (!fresh.length) { done.push({ question: `${titles[0]}: Add`, status: 'failed', reason: 'Clicking Add showed no new fields.', required: false }); break; }
+    let fresh = null;
+    for (let i = 0; i < 15 && !fresh; i++) { await sleep(400); fresh = (await boxesOn(page, parts, anchor)).find((b) => !seen.has(b.label)); }
+    if (!fresh) { done.push({ question: `${titles[0]}: Add`, status: 'failed', reason: 'Clicking Add showed no new numbered box.', required: false }); break; }
     await sleep(500);
-    fresh = (await look(page)).fields.filter((f) => !before.has(f.id) && !ctx.entryIds.has(`${ctx.step}:${f.id}`));
-    done.push(...await fillBlock(page, ctx, items[next], fresh, parts, titles[0]));
+    done.push(...await fillBox(page, ctx, items[next], fresh.label, parts, anchor));
   }
   return done;
 }
