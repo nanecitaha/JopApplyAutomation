@@ -90,7 +90,7 @@ async function fill() {
     }
     if (!config.email) return { ok: false, reason: 'The site wants an account. Set "accounts": { "email": ... } in private/config.json.' };
     say(`No account on ${siteKey} yet: creating one.`);
-    const r = await createAccount(page, { url: page.url(), stay: true, email: config.email, profile: profileFromBank(db), acceptTerms: config.acceptTerms,
+    const r = await createAccount(page, { url: page.url(), stay: true, email: config.email, profile: profileFromBank(db), acceptTerms: config.acceptTerms, repair: values['no-ai'] ? null : field => api.repair(field),
       readEmail: gmail && ((o) => waitForVerification(gmail, { ...o, company: values.company || '' })), log: say });
     saveAccount(db, { siteKey, site: classifyUrl(url)?.ats ?? null, company: values.company ?? null, email: config.email, password: r.password, status: r.status, reason: r.reason, signupUrl: page.url() });
     say(`Account: ${r.status}. ${r.reason}`);

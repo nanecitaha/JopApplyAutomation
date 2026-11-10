@@ -18,6 +18,8 @@ const ROUTES = {
     <button type=button onclick="location.href='/wd/signup'">Create Account</button>`),
   '/wd/signup': signupForm('/wd/signup'),
   '/terms': signupForm('/terms', '<label><input type=checkbox name=terms required> I agree to the Terms and Privacy Policy</label>'),
+  '/short-consent': signupForm('/short-consent', '<div><p>By ticking this box I agree to the Terms and privacy policy.</p><label><input type=checkbox name=c> I accept</label></div>'),
+  '/factual-box': signupForm('/factual-box', '<label><input type=checkbox name=c required> I have a professional license</label>'),
   '/names': signupForm('/names', '<label for=fn>First Name</label><input id=fn name=first required><label for=ln>Last Name</label><input id=ln name=last required>'),
   '/code': signupForm('/code'),
   '/link': signupForm('/link'),
@@ -210,4 +212,27 @@ test("Workday's \"An email has been sent to you. Please verify your account.\" i
 test("a postal, zip or phone code box is not the site's emailed code", () => {
   for (const label of ['Postal Code', 'Zip Code', 'Country Phone Code', 'Promo code', 'Referral code']) assert.equal(isCode({ type: 'text', label }), false, label);
   for (const label of ['Verification code', 'Enter the code we emailed you', 'One-time passcode', 'Code']) assert.equal(isCode({ type: 'text', label }), true, label);
+});
+
+test('AI recovery classifies short account consent labels using local context without passwords', async () => {
+  let evidence;
+  const r = await run('/short-consent', { acceptTerms: true, repair: async field => {
+    evidence = field; return { action: 'set', value: 'Yes' };
+  } });
+  assert.equal(r.status, 'verified', r.reason);
+  assert.equal(posts['/short-consent'].at(-1).get('c'), 'on');
+  assert.match(evidence.constraints.context, /Terms and privacy/);
+  assert.ok(!JSON.stringify(evidence).includes('Test-Only-Pa55!'));
+  assert.ok(!JSON.stringify(evidence).includes('testy@example.com'));
+});
+
+test('AI cannot bypass disabled consent or turn required personal facts into terms', async () => {
+  let calls = 0;
+  const repair = async () => { calls++; return { action: 'stop', value: '' }; };
+  await run('/short-consent', { repair });
+  assert.equal(calls, 0);
+  const r = await run('/factual-box', { acceptTerms: true, repair });
+  assert.equal(r.status, 'needs_human');
+  assert.equal(posts['/factual-box'], undefined);
+  assert.equal(calls, 1);
 });

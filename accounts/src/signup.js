@@ -73,7 +73,7 @@ async function settle(page, before, ms = 8000) {
 }
 
 // Fills the sign-up form on the page. Returns null when filled, or the reason it can't be.
-async function fillSignup(page, state, { email, password, profile, acceptTerms }) {
+async function fillSignup(page, state, { email, password, profile, acceptTerms, repair }) {
   const passwords = state.inputs.filter((i) => i.type === 'password');
   const emailBox = state.inputs.find(isEmail);
   if (!emailBox || !passwords.length) return 'No sign-up form found on the page.';
@@ -85,7 +85,31 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms }
     if (key && profile[key]) await act(page, i.id, (l) => l.fill(profile[key]));
   }
   for (const box of state.inputs.filter((i) => i.type === 'checkbox' && !i.value)) {
-    if (!TERMS.test(box.label) && !box.required) continue;
+    if (!TERMS.test(box.label)) {
+      // A short label such as "I accept" may have its explanation beside it.
+      // Ask the same recovery service about only this checkbox's local text.
+      if (!repair || !acceptTerms) {
+        if (!box.required) continue;
+        return 'Unrecognized required checkbox; cannot assume it is consent.';
+      }
+      const context = await page.locator(`[data-jaa="${box.id}"]`).evaluate(el => {
+        let node = el.parentElement;
+        for (let i = 0; node && i < 3; i++, node = node.parentElement) {
+          const text = (node.innerText || '').trim();
+          if (text.length > 25) return text.slice(0, 900);
+        }
+        return '';
+      });
+      let decision;
+      try { decision = await repair({ question: box.label, kind: 'checkbox', value: '',
+        original: 'Accept terms and privacy policy only. Do not opt into marketing or attest personal facts.',
+        error: 'Unchecked checkbox prevents account creation.', constraints: { context }, options: ['Yes', 'No'], history: [] }); }
+      catch { return 'AI could not classify the account checkbox.'; }
+      if (decision?.action !== 'set' || !/^(yes|true)$/i.test(decision.value)) {
+        if (!box.required) continue;
+        return 'AI could not identify required checkbox as authorized consent.';
+      }
+    }
     if (!acceptTerms) return `The site asks you to accept its terms ("${box.label.slice(0, 80)}"). Accepting is off in the settings.`;
     // Workday hides the real box under a drawn one: if checking it didn't stick, click its label instead.
     await act(page, box.id, async (l) => {
@@ -111,7 +135,7 @@ function rulesOf(state, extra = {}) {
   return { ...readRules(`${state.body} ${state.alerts}`, { minLength, maxLength: Number.isFinite(maxLength) ? maxLength : 0 }), ...extra };
 }
 
-export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, log = () => {}, stay = false }) {
+export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, log = () => {}, stay = false, repair = null }) {
   const since = new Date();
   // stay: the page is already on the sign-up step (the filler got there), so don't load it again.
   if (!stay) await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -141,7 +165,7 @@ export async function createAccount(page, { url, email, password: given = null, 
   let password = given || generatePassword(rules);
   let sent = false;
   for (let attempt = 1; ; attempt++) {
-    const problem = await fillSignup(page, state, { email, password, profile, acceptTerms });
+    const problem = await fillSignup(page, state, { email, password, profile, acceptTerms, repair });
     if (problem) return { status: problem.startsWith('No sign-up') ? 'failed' : 'needs_human', reason: problem, password: null };
     state = await look(page);
     const inForm = state.buttons.filter((b) => b.inForm);

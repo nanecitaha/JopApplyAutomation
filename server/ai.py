@@ -455,6 +455,9 @@ For an authorized numeric range where one number is needed, choose a number with
 Never invent facts, qualifications, dates, legal answers, or preferences. Never change a yes/no fact.
 If constraints cannot be met truthfully, return stop. Avoid previous failed values.
 Action set supplies a replacement value; stop supplies empty value. Reason: at most 12 words.
+For a checkbox, return set with Yes ONLY when local context clearly identifies terms/privacy agreement
+and original explicitly authorizes that consent. Return stop for marketing, factual declarations,
+unclear context, or other checkboxes. Never see or request passwords.
 No code, selectors, navigation, or submission. The browser will verify the result.'''
     raw = call_model(conn, 'field_repair', system, json.dumps(packet), 350, 'low', schema=REPAIR_SCHEMA)
     try:
