@@ -204,6 +204,8 @@ async function accept(page, field) {
   return (await put(page, field, answer).catch(() => false)) ? answer : '';
 }
 
+const DECLINE_ANSWER = /\b(decline|prefer not|not wish|don.?t wish|do not wish|choose not|not to (answer|disclose|say|self))/i;
+
 // Fills every empty field on the page it can. Returns what it did, field by field.
 async function fillPage(page, state, ctx) {
   const done = [];
@@ -235,8 +237,14 @@ async function fillPage(page, state, ctx) {
         let ok = true;
         for (const [i] of ticks) ok = (await tick(page, field.ids[i], field.options[i])) && ok;
         done.push({ question: field.question, answer: ticks.map(([i]) => field.options[i]).join('; '), source: 'bank', status: ok ? 'filled' : 'failed', required: field.required });
-      } else done.push({ question: field.question, status: 'unknown', reason: 'Only exact bank answers tick boxes.', required: field.required, kind: field.kind, options: field.options });
-      continue;
+        continue;
+      }
+      // A saved "decline to answer" (Race/ethnicity, Gender, Veteran) also ticks the box that declines, even when the
+      // site words the question its own way. Any other loosely matched answer never ticks boxes.
+      if (!(a && DECLINE_ANSWER.test(String(a.answer)))) {
+        done.push({ question: field.question, status: 'unknown', reason: 'Only exact bank answers tick boxes.', required: field.required, kind: field.kind, options: field.options });
+        continue;
+      }
     }
     if (a && field.kind === 'checkbox' && a.kind !== 'exact') { done.push({ question: field.question, status: 'unknown', reason: 'Only an exact bank answer ticks a box.', required: field.required }); continue; }
     if (a) {

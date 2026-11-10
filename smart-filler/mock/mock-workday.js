@@ -71,8 +71,11 @@ const PAGES = [
     + text('salary', 'What are your salary expectations?', true)
     + area('why', 'Why are you interested in working at Acme?', true)
     + text('ssn', 'Social Security Number'),
-  () => '<p>Equal employment opportunity disclosures</p>' + dropdown('gender', 'Gender', ['Male', 'Female', 'I do not wish to answer'], true)
-    + dropdown('ethnicity', 'Please select the ethnicity which most accurately describes how you identify yourself', ['Hispanic or Latino', 'White', 'I do not wish to answer'], true)
+  (o = {}) => '<p>Equal employment opportunity disclosures</p>' + dropdown('gender', 'Gender', ['Male', 'Female', 'I do not wish to answer'], true)
+    + (o.ethnicityBoxes
+      // Alkami's way: one box per answer, in an inner fieldset with no legend, React-ticked a moment late.
+      ? checksWd('ethnicity', 'Please select the ethnicity (or ethnicities) which most accurately describe(s) how you identify yourself.', ['American Indian or Alaska Native (United States of America)', 'Asian (United States of America)', 'I do not wish to answer. (United States of America)', 'White (United States of America)'], true)
+      : '') + (o.ethnicityBoxes ? '' : dropdown('ethnicity', 'Please select the ethnicity which most accurately describes how you identify yourself', ['Hispanic or Latino', 'White', 'I do not wish to answer'], true))
     + dropdown('veteran', 'Veteran Status', ['I am a protected veteran', 'I am not a protected veteran', 'I do not wish to answer'], true)
     + check('consent', 'Yes, I have read and consent to the terms and conditions', true)
     + radio('ack', 'I acknowledge that I have read the Applicant Privacy Notice', ['I do not acknowledge', 'I acknowledge'], true)

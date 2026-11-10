@@ -84,7 +84,10 @@ export function readPage() {
         const key = group ? id(group) : el.name;
         if (seenGroups.has(key)) continue;
         seenGroups.add(key);
-        const qEl = group && (group.tagName === 'FIELDSET' ? group.querySelector('legend') : labelEl(group));
+        // Workday can put the boxes in an inner fieldset with no legend (Alkami's ethnicity, Slate's disability): the
+        // question is then the legend of the form field around it, never the first box's label.
+        const outer = () => { const ff = group.closest('[data-automation-id^="formField-"]'); return ff && ff.querySelector('legend'); };
+        const qEl = group && ((group.tagName === 'FIELDSET' ? group.querySelector('legend') : labelEl(group)) || outer());
         const question = qEl ? text(qEl) : labelOf(el);
         const options = peers.map((p) => labelOf(p));
         fields.push({ ...base, id: id(el), kind: type === 'radio' ? 'radio' : 'checkgroup', question, options, ids: peers.map(id),
