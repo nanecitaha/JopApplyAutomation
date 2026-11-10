@@ -26,16 +26,21 @@ function bank() {
   return b;
 }
 
-// One form page (the last one: Submit, so the filler stops there) with the given fields.
-async function fill(fields, opts = {}) {
+// One form page with the given fields: the last one (Submit) unless next is set (a Next button, then a Review page).
+// Records whether Submit or Next was clicked.
+async function fill(fields, opts = {}, { next = false } = {}) {
   const page = await browser.newPage();
   try {
-    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset=utf-8>
-      <h2>Apply</h2><form onsubmit="return false">${fields}<button type=button>Submit</button></form>` }));
+    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: r.request().url().endsWith('/review')
+      ? '<!doctype html><h2>Review</h2><button type=button onclick="window.__submitted=true">Submit</button>'
+      : `<!doctype html><meta charset=utf-8><h2>Apply</h2><form onsubmit="return false">${fields}${next
+        ? '<button type=button onclick="sessionStorage.next=1;location.href=\'/review\'">Next</button>'
+        : '<button type=button onclick="sessionStorage.submitted=1">Submit</button>'}</form>` }));
     const r = await fillApplication(page, { url: 'http://test.local/form', bank: bank(), resume, ...opts });
     const rows = r.pages.flatMap((p) => p.fields);
     const values = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('input[id]')].map((i) => [i.id, i.value])));
-    return { r, rows, values };
+    const clicked = await page.evaluate(() => ({ submitted: !!sessionStorage.submitted || !!window.__submitted, next: !!sessionStorage.next }));
+    return { r, rows, values, clicked };
   } finally { await page.close(); }
 }
 
@@ -119,6 +124,10 @@ test('what counts as the page holding the answer', () => {
   // A phone number in the site's own format, only in a phone field.
   assert.ok(t('(555) 555-0123', '5555550123', { question: 'Phone Number' }));
   assert.ok(t('+1 555 555 0123', '(555) 555-0123', { type: 'tel' }));
+  assert.ok(t('(555) 555-0123', '+1 555 555 0123', { type: 'tel' }));
+  // Another country's code is another number.
+  assert.ok(!t('+44 555 555 0123', '+1 555 555 0123', { type: 'tel' }));
+  assert.ok(!t('+44 555 555 0123', '(555) 555-0123', { type: 'tel' }));
   assert.ok(!t('(555) 555-0123', '5555550123', { question: 'Employee ID' }));
   assert.ok(!t('555', '5555550123', { question: 'Phone Number' }));
   // A plain number with separators is the same number; a range is not its digits run together.
@@ -143,4 +152,43 @@ test('what counts as the page holding the answer', () => {
   // Boxes: ticked for yes, unticked for no.
   assert.ok(holds('checkbox', 'on', 'Yes') && holds('checkbox', '', 'No'));
   assert.ok(!holds('checkbox', '', 'Yes') && !holds('checkbox', 'on', 'No'));
+});
+
+const failedUpload = `<div data-automation-id="formField-resume"><label>Resume *</label><input type=file id=cv aria-required=true><div id=files></div></div>`;
+
+test('a failed required upload stops the run before Submit, even with --submit', async () => {
+  const { r, clicked } = await fill(failedUpload, { submit: true });
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /Resume.*never listed/);
+  assert.equal(clicked.submitted, false);
+});
+
+test('a failed required upload stops the run before Next', async () => {
+  const { r, clicked } = await fill(failedUpload, {}, { next: true });
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /Resume/);
+  assert.equal(clicked.next, false);
+});
+
+const twoWrongCities = `<div id=wrap><label for=city>City</label><input id=city></div>
+  <script>document.getElementById('city').addEventListener('blur', () => setTimeout(() => {
+    document.getElementById('wrap').innerHTML = '<label for=c1>City</label><input id=c1 value=Wrongville><label for=c2>City</label><input id=c2 value=Elsewhere>'; }, 50));</script>`;
+
+test('a redraw into two alike boxes with wrong values stops the run before Submit', async () => {
+  const { r, clicked } = await fill(twoWrongCities, { submit: true });
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /City/);
+  assert.equal(clicked.submitted, false);
+});
+
+test('a redraw into two alike boxes with wrong values stops the run before Next', async () => {
+  const { r, clicked } = await fill(twoWrongCities, {}, { next: true });
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.equal(clicked.next, false);
+});
+
+test('a failed optional field left empty does not stop the run', async () => {
+  const { r } = await fill(`<label for=city>City</label><input id=city>
+    <script>document.getElementById('city').addEventListener('blur', (e) => setTimeout(() => { e.target.value = ''; }, 50));</script>`);
+  assert.equal(r.status, 'ready', r.reason);
 });

@@ -96,25 +96,42 @@ let tracer = () => {};
 // still didn't, the fill counts as failed, and a wrong value left in it is remembered so Next and Submit stop on it.
 // A field that can't be told apart from others after a redraw, or a page that can't be read, is not verified: failed.
 // refind: how the caller finds this field again (a job box knows its own heading), when it has a better way.
-const misses = new Map(); // field id -> the value the page held instead
-async function put(page, field, answer, hints = [], alts = [], { refind = null } = {}) {
+// Every fill that failed, kept until a later fill of the same field checks out: Next and Submit look at this list,
+// not only at the page, because a failed upload or a field lost in a redraw can look fine on the page.
+// key -> { question, kind, required, locate: how to find the field now, reason }
+const unresolved = new Map();
+async function put(page, field, answer, hints = [], alts = [], { refind = null, key = null } = {}) {
   tracer(field.question);
+  const k = key || `${field.kind}|${field.question}`;
+  const locate = refind || (() => current(page, field));
+  const fail = (reason) => { unresolved.set(k, { question: field.question, kind: field.kind, required: !!field.required, locate, reason }); return false; };
   let target = field;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const expect = await operate(page, target, answer, hints, alts);
-    if (!expect) return false;
+    const expect = await operate(page, target, answer, hints, alts).catch(() => false);
+    if (!expect) return fail('the answer could not be put in');
     await sleep(attempt ? 700 : 120);
-    const now = refind ? await refind().catch(() => null) : await current(page, field);
+    const now = await locate().catch(() => null);
     if (now && holds(field.kind, now.value, answer, { hints, alts, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
-      misses.delete(field.id);
-      if (now.id !== field.id) misses.delete(now.id);
+      unresolved.delete(k);
       return true;
     }
-    if (now && now.value) misses.set(now.id, now.value);
-    if (!now) return false;
+    if (!now) return fail('the field could not be found again to check it');
     target = now;
   }
-  return false;
+  return fail('the page did not keep the answer');
+}
+
+// What on the list still stops the run: a required field, one that shows something (a wrong value, or a file the site
+// never took), one that can't be found again, and every failed upload. A failed optional field left empty sends nothing
+// wrong, so it doesn't stop anything.
+async function blockers() {
+  const out = [];
+  for (const u of unresolved.values()) {
+    const now = await u.locate().catch(() => null);
+    const shows = u.kind === 'file' ? '' : now?.value || '';
+    if (u.kind === 'file' || u.required || !now || now.value) out.push({ ...u, shows });
+  }
+  return out;
 }
 
 // The field as the page shows it now: by the page reader's mark if it's still there, else the one field of the same
@@ -143,7 +160,11 @@ export function holds(kind, value, answer, { hints = [], alts = [], expect = nul
       if (!want) return true;
       if (v === want) return true;
       // A phone number the site formats its own way, (555) 555-0123 or +1 555 555 0123: only in a phone field.
-      if ((type === 'tel' || PHONE_Q.test(question)) && digits(want).length >= 7 && digits(v).length >= digits(want).length && digits(v).endsWith(digits(want).slice(-10))) return true;
+      // The whole number must match; the only difference allowed is the US/Canada country code 1 added or dropped.
+      if (type === 'tel' || PHONE_Q.test(question)) {
+        const a = digits(want), b = digits(v);
+        if (a.length >= 7 && (a === b || (a.length === 10 && b === `1${a}`) || (b.length === 10 && a === `1${b}`))) return true;
+      }
       // A plain number the site writes with separators: 150000 is 150,000 (never a range: 100-200 is not 100200).
       if (/^[\d,.$\s]+$/.test(want) && /^[\d,.$\s]+$/.test(v) && Number(want.replace(/[,$\s]/g, '')) === Number(v.replace(/[,$\s]/g, ''))) return true;
       // Text cut by the box's own length limit.
@@ -329,6 +350,7 @@ async function fillPage(page, state, ctx) {
       if (ticks.length) {
         let ok = true;
         for (const [i] of ticks) ok = (await tick(page, field.ids[i], field.options[i])) && ok;
+        if (!ok) unresolved.set(`${field.kind}|${field.question}`, { question: field.question, kind: field.kind, required: !!field.required, locate: () => current(page, field), reason: 'a box did not stay ticked' });
         done.push({ question: field.question, answer: ticks.map(([i]) => field.options[i]).join('; '), source: 'bank', status: ok ? 'filled' : 'failed', required: field.required });
         continue;
       }
@@ -394,6 +416,8 @@ async function fillPage(page, state, ctx) {
     }
     const why = { selected: 'The file was chosen, but the site never listed it as uploaded.', uploading: 'The upload did not finish.',
       lost: 'The upload box could not be found again to check it.' };
+    if (state === 'accepted') unresolved.delete(`file|${upload.question}`);
+    else unresolved.set(`file|${upload.question}`, { question: upload.question, kind: 'file', required: !!upload.required, locate: () => current(page, upload), reason: why[state] || `the site refused the file (${state.slice(10, 150)})` });
     done.push({ question: upload.question, answer: name, source: 'resume', status: state === 'accepted' ? 'filled' : 'failed', required: upload.required,
       ...(state === 'accepted' ? {} : { reason: why[state] || `The site refused the file (${state.slice(10, 150)}).` }) });
   }
@@ -580,7 +604,7 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
       if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
       // Checked in this box: "From" is in every job box, so only the box's own heading says which one it is.
       const refind = async () => (await find()).find((x) => x.part === part && x.question === field.question) || null;
-      const ok = await put(page, field, answer, [], alts, { refind }).catch(() => false);
+      const ok = await put(page, field, answer, [], alts, { refind, key: `${label}|${part}|${field.question}` }).catch(() => false);
       done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : (parts === SCHOOL_PARTS && !field.required ? 'left' : 'failed'), ...(ok ? {} : { reason: 'Could not fill the saved experience value; review this field.' }), required: field.required });
     }
   }
@@ -793,7 +817,7 @@ const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.aut
 export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
-  misses.clear();
+  unresolved.clear();
   const ctx = { bank, ai, log, resume, experience, repair, repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), entryIds: new Set(), step: 0 };
   let stepLabel = '';
   tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
@@ -886,6 +910,9 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     // Password boxes that showed up while waiting: this step is the account step (Workday draws it late).
     if (state.passwords.length || OOPS.test(state.body)) continue;
     const label = state.step.name || `page ${turn + 1}`;
+    // Failures belong to their page: a new page starts with an empty list (the same page again keeps it).
+    const pageKey = `${state.step.n}:${state.step.name}:${state.url}`;
+    if (pageKey !== ctx.pageKey) { unresolved.clear(); ctx.pageKey = pageKey; }
     stepLabel = label;
     if (jobCheck) {
       const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
@@ -928,10 +955,10 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (blank.length) { await sleep(2000); state = await look(page); blank = state.fields.filter((f) => f.required && !f.value); }
     if (blank.length && await recoverFields(page, state, ctx, filled)) { state = await look(page); blank = state.fields.filter(f => f.required && !f.value); }
     if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
-    // A field that ended up holding something other than the answer given (the site changed it, or the wrong option
-    // stuck) stops the run before Next or Submit, required or not: it would be sent with a wrong answer.
-    const wrong = state.fields.filter((f) => f.value && misses.has(f.id));
-    if (wrong.length) return result('needs_human', `${label}: these don't hold the answer that was given: ${wrong.map((f) => `${f.question.slice(0, 50)} (shows "${String(f.value).slice(0, 40)}")`).join('; ')}`);
+    // A fill that failed and still matters (see blockers) stops the run before Next or Submit: the page could be sent
+    // with a wrong answer, a missing resume, or a field nobody checked.
+    const failedFills = await blockers();
+    if (failedFills.length) return result('needs_human', `${label}: these didn't take the answer given: ${failedFills.map((u) => `${u.question.slice(0, 50)}${u.shows ? ` (shows "${String(u.shows).slice(0, 40)}")` : ''}: ${u.reason}`).join('; ')}`);
     // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
     // and the only place the engine ever clicks Submit.
     // Dry run (tests and probes): fill the first form page, then stop before anything is sent.
