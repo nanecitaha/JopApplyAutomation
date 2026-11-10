@@ -89,8 +89,76 @@ async function tick(page, id, label = '') {
 // Told which field is being filled, so a slow one can be named (the CLI shows it after a few seconds).
 let tracer = () => {};
 
+// Puts one answer into one field and checks the page kept it. Pages redraw fields and some take a value a moment
+// late or throw it away (a date wiped by a redraw, a tick React undoes), so a fill that ran without an error isn't
+// proof: the field is found again on the page as it is now, and what it holds is compared with the answer. If it didn't
+// stay, it is filled once more; if it still didn't, the fill counts as failed. Returns true only when the field holds it.
 async function put(page, field, answer, hints = [], alts = []) {
   tracer(field.question);
+  if (!await operate(page, field, answer, hints, alts)) return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await sleep(attempt ? 700 : 120);
+    const now = await current(page, field);
+    // Several fields alike ("From" in each job box) and the mark gone: there's no telling which one it is now, so the
+    // operation's own result stands.
+    if (now === undefined) return true;
+    if (now && holds(field.kind, now.value, answer, hints, alts, field.value)) return true;
+    if (attempt || !now) break;
+    if (!await operate(page, now, answer, hints, alts).catch(() => false)) return false;
+  }
+  return false;
+}
+
+// The field as the page shows it now: by the page reader's mark if it's still there, else by kind and question.
+// null when it's gone; undefined when several fields could be it.
+async function current(page, field) {
+  const state = await look(page).catch(() => null);
+  if (!state) return undefined;
+  const same = state.fields.find((f) => f.id === field.id && f.kind === field.kind);
+  if (same) return same;
+  const alike = state.fields.filter((f) => f.kind === field.kind && f.question === field.question);
+  return alike.length === 1 ? alike[0] : alike.length ? undefined : null;
+}
+
+// Whether a field's value (as the page reader reads it) is the answer that was put in.
+export function holds(kind, value, answer, hints = [], alts = [], before = '') {
+  const v = String(value ?? '').trim();
+  const want = String(answer ?? '').trim();
+  const words = (x) => x.toLowerCase().replace(/[^a-z0-9@#+]+/g, '');
+  const digits = (x) => x.replace(/\D/g, '');
+  switch (kind) {
+    case 'text':
+    case 'textarea':
+      if (!want) return true;
+      if (words(v) === words(want)) return true;
+      // A phone number the site formats its own way: (555) 555-0123, +1 555 555 0123.
+      if (digits(want).length >= 7 && digits(want).length >= words(want).length - 3 && digits(v).endsWith(digits(want).slice(-10))) return true;
+      // Text cut at the box's length limit.
+      return words(v).length >= 20 && words(want).startsWith(words(v));
+    case 'date': {
+      const nums = (x) => (x.match(/\d+/g) || []).map(Number);
+      const a = nums(want), b = nums(v);
+      if (!a.length || !b.length) return false;
+      // MM/YYYY into a month-year box, YYYY into a year box, or the full MM/DD/YYYY: the numbers match in order.
+      return a.length === b.length ? a.every((n, i) => n === b[i]) : b.length > a.length && a.every((n, i) => n === b[b.length - a.length + i]);
+    }
+    case 'checkbox':
+      return !YES.test(want) || v === 'on';
+    case 'select':
+    case 'listbox':
+    case 'multiselect':
+    case 'radio':
+    case 'checkgroup': {
+      if (!v) return false;
+      if (v !== String(before ?? '').trim()) return true;
+      return v.split(/\s*;\s*/).some((part) => choiceOf([part], want, hints, alts) === 0);
+    }
+    default:
+      return true;
+  }
+}
+
+async function operate(page, field, answer, hints = [], alts = []) {
   const el = at(page, field.id);
   switch (field.kind) {
     case 'text':
@@ -286,9 +354,22 @@ async function fillPage(page, state, ctx) {
   // The resume goes into the first empty upload box.
   const upload = state.fields.find((f) => f.kind === 'file' && !f.value);
   if (upload && ctx.resume) {
-    await at(page, upload.id).setInputFiles(ctx.resume);
-    await sleep(1500);
-    done.push({ question: upload.question, answer: ctx.resume.split('/').pop(), source: 'resume', status: 'filled', required: upload.required });
+    // Checked like any other field: the file's name has to show up in the box (Workday lists it once it uploads).
+    const name = ctx.resume.split('/').pop();
+    let ok = false;
+    for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+      const box = attempt ? await current(page, upload) : upload;
+      if (!box) break;
+      await at(page, box.id).setInputFiles(ctx.resume).catch(() => {});
+      for (let i = 0; i < 8 && !ok; i++) {
+        await sleep(750);
+        const now = await current(page, upload);
+        ok = !!now && String(now.value || '').includes(name);
+        if (now === undefined) ok = true;
+      }
+    }
+    done.push({ question: upload.question, answer: name, source: 'resume', status: ok ? 'filled' : 'failed', required: upload.required,
+      ...(ok ? {} : { reason: 'The resume did not show up in the upload box.' }) });
   }
   return done;
 }

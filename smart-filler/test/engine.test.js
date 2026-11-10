@@ -143,7 +143,8 @@ test("Workday's Create Account step (inside the step bar) goes to sign-in, not t
   assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   assert.deepEqual(log.signins, [{ e: 'testy@example.com', p: 'Test-Only-Pa55!' }]);
   assert.ok(!r.pages.some((p) => /create account/i.test(p.step)), 'the account step is not filled as a form page');
-  assert.ok(Date.now() - t < 60000);
+  // Catches a field hanging for Playwright's 30 seconds; checking each fill adds a few seconds to the whole run.
+  assert.ok(Date.now() - t < 75000);
 });
 
 test('an account Workday wants verified first is reported as such, not as a failed sign-in', async () => {
