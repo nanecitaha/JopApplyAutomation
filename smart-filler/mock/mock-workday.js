@@ -26,8 +26,9 @@ const checks = (id, label, options, r = false) => `<div data-automation-id="form
 const date = (id, label, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
   <div id="${id}" name="${id}" role="group" data-automation-id="dateInputWrapper" aria-required="${r}">${['Month', 'Day', 'Year'].map((p) => `<input role="spinbutton" aria-label="${p}" data-automation-id="dateSection${p}-input" aria-required="${r}" size="4" value="">`).join('/')}</div></fieldset></div>`;
 const check = (id, label, r = false) => `<div data-automation-id="formField-${id}"><input id="${id}" type="checkbox" name="${id}" aria-required="${r}"><label for="${id}">${label}${req(r)}</label></div>`;
-const multiselect = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
-  <div data-automation-id="multiSelectContainer"><div data-automation-id="multiselectInputContainer"><input id="${id}" placeholder="Search" aria-required="${r}" autocomplete="off" data-uxi-widget-type="selectinput" value="">
+// multi: like Workday's Skills, each pick is added to the list, and Enter takes the only match by itself.
+const multiselect = (id, label, options, r = false, multi = false) => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
+  <div data-automation-id="multiSelectContainer"><div data-automation-id="multiselectInputContainer"><input id="${id}" placeholder="Search" aria-required="${r}" autocomplete="off" data-uxi-widget-type="selectinput" ${multi ? 'data-multi="true" ' : ''}value="">
   <div data-automation-id="promptAriaInstruction" class="hidden">0 items selected</div></div><ul data-automation-id="selectedItemList" role="listbox" aria-label="items selected"></ul></div>
   <div data-automation-id="activeListContainer" role="listbox" class="popup hidden" data-for="${id}">${options.map((o) => typeof o === 'string'
     ? `<div role="option" data-automation-id="menuItem"><div data-automation-id="promptLeafNode">${o}</div></div>`
@@ -48,6 +49,7 @@ const PAGES = [
     ? `<h3>Add a Job</h3><div id="work">${workBlock(1)}</div><button type="button" data-automation-id="add-button" aria-label="Add Work Experience" onclick="addWork()">Add Another</button>`
     : `<h3>Work Experience</h3><div id="work"></div><button type="button" data-automation-id="add-button" aria-label="Add Work Experience" onclick="addWork()">Add</button>`)
     + `<h3>Education</h3><div id="edu"></div><button type="button" data-automation-id="add-button" aria-label="Add Education" onclick="addEdu()">Add</button>`
+    + `<h3>Skills</h3>` + multiselect('skills', 'Type to Add Skills', ['C', 'C Sharp (Programming Language)', 'C# Programming', 'C# Unit Testing', 'C++ (Programming Language)', '.NET', 'ASP.NET Core', 'JavaScript', 'React.js', 'SQL', 'Amazon Web Services (AWS)', 'Python'], false, true)
     + upload() + text('linkedin', 'LinkedIn'),
   () => dropdown('auth', 'Are you legally authorized to work in the United States?', ['Yes', 'No'], true)
     + dropdown('sponsor', 'Will you now or in the future require sponsorship for employment visa status?', ['Yes', 'No'], true)
@@ -124,7 +126,10 @@ document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((inp) =>
   const filter = () => pop.querySelectorAll('[role=option]').forEach((o) => o.style.display = !inp.value || o.textContent.toLowerCase().includes(inp.value.toLowerCase()) ? '' : 'none');
   inp.onclick = () => { pop.classList.remove('hidden'); filter(); };
   inp.oninput = () => { pop.classList.remove('hidden'); filter(); };
-  inp.onkeydown = (e) => { if (e.key === 'Enter') { pop.classList.remove('hidden'); filter(); } };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') { pop.classList.remove('hidden'); filter();
+    const shown = [...pop.querySelectorAll('[role=option]')].filter((o) => o.style.display !== 'none');
+    // Like Workday's Skills: Enter takes the top (highlighted) result, right or wrong.
+    if (inp.dataset.multi && shown.length) pick(shown[0]); } };
   // A category (Workday's promptParentNode) swaps the list for its own entries.
   const pick = (o) => {
     if (o.dataset.children) {
@@ -132,7 +137,8 @@ document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((inp) =>
       pop.querySelectorAll('[role=option]').forEach((x) => x.onclick = () => pick(x));
       return;
     }
-    chosen.innerHTML = '<li data-automation-id="menuItem"><div role="option" data-automation-id="selectedItem">' + o.textContent + '</div></li>';
+    const li = '<li data-automation-id="menuItem"><div role="option" data-automation-id="selectedItem">' + o.textContent + '<div data-automation-id="DELETE_charm" role="presentation" onclick="this.parentNode.parentNode.remove()" style="display:inline-block;width:10px;height:10px;background:#c00"></div></div></li>';
+    if (inp.dataset.multi) chosen.insertAdjacentHTML('beforeend', li); else chosen.innerHTML = li;
     inp.value = ''; pop.classList.add('hidden');
   };
   pop.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => pick(o));

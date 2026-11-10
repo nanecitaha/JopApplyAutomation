@@ -261,3 +261,43 @@ test("an optional job field that won't fill is left in the report; the run goes 
   assert.equal(log.steps[1]['work-2-company'], 'Beta Co');
   assert.equal(log.submitted, 0);
 });
+
+test('skills come from experience.json: each typed and taken only when the site offers it by name', async () => {
+  const experience = {
+    jobs: [{ title: 'Senior Software Engineer', company: 'Acme', from: '07/2023', current: true }],
+    // On the test site Enter takes the top result: "Java" gets "JavaScript", which must be taken back out.
+    skills: ['Python', 'C#', '.NET', 'React', 'Kubernetes', 'AWS', 'C#', 'Java'],
+  };
+  const { r, log } = await run('/job', { experience });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.deepEqual(log.steps[1].skills.split(';').sort(), ['.NET', 'Amazon Web Services (AWS)', 'C# Programming', 'Python', 'React.js'].sort());
+  const row = r.pages.flatMap((p) => p.fields).find((f) => f.question === 'Type to Add Skills');
+  assert.equal(row.status, 'filled');
+  assert.match(row.reason, /Kubernetes/);
+  assert.match(row.reason, /Java\b/);
+});
+
+test('skills the job posting mentions go first; a skill only matches an offered one by name', async () => {
+  const { skillsForJob, skillFits } = await import('../src/engine.js');
+  assert.deepEqual(skillsForJob(['Python', 'C#', '.NET', 'React', 'Java'], 'We use C# and .NET with React.js; no Java required? JavaScript yes', 3), ['C#', '.NET', 'React']);
+  assert.deepEqual(skillsForJob(['Python', 'Go'], 'Golang only'), ['Python', 'Go']);
+  assert.ok(skillFits('React.js', 'React') && skillFits('Amazon Web Services (AWS)', 'AWS') && skillFits('C#', 'c#'));
+  assert.ok(skillFits('REST APIs', 'REST API') && skillFits('Docker (Software)', 'Docker') && skillFits('Node.js', 'Node.js'));
+  assert.ok(!skillFits('C', 'C#') && !skillFits('C#', 'C') && !skillFits('JavaScript', 'Java') && !skillFits('ASP.NET Core', '.NET'));
+  assert.ok(skillFits('C Sharp (Programming Language)', 'C#') && skillFits('C# Programming', 'C#') && skillFits('Python (Programming Language)', 'Python'));
+  assert.ok(skillFits('PostgreSQL', 'Postgres') && skillFits('.NET Framework', '.NET') && skillFits('Go (Programming Language)', 'Go'));
+  assert.ok(!skillFits('C++ (Programming Language)', 'C#') && !skillFits('C (Programming Language)', 'C#') && !skillFits('C# Unit Testing', 'C#'));
+  assert.ok(!skillFits('SQL Server Reporting Services', 'SQL Server') && !skillFits('Microsoft SQL Server', 'SQL'));
+});
+
+test("the job's tech stack goes into Skills first, with the tailored resume", async () => {
+  const { skillsForJob } = await import('../src/engine.js');
+  assert.deepEqual(skillsForJob(['Python', 'C#', 'React'], 'React shop', 4, ['Go', 'React.js', 'C#']), ['Go', 'React.js', 'C#', 'Python']);
+  const tailored = join(mkdtempSync(join(tmpdir(), 'sf-')), 'Testy_Tester_Resume.pdf');
+  writeFileSync(tailored, '%PDF-1.4 tailored');
+  const experience = { jobs: [{ title: 'Senior Software Engineer', company: 'Acme', from: '07/2023', current: true }], skills: ['Python'] };
+  const { r, log } = await run('/job', { experience, onJobPage: async () => ({ resume: tailored, techStack: ['JavaScript', 'SQL', 'Kubernetes'] }) });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.deepEqual(log.steps[1].skills.split(';'), ['JavaScript', 'SQL', 'Python']);
+  assert.equal(log.steps[1].resume, 'Testy_Tester_Resume.pdf');
+});

@@ -421,6 +421,13 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
         continue;
       }
       const alts = part === 'degree' ? DEGREE_NAMES[/master/i.test(answer) ? 'master' : 'bachelor'] : [];
+      // A search list (Field of Study) that already shows a choice keeps it: Workday hides its search box once one is
+      // picked, and typing again would add a second one. The site's nearest wording ("Computer and Information
+      // Science" for "Computer Science") counts as filled.
+      if (field.kind === 'multiselect' && field.value) {
+        done.push({ question: `${name}: ${field.question}`, answer: String(field.value).slice(0, 80), source: 'experience', status: 'filled', reason: 'Already chosen on the page.', required: field.required });
+        continue;
+      }
       if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
       const ok = await put(page, field, answer, [], alts).catch(() => false);
       done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : (parts === SCHOOL_PARTS && !field.required ? 'left' : 'failed'), ...(ok ? {} : { reason: 'Could not fill the saved experience value; review this field.' }), required: field.required });
@@ -456,6 +463,99 @@ async function addEntries(page, ctx, titles, items, parts, anchor) {
 }
 
 // Fills the Work Experience and Education sections of a page, once, if they're empty.
+// Skills ("Type to Add Skills"): from the skills list in experience.json only, never made up. The ones the job
+// posting mentions go first, up to MAX_SKILLS. Each is typed into Workday's search and taken only when the site offers
+// that skill by name ("React" may become "React.js", "AWS" "Amazon Web Services (AWS)"); one it doesn't offer is skipped.
+const MAX_SKILLS = 15;
+const SKILL_Q = /\bskills?\b/i;
+const squash = (t) => String(t).toLowerCase().replace(/\s+/g, ' ').trim();
+// The same skill by name: "React" is "React.js", "REST API" is "REST APIs", "Docker" is "Docker (Software)", "AWS" is
+// "Amazon Web Services (AWS)", "C#" is "C Sharp (Programming Language)" or "C# Programming". A longer name is another
+// skill: "SQL Server" is not "SQL Server Reporting Services".
+const SKILL_SPELLINGS = [[/\bc ?sharp\b/g, 'c#'], [/\bf ?sharp\b/g, 'f#'], [/\b(dot ?net|\.net framework)\b/g, '.net'],
+  [/\bpostgres\b/g, 'postgresql'], [/\bnodejs\b/g, 'node.js'], [/\bgolang\b/g, 'go']];
+const GENERIC_WORDS = /\b(programming languages?|programming|languages?|frameworks?|software|development|technology|platform)\b/g;
+const skillBase = (t) => {
+  let x = squash(t);
+  for (const [re, to] of SKILL_SPELLINGS) x = x.replace(re, to);
+  return x.replace(/\s*\(([^)]*)\)\s*$/, (m, inner) => (inner.replace(GENERIC_WORDS, '').trim() ? m : ''))
+    .replace(GENERIC_WORDS, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/\s*\([^)]*\)$/, '').replace(/\.?js$/, '').replace(/s$/, '');
+};
+export function skillFits(label, skill) {
+  const l = squash(label), k = squash(skill);
+  return !!k && (skillBase(l) === skillBase(k) || l.includes(`(${k})`));
+}
+// The job's tech stack (the tools the AI read off the posting, the same ones the tailored resume gets) first, then
+// your skills the posting mentions, then the rest of your list. Each name once.
+export function skillsForJob(skills, jobText = '', max = MAX_SKILLS, techStack = []) {
+  const text = ` ${squash(jobText)} `;
+  const mentioned = (k) => { const esc = squash(k).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); return new RegExp(`(^|[^a-z0-9])${esc}(?![a-z0-9#+])`).test(text); };
+  const clean = (list) => (list || []).map((x) => String(x).trim()).filter(Boolean);
+  const mine = clean(skills);
+  const out = [];
+  for (const k of [...clean(techStack), ...mine.filter(mentioned), ...mine]) if (!out.some((o) => skillFits(o, k))) out.push(k);
+  return out.slice(0, max);
+}
+// Removes chosen items from a search list by their delete mark (Workday's DELETE_charm), or by Delete on the item.
+async function removePills(page, field, labels) {
+  for (const label of labels) {
+    const done = await at(page, field.id).evaluate((el, text) => {
+      const box = el.closest('[data-automation-id="multiSelectContainer"]') || el.closest('[data-automation-id^="formField-"]') || el.parentElement;
+      const pill = [...box.querySelectorAll('[data-automation-id="selectedItem"]')].find((x) => x.textContent.trim() === text);
+      if (!pill) return true;
+      const charm = pill.querySelector('[data-automation-id="DELETE_charm"]') || pill.closest('li')?.querySelector('[data-automation-id="DELETE_charm"]');
+      if (charm) { charm.click(); return true; }
+      pill.focus();
+      return false;
+    }, label).catch(() => true);
+    if (!done) await page.keyboard.press('Delete').catch(() => {});
+    await sleep(300);
+  }
+}
+async function fillSkills(page, ctx, skills) {
+  const state = await look(page);
+  const field = state.fields.find((f) => f.kind === 'multiselect' && SKILL_Q.test(f.question));
+  if (!field) return [];
+  ctx.tried.add(`${ctx.step}:${field.question}`);
+  ctx.entryIds.add(`${ctx.step}:${field.id}`);
+  const pills = async () => (await chosenIn(page, field).catch(() => '')).split(/\s*;\s*/).filter(Boolean);
+  const added = [], skipped = [];
+  for (const skill of skillsForJob(skills, ctx.jobText, MAX_SKILLS, ctx.techStack)) {
+    const have = await pills();
+    if (have.some((p) => skillFits(p, skill))) { added.push(skill); continue; }
+    const el = at(page, field.id);
+    try {
+      await el.click();
+      await el.fill(skill);
+      await el.press('Enter');
+      await sleep(800);
+      // Enter may already have taken the right one. If not, pick the offered one that is this skill from the results
+      // (Workday keeps them open; only the top few exist on the page, which is where the best match is).
+      const fresh = (list) => list.some((p) => !have.includes(p) && skillFits(p, skill));
+      if (!fresh(await pills())) {
+        let options = [];
+        for (let i = 0; i < 10 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
+        // Search can return dozens ("C#" gives 31): of the ones that are this skill, the plainest name.
+        // Never one already chosen: in Workday's checkbox list a second click would untick it.
+        const chosen = await pills();
+        const pick = options.filter((o) => !o.parent && !chosen.includes(o.label) && skillFits(o.label, skill)).sort((a, b) => a.label.length - b.label.length)[0];
+        if (pick) { await at(page, pick.id).click(); await sleep(500); }
+      }
+      // Enter takes Workday's top result, which can be another skill ("JavaScript" for "Java"): take those back out.
+      const wrong = (await pills()).filter((p) => !have.includes(p) && !skillFits(p, skill));
+      if (wrong.length) await removePills(page, field, wrong);
+      const now = await pills();
+      if (now.some((p) => !have.includes(p) && skillFits(p, skill))) added.push(skill);
+      else skipped.push(skill);
+    } catch { skipped.push(skill); }
+    await el.fill('').catch(() => {});
+    await closePopup(page);
+  }
+  return [{ question: field.question, answer: added.join('; ').slice(0, 200), source: 'experience', status: added.length ? 'filled' : 'left',
+    ...(skipped.length ? { reason: `Not offered by the site: ${skipped.join(', ').slice(0, 150)}` } : {}), required: field.required }];
+}
+
 async function fillExperience(page, state, ctx) {
   const exp = ctx.experience;
   if (!exp || ctx.experienceDone) return [];
@@ -467,6 +567,7 @@ async function fillExperience(page, state, ctx) {
   const done = [];
   if (exp.jobs?.length) done.push(...await addEntries(page, ctx, WORK_TITLES, exp.jobs, WORK_PARTS, ['title', 'company']));
   if (exp.education?.length) done.push(...await addEntries(page, ctx, SCHOOL_TITLES, exp.education, SCHOOL_PARTS, ['school']));
+  if (exp.skills?.length || ctx.techStack?.length) done.push(...await fillSkills(page, ctx, exp.skills || []));
   if (done.length) ctx.experienceDone = true;
   return done;
 }
@@ -597,10 +698,14 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
       if (!go && state.fields.length) { ctx.formWithoutApply = true; continue; }
       if (!go) return result('failed', 'No application form and no Apply button on the page.');
       // On the job posting itself (its description is on the page): a chance to make the tailored resume.
+      if (!ctx.jobText) ctx.jobText = state.body; // the posting, so skills it mentions go first
       if (onJobPage && !ctx.jobPageSeen) {
         ctx.jobPageSeen = true;
+        // onJobPage gives the tailored resume's file, or { resume, techStack } with the tools the AI read off the posting.
         const made = await onJobPage(state).catch((e) => { log(`Resume: ${e.message}`); return null; });
-        if (made) ctx.resume = made;
+        const file = typeof made === 'string' ? made : made?.resume;
+        if (file) ctx.resume = file;
+        if (Array.isArray(made?.techStack)) ctx.techStack = made.techStack;
       }
       log(`Opening "${go.label}"`);
       await at(page, go.id).click();

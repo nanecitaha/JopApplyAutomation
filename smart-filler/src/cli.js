@@ -135,9 +135,10 @@ async function fill() {
     const jd = await page.evaluate(() => document.body.innerText).catch(() => state.body);
     const stack = await post(values.server, '/tech-stack', { url, jd });
     if (!stack.ok) { say(`Resume: backup (${stack.message || 'no tech stack'})`); return null; }
+    const techStack = stack.tools || [];
     const res = await fetch(`${values.server}/tailor`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jobUrl: url, techStack: stack.tools, jd, pageTitle: state.title }) });
-    if (!res.ok) { say(`Resume: backup (the server could not make one, HTTP ${res.status})`); return null; }
+    if (!res.ok) { say(`Resume: backup (the server could not make one, HTTP ${res.status})`); return { resume: null, techStack }; }
     const source = res.headers.get('X-Resume-Source') || 'tailored';
     const dir = resolve(reportsDir, 'upload', run);
     mkdirSync(dir, { recursive: true });
@@ -146,7 +147,7 @@ async function fill() {
     const note = res.headers.get('X-Resume-Note') || res.headers.get('X-Resume-Location') || '';
     resumeSource = source;
     say(`Resume: ${source}${source === 'tailored' ? ` for ${stack.tools.slice(0, 8).join(', ')}` : ''}${note ? ` (${note})` : ''}`);
-    return file;
+    return { resume: file, techStack };
   };
   const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, submit: values.submit, signIn,
     repair: values['no-ai'] ? null : field => api.repair(field),
