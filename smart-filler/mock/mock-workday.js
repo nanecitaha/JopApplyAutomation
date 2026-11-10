@@ -22,6 +22,20 @@ const radio = (id, label, options, r = false) => `<div data-automation-id="formF
   <div name="${id}" aria-labelledby="${id}-l" aria-required="${r}">${options.map((o, i) => `<div><input id="${id}${i}" name="${id}" type="radio" value="${o}"><label for="${id}${i}">${o}</label></div>`).join('')}</div></fieldset></div>`;
 const checks = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
   <div name="${id}" aria-labelledby="${id}-l" aria-required="${r}">${options.map((o, i) => `<div><input id="${id}${i}" name="${id}" type="checkbox" value="${o}"><label for="${id}${i}">${o}</label></div>`).join('')}</div></fieldset></div>`;
+// Like Slate's Workday Self Identify: the boxes sit in an inner fieldset with no legend, inside rows of a grid, and
+// React sets the tick a moment after the click (the click's own change is undone first).
+const checksWd = (id, label, options, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
+  <fieldset data-automation-id="${id}-CheckboxGroup" name="${id}" aria-required="${r}"><div role="grid">${options.map((o, i) => `<div role="row"><div role="cell"><input id="${id}${i}" name="${id}" type="checkbox" value="${o}" aria-required="${r}" data-react-check><label for="${id}${i}">${o}</label></div></div>`).join('')}</div></fieldset></fieldset></div>
+  <script>(() => {
+    const state = {};
+    const bindAll = () => document.querySelectorAll('[data-react-check]').forEach((c) => {
+      c.checked = !!state[c.id];
+      c.addEventListener('click', () => { const want = c.checked; c.checked = !want; setTimeout(() => { state[c.id] = want; c.checked = want; c.setAttribute('aria-checked', String(want)); }, 150); });
+    });
+    bindAll();
+    // The grid draws its rows again every so often: each box becomes a new element (same id and label).
+    setInterval(() => { document.querySelectorAll('[role=grid]').forEach((g) => { g.innerHTML = g.innerHTML.replace(/ data-sf="\\d+"/g, ''); }); bindAll(); }, 250);
+  })();</script>`;
 // Workday's date: a fieldset with Month, Day and Year spinbutton inputs that move on by themselves as you type.
 const date = (id, label, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
   <div id="${id}" name="${id}" role="group" data-automation-id="dateInputWrapper" aria-required="${r}">${['Month', 'Day', 'Year'].map((p) => `<input role="spinbutton" aria-label="${p}" data-automation-id="dateSection${p}-input" aria-required="${r}" size="4" value="">`).join('/')}</div></fieldset></div>`;
@@ -63,8 +77,8 @@ const PAGES = [
     + check('consent', 'Yes, I have read and consent to the terms and conditions', true)
     + radio('ack', 'I acknowledge that I have read the Applicant Privacy Notice', ['I do not acknowledge', 'I acknowledge'], true)
     + radio('fired', 'Have you ever been terminated for violating a company policy?', ['Yes', 'No']),
-  () => text('sdName', 'Name', true) + date('sdDate', 'Date', true)
-    + checks('disability', 'Please check one of the boxes below', ['Yes, I have a disability (or previously had a disability)', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'], true),
+  (o = {}) => text('sdName', 'Name', true) + date('sdDate', 'Date', true)
+    + (o.reactChecks ? checksWd : checks)('disability', 'Please check one of the boxes below', ['Yes, I have a disability (or previously had a disability)', 'No, I do not have a disability and have not had one in the past', 'I do not want to answer'], true),
   () => '<h3>Review</h3><p>Please review your application.</p>',
 ];
 

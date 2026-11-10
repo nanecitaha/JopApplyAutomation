@@ -60,13 +60,29 @@ async function shownValue(page, field) {
   return at(page, field.id).evaluate((e) => (e.tagName === 'SELECT' ? e.options[e.selectedIndex]?.textContent : e.innerText || '').trim());
 }
 
-// Ticks a radio button or check box. Styled ones hide the real input, so the click goes to its label if the box
-// didn't take it.
-async function tick(page, id) {
-  const el = at(page, id);
-  await el.check({ force: true }).catch(() => {});
-  if (await el.isChecked().catch(() => false)) return;
-  await el.evaluate((e) => { const l = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (l || e).click(); });
+// Ticks a radio button or check box, and says whether it took. Styled ones hide the real input, so the click goes to
+// its label if the box didn't take it. Some pages (Workday's Self Identify grid) draw their boxes again all the time,
+// so the box is found anew by its own id, or by its label, rather than by the mark the page reader left on it; and
+// React sets the tick a moment after the click, so it is checked after a short wait, never clicked twice in a row.
+async function tick(page, id, label = '') {
+  const domId = await page.evaluate(({ sf, label }) => {
+    let el = document.querySelector(`[data-sf="${sf}"]`);
+    const clean = (t) => String(t || '').replace(/\s+/g, ' ').replace(/\s*\*\s*$/, '').trim();
+    if (!el && label) {
+      const l = [...document.querySelectorAll('label[for]')].find((x) => clean(x.textContent) === label);
+      el = l && document.getElementById(l.htmlFor);
+    }
+    return el && el.id ? el.id : '';
+  }, { sf: id, label }).catch(() => '');
+  const el = domId ? page.locator(`[id="${domId}"]`).first() : at(page, id);
+  const checked = () => el.isChecked({ timeout: 2000 }).catch(() => false);
+  if (await checked()) return true;
+  await el.check({ force: true, timeout: 2000 }).catch(() => {});
+  await sleep(400);
+  if (await checked()) return true;
+  await el.evaluate((e) => { const l = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (l || e).click(); }, null, { timeout: 2000 }).catch(() => {});
+  await sleep(400);
+  return checked();
 }
 
 // Puts one answer into one field. Returns true when the field now holds it.
@@ -90,7 +106,7 @@ async function put(page, field, answer, hints = [], alts = []) {
       return true;
     }
     case 'checkbox':
-      if (YES.test(String(answer).trim())) await tick(page, field.id);
+      if (YES.test(String(answer).trim())) return tick(page, field.id, field.question);
       return true;
     case 'date': {
       // MM/DD/YYYY, MM/YYYY (work history) or YYYY (school years).
@@ -120,7 +136,7 @@ async function put(page, field, answer, hints = [], alts = []) {
       for (const part of String(answer).split(/\s*;\s*/)) {
         const i = choiceOf(field.options, part, hints, alts);
         if (i < 0) return false;
-        await tick(page, field.ids[i]);
+        if (!await tick(page, field.ids[i], field.options[i])) return false;
         if (field.kind === 'radio') break;
       }
       return true;
@@ -181,7 +197,7 @@ async function optionsOf(page, field) {
 
 // Accepts a consent question: ticks the box, or picks the option that agrees. Returns what it chose, or ''.
 async function accept(page, field) {
-  if (field.kind === 'checkbox') { await tick(page, field.id); return 'Accepted'; }
+  if (field.kind === 'checkbox') return (await tick(page, field.id, field.question)) ? 'Accepted' : '';
   const i = acceptOption(field.options);
   if (i < 0) return '';
   const answer = field.options[i];
@@ -216,8 +232,9 @@ async function fillPage(page, state, ctx) {
     if (field.kind === 'checkgroup' && !(a && a.kind === 'exact' && !/^(yes|no)$/i.test(String(a.answer).trim()))) {
       const ticks = field.options.map((o, i) => [i, bankAnswer({ question: o, kind: 'checkbox' }, ctx.bank)]).filter(([, b]) => b && b.kind === 'exact' && /^(yes|true|on)$/i.test(String(b.answer).trim()));
       if (ticks.length) {
-        for (const [i] of ticks) await tick(page, field.ids[i]);
-        done.push({ question: field.question, answer: ticks.map(([i]) => field.options[i]).join('; '), source: 'bank', status: 'filled', required: field.required });
+        let ok = true;
+        for (const [i] of ticks) ok = (await tick(page, field.ids[i], field.options[i])) && ok;
+        done.push({ question: field.question, answer: ticks.map(([i]) => field.options[i]).join('; '), source: 'bank', status: ok ? 'filled' : 'failed', required: field.required });
       } else done.push({ question: field.question, status: 'unknown', reason: 'Only exact bank answers tick boxes.', required: field.required, kind: field.kind, options: field.options });
       continue;
     }

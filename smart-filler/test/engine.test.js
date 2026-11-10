@@ -53,6 +53,7 @@ async function run(path, opts = {}) {
   try {
     // lockedLocation: every job's (optional) Location box refuses typing, the way a broken widget would.
     if (opts.lockedLocation) await page.route('**/step/1', async route => route.fulfill({ contentType: 'text/html', body: stepPage(1) + `<script>new MutationObserver(()=>document.querySelectorAll('[id$="-location"]').forEach(e=>e.readOnly=true)).observe(document.body,{childList:true,subtree:true})</script>` }));
+    if (opts.reactChecks) await page.route('**/step/4', route => route.fulfill({ contentType: 'text/html', body: stepPage(4, { reactChecks: true }) }));
     if (opts.savedHistory) await page.route('**/step/1', route => route.fulfill({ contentType: 'text/html', body: stepPage(1).replace('<h3>Work Experience</h3>', '<h3>Add a Job</h3>') + `<script>addWork();addWork();document.getElementById('work-1-title').value='Old title';document.getElementById('work-1-company').value='Old employer';document.getElementById('work-2-current').checked=true;</script>` }));
     const r = await fillApplication(page, { url: mock.base + path, bank: testBank(), ai: fakeAi, resume, ...opts });
     return { r, log: mock.log };
@@ -300,4 +301,10 @@ test("the job's tech stack goes into Skills first, with the tailored resume", as
   assert.equal(r.status, 'ready', r.reason);
   assert.deepEqual(log.steps[1].skills.split(';'), ['JavaScript', 'SQL', 'Python']);
   assert.equal(log.steps[1].resume, 'Testy_Tester_Resume.pdf');
+});
+
+test("Slate's Self Identify: a disability box React ticks a moment late is ticked once, and checked", async () => {
+  const { r, log } = await run('/job', { reactChecks: true });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.steps[4].disability, 'No, I do not have a disability and have not had one in the past');
 });
