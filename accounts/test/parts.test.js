@@ -89,3 +89,11 @@ test('accounts are kept per site with their password, which a later failed try d
   db.prepare("INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES ('first_name', 'First name', 'Testy', '{}', 'x')").run();
   assert.deepEqual(profileFromBank(db), { firstName: 'Testy', lastName: '', phone: '' });
 });
+
+test('verification recovery rejects another tenant email link', async () => {
+  const mail = host => ({ from: 'workday@example.com', subject: 'Verify account', html: '', plain: `Verify account https://${host}/verify?token=test` });
+  const wanted = 'acme.wd5.myworkdayjobs.com';
+  const result = await waitForVerification({ recent: async () => [mail('other.wd5.myworkdayjobs.com'), mail(wanted)] },
+    { since: new Date(), want: 'link', expectedHost: wanted, timeoutMs: 100 });
+  assert.equal(new URL(result.link).hostname, wanted);
+});

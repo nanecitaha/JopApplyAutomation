@@ -540,7 +540,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     // before the step check: password boxes mean the account step, never a form page.
     if (state.passwords.length) {
       if (!signIn) return result('needs_human', 'The site wants you to sign in, and no account is set up for it.');
-      if (++signIns > 2) return result('needs_human', 'Still on the sign-in page after signing in.');
+      if (++signIns > 3) return result('needs_human', 'Still on the sign-in page after signing in.');
       log('Signing in…');
       const r = await signIn(page, state);
       if (!r.ok) return result(r.status || 'needs_human', r.reason);

@@ -455,6 +455,10 @@ For an authorized numeric range where one number is needed, choose a number with
 Never invent facts, qualifications, dates, legal answers, or preferences. Never change a yes/no fact.
 If constraints cannot be met truthfully, return stop. Avoid previous failed values.
 Action set supplies a replacement value; stop supplies empty value. Reason: at most 12 words.
+For kind account-state: if an unconfirmed new account returns to sign in and credentials are
+refused, return set with verify_email to check mail once. This is a diagnostic check, not proof
+that verification is the cause. Return stop for established accounts or locks explicitly stated.
+Never propose credential changes or password guesses.
 For a checkbox, return set with Yes ONLY when local context clearly identifies terms/privacy agreement
 and original explicitly authorizes that consent. Return stop for marketing, factual declarations,
 unclear context, or other checkboxes. Never see or request passwords.

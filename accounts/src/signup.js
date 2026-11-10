@@ -223,8 +223,8 @@ async function finish(page, state, { since, readEmail, log }) {
   if (!state.inputs.some((i) => i.type === 'password')) {
     await sleep(4000);
     const later = await look(page);
-    if (later.inputs.some((i) => i.type === 'password')) return { status: 'created', reason: 'Account created; the site then asked to sign in (it may want the email verified first).' };
+    if (later.inputs.some((i) => i.type === 'password')) return { status: 'verification_pending', reason: 'Signup returned to Sign In; account creation and email verification are unconfirmed.' };
     return { status: 'verified', reason: 'Signed in after creating the account.' };
   }
-  return { status: 'created', reason: 'The form was sent; the site showed nothing more.' };
+  return { status: 'needs_human', reason: 'Signup did not show a success result; account creation is unconfirmed.' };
 }

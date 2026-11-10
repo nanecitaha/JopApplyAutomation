@@ -27,6 +27,7 @@ const ROUTES = {
   '/captcha': signupForm('/captcha', '<div class="g-recaptcha" data-sitekey=x style="width:300px;height:80px;background:#ddd">captcha</div>'),
   '/wrongcode': signupForm('/wrongcode'),
   '/wdverify': signupForm('/wdverify'),
+  '/uncertain': signupForm('/uncertain'),
   '/short': signupForm('/short', '<p>Password must be between 8 and 12 characters.</p>'),
   '/picky': signupForm('/picky'),
   '/vague': signupForm('/vague'),
@@ -52,6 +53,7 @@ before(async () => {
     req.on('end', () => {
       const form = new URLSearchParams(body);
       (posts[route] = posts[route] || []).push(form);
+      if (route === '/uncertain') return res.end(page(`<script>setTimeout(()=>document.body.innerHTML='<h2>Sign In</h2><label>Email<input type=email></label><label>Password<input type=password></label><button>Sign In</button>',2500)</script>`));
       if (route === '/exists') return res.end(ROUTES['/exists'].replace('<form', '<div role=alert>An account with this email already exists.</div><form'));
       if (route === '/code' || route === '/wrongcode') {
         if (!form.get('code')) return res.end(CODE_PAGE(route));
@@ -235,4 +237,10 @@ test('AI cannot bypass disabled consent or turn required personal facts into ter
   assert.equal(r.status, 'needs_human');
   assert.equal(posts['/factual-box'], undefined);
   assert.equal(calls, 1);
+});
+
+test('a signup redirect to sign in is pending rather than confirmed creation', async () => {
+  const r = await run('/uncertain');
+  assert.equal(r.status, 'verification_pending', r.reason);
+  assert.match(r.reason, /unconfirmed/);
 });

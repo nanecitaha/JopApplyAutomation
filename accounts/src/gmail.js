@@ -85,7 +85,7 @@ export function createGmail(creds, { fetchImpl = fetch } = {}) {
 }
 
 // Waits for the site's verification email and returns { code, link } from the newest one that has either.
-export async function waitForVerification(gmail, { since, hostHint = '', company = '', want = 'any', timeoutMs = 180_000, pollMs = 5000, pause = sleep }) {
+export async function waitForVerification(gmail, { since, hostHint = '', company = '', want = 'any', expectedHost = '', timeoutMs = 180_000, pollMs = 5000, pause = sleep }) {
   const deadline = Date.now() + timeoutMs;
   const words = [hostHint.split('.')[0], company].filter((w) => w && w.length > 2).map((w) => w.toLowerCase());
   while (Date.now() < deadline) {
@@ -96,6 +96,7 @@ export async function waitForVerification(gmail, { since, hostHint = '', company
       const text = `${m.subject}\n${m.plain}\n${stripHtml(m.html)}`;
       const code = want === 'link' ? null : extractCode(text);
       const link = want === 'code' ? null : extractLink(m.html, m.plain, hostHint);
+      if (expectedHost && (!link || new URL(link).hostname !== expectedHost)) continue;
       if (code || link) return { code, link, from: m.from, subject: m.subject };
     }
     await pause(pollMs);

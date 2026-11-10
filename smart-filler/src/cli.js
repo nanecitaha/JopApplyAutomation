@@ -13,13 +13,16 @@ import { createAccount } from '../../accounts/src/signup.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
 import { classifyUrl } from '../../finder/src/shared/ats.js';
 import { loadBank, serverApi } from './answers.js';
+import { needsEmailVerification, plainUrl } from './auth-recovery.js';
 import { DONE, fillApplication, signInWith } from './engine.js';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
   resume: { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
 } });
-const [command, url] = positionals;
+const [command, inputUrl] = positionals;
+const url = plainUrl(inputUrl);
+values.server = plainUrl(values.server);
 
 const post = async (base, path, body) => {
   try {
@@ -65,12 +68,16 @@ async function fill() {
   let gmail = null;
   try { gmail = createGmail(loadCredentials(config.gmailFile)); } catch { /* sites that email a code will wait for you */ }
 
+  const verificationAttempts = new Set();
   const signIn = async (page, state) => {
     const siteKey = siteKeyOf(page.url());
     const saved = config.email && findAccount(db, siteKey, config.email);
     if (saved?.password) {
       const r = await signInWith(page, state, config.email, saved.password);
-      if (!r.verify) return r;
+      if (r.ok) { saveAccount(db, { siteKey, email: config.email, status: 'verified', reason: 'Signed in successfully.' }); return r; }
+      if (!await needsEmailVerification(saved, r, values['no-ai'] ? null : field => api.repair(field)).catch(() => false)) return r;
+      if (verificationAttempts.has(siteKey)) return { ok: false, reason: 'Email verification recovery already attempted; no further sign-in attempts.' };
+      verificationAttempts.add(siteKey);
       // Verify first: open the link from the site's email (sent when the account was made), then sign in again.
       const where = { siteKey, site: saved.site, company: saved.company, email: config.email, signupUrl: saved.signup_url };
       if (!gmail) {
@@ -79,12 +86,12 @@ async function fill() {
       }
       say('The site wants the account verified: looking in Gmail for its email…');
       const since = new Date(new Date(saved.created_at).getTime() - 10 * 60_000);
-      const mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: 120_000 });
-      if (!mail?.link) return { ok: false, reason: 'No verification email with a link turned up in Gmail.' };
+      const mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: 30_000, expectedHost: siteKey });
+      if (!mail?.link) return { ok: false, reason: 'Sign-in was refused; no matching verification email was found. Account creation is unconfirmed; a wrong password or lock cannot be ruled out.' };
       say(`Opening the link in "${mail.subject}"`);
       await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
       await new Promise((r) => setTimeout(r, 4000));
-      saveAccount(db, { ...where, status: 'verified', reason: `Verified with the link in "${mail.subject}".` });
+      saveAccount(db, { ...where, status: 'verification_pending', reason: `Opened verification link in "${mail.subject}".` });
       await page.goto(url, { waitUntil: 'domcontentloaded' });
       return { ok: true };
     }
@@ -94,7 +101,7 @@ async function fill() {
       readEmail: gmail && ((o) => waitForVerification(gmail, { ...o, company: values.company || '' })), log: say });
     saveAccount(db, { siteKey, site: classifyUrl(url)?.ats ?? null, company: values.company ?? null, email: config.email, password: r.password, status: r.status, reason: r.reason, signupUrl: page.url() });
     say(`Account: ${r.status}. ${r.reason}`);
-    return ['verified', 'created', 'not_needed'].includes(r.status) ? { ok: true } : { ok: false, status: r.status === 'closed' ? 'closed' : 'needs_human', reason: `Account: ${r.reason}` };
+    return ['verified', 'created', 'verification_pending', 'not_needed'].includes(r.status) ? { ok: true } : { ok: false, status: r.status === 'closed' ? 'closed' : 'needs_human', reason: `Account: ${r.reason}` };
   };
 
   const { chromium } = await import('playwright-core');
