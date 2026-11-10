@@ -192,3 +192,23 @@ test('a failed optional field left empty does not stop the run', async () => {
     <script>document.getElementById('city').addEventListener('blur', (e) => setTimeout(() => { e.target.value = ''; }, 50));</script>`);
   assert.equal(r.status, 'ready', r.reason);
 });
+
+test('two AI repairs, one fixed and one not: neither Next nor Submit is clicked', async () => {
+  // First Name must be in capitals for the site; the site adds an X to Last Name, so its repair never takes.
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: r.request().url().endsWith('/review')
+      ? '<!doctype html><h2>Review</h2><button type=button onclick="sessionStorage.submitted=1">Submit</button>'
+      : `<!doctype html><meta charset=utf-8><h2>Apply</h2><form onsubmit="return false">
+        <label for=first>First Name *</label><input id=first required aria-describedby=e1><p id=e1 role=alert></p>
+        <label for=last>Last Name *</label><input id=last required aria-describedby=e2><p id=e2 role=alert></p>
+        <script>document.getElementById('last').addEventListener('blur', (e) => { if (e.target.value === 'TESTER') setTimeout(() => { e.target.value = 'TESTERX'; }, 50); });</script>
+        <button type=button onclick="if (first.value !== 'TESTY') { first.setAttribute('aria-invalid','true'); last.setAttribute('aria-invalid','true'); e1.textContent='Use capitals.'; } else { sessionStorage.next=1; location.href='/review'; }">Next</button></form>` }));
+    const r = await fillApplication(page, { url: 'http://test.local/form', bank: bank(), resume, submit: true,
+      repair: async (p) => ({ action: 'set', value: /first/i.test(p.question) ? 'TESTY' : 'TESTER', reason: 'capitals' }) });
+    const clicked = await page.evaluate(() => ({ next: !!sessionStorage.next, submitted: !!sessionStorage.submitted }));
+    assert.equal(r.status, 'needs_human', r.reason);
+    assert.match(r.reason, /Last Name/);
+    assert.deepEqual(clicked, { next: false, submitted: false });
+  } finally { await page.close(); }
+});

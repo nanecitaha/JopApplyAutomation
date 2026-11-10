@@ -53,6 +53,8 @@ async function run(path, opts = {}) {
   try {
     // lockedLocation: every job's (optional) Location box refuses typing, the way a broken widget would.
     if (opts.lockedLocation) await page.route('**/step/1', async route => route.fulfill({ contentType: 'text/html', body: stepPage(1) + `<script>new MutationObserver(()=>document.querySelectorAll('[id$="-location"]').forEach(e=>e.readOnly=true)).observe(document.body,{childList:true,subtree:true})</script>` }));
+    // stubbornTitle: job 1's title box throws away its first four blurs (two fills), so the normal fill fails.
+    if (opts.stubbornTitle) await page.route('**/step/1', route => route.fulfill({ contentType: 'text/html', body: stepPage(1) + `<script>window.__wipes = 0; new MutationObserver(() => { const t = document.getElementById('work-1-title'); if (t && !t.dataset.stubborn) { t.dataset.stubborn = 1; t.addEventListener('blur', () => { if (window.__wipes < 4) { window.__wipes++; setTimeout(() => { t.value = ''; }, 50); } }); } }).observe(document.body, { childList: true, subtree: true })</script>` }));
     if (opts.ethnicityBoxes) await page.route('**/step/3', route => route.fulfill({ contentType: 'text/html', body: stepPage(3, { ethnicityBoxes: true }) }));
     if (opts.reactChecks) await page.route('**/step/4', route => route.fulfill({ contentType: 'text/html', body: stepPage(4, { reactChecks: true }) }));
     if (opts.savedHistory) await page.route('**/step/1', route => route.fulfill({ contentType: 'text/html', body: stepPage(1).replace('<h3>Work Experience</h3>', '<h3>Add a Job</h3>') + `<script>addWork();addWork();document.getElementById('work-1-title').value='Old title';document.getElementById('work-1-company').value='Old employer';document.getElementById('work-2-current').checked=true;</script>` }));
@@ -317,4 +319,13 @@ test("Alkami's ethnicity boxes: the question is read from the field's legend, an
   assert.equal(log.steps[3].ethnicity, 'I do not wish to answer. (United States of America)');
   const row = r.pages.flatMap((p) => p.fields).find((f) => /ethnicit/i.test(f.question));
   assert.match(row.question, /^Please select the ethnicity/);
+});
+
+test("a job field the AI repairs clears that job field's failure, and the run goes on", async () => {
+  const experience = { jobs: [{ title: 'Senior Engineer', company: 'Acme', from: '07/2023', current: true }] };
+  const asked = [];
+  const { r, log } = await run('/job', { experience, stubbornTitle: true, repair: async (p) => { asked.push(p.question); return { action: 'set', value: 'Senior Engineer', reason: 'same title' }; } });
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap((p) => p.fields).filter((f) => f.status !== 'filled')));
+  assert.ok(asked.some((q) => /Job Title/.test(q)), JSON.stringify(asked));
+  assert.equal(log.steps[1]['work-1-title'], 'Senior Engineer');
 });

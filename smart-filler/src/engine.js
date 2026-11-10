@@ -748,9 +748,22 @@ async function fillExperience(page, state, ctx) {
 }
 
 // Ask only when ordinary filling or navigation failed. Repeated evidence cannot loop forever.
+// The identity a failed fill was recorded under (a job field knows its box), so a repair that checks out clears that
+// very failure. Fields that never failed get the plain one.
+async function identityOf(field) {
+  for (const [key, u] of unresolved) {
+    if (u.kind !== field.kind) continue;
+    const now = await u.locate().catch(() => null);
+    if (now && now.id === field.id) return { key, refind: u.locate };
+  }
+  return {};
+}
+
+// Returns what it did: { attempted, resolved, failed } (counts). Navigation never relies on this: it runs the same
+// blocker check as always (see guardedNext), so one repair that worked can't carry another that didn't.
 async function recoverFields(page, state, ctx, filled) {
-  if (!ctx.repair) return false;
-  let changed = false;
+  const record = { attempted: 0, resolved: 0, failed: 0 };
+  if (!ctx.repair) return record;
   const candidates = state.fields.filter(f => f.invalid || (f.required && !f.value) ||
     filled.some(x => x.question.endsWith(f.question) && x.status === 'failed'));
   for (const field of candidates.slice(0, 6)) {
@@ -774,14 +787,35 @@ async function recoverFields(page, state, ctx, filled) {
       if (!validRepair(action, field)) continue;
       if ((packet.history || []).some(h => h.value === action.value)) continue;
       ctx.repairHistory.set(key, [...packet.history, { value: action.value, error: packet.error }]);
-      const ok = await put(page, field, action.value).catch(() => false);
+      record.attempted++;
+      const ok = await put(page, field, action.value, [], [], await identityOf(field)).catch(() => false);
       filled.push({ question: field.question, answer: action.value, source: 'ai-repair', status: ok ? 'filled' : 'failed', required: field.required });
-      changed ||= ok;
+      if (ok) record.resolved++; else record.failed++;
     } catch (e) { ctx.log(`Repair unavailable: ${e.message}`); }
   }
-  return changed;
+  return record;
 }
 const M_SENSITIVE = q => /social security|passport|national id|password|credit card/i.test(q);
+
+// What stops the page from being sent on: a required field still empty, or a failed fill that still matters.
+// null when nothing does.
+async function assess(page, label) {
+  const state = await look(page).catch(() => null);
+  if (!state) return `${label}: the page could not be read before moving on.`;
+  const blank = state.fields.filter((f) => f.required && !f.value);
+  if (blank.length) return `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`;
+  const failedFills = await blockers();
+  if (failedFills.length) return `${label}: these didn't take the answer given: ${failedFills.map((u) => `${u.question.slice(0, 50)}${u.shows ? ` (shows "${String(u.shows).slice(0, 40)}")` : ''}: ${u.reason}`).join('; ')}`;
+  return null;
+}
+
+// The only way the filler clicks Next, first try or retry after a repair: the blocker check runs right before it.
+// Returns { blocked: reason } or { clicked: true/false }.
+async function guardedNext(page, id, label) {
+  const why = await assess(page, label);
+  if (why) return { blocked: why };
+  return { clicked: await safeNext(page, id) };
+}
 
 // Every navigation attempt re-reads the current button. Never trust a stale Next id.
 async function safeNext(page, id) {
@@ -934,7 +968,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (entries.length) { filled.push(...entries); state = await look(page); }
     // Only a required job or school field, a wrong "I currently work here", or extra saved jobs stop the run;
     // an optional field that couldn't be filled is left in the report.
-    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !await recoverFields(page, state, ctx, filled)) { pages.push({ step: label, fields: filled }); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
+    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, fields: filled }); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
     const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));
@@ -948,12 +982,12 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     pages.push({ step: label, fields: filled });
     if (snapshot) await snapshot(label).catch(() => {});
     if (state.fields.some(f => f.invalid) || filled.some(f => f.status === 'failed')) {
-      if (await recoverFields(page, state, ctx, filled)) state = await look(page);
+      if ((await recoverFields(page, state, ctx, filled)).resolved) state = await look(page);
     }
     let blank = state.fields.filter((f) => f.required && !f.value);
     // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank.
     if (blank.length) { await sleep(2000); state = await look(page); blank = state.fields.filter((f) => f.required && !f.value); }
-    if (blank.length && await recoverFields(page, state, ctx, filled)) { state = await look(page); blank = state.fields.filter(f => f.required && !f.value); }
+    if (blank.length && (await recoverFields(page, state, ctx, filled)).resolved) { state = await look(page); blank = state.fields.filter(f => f.required && !f.value); }
     if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
     // A fill that failed and still matters (see blockers) stops the run before Next or Submit: the page could be sent
     // with a wrong answer, a missing resume, or a field nobody checked.
@@ -966,7 +1000,9 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (lastStep || (send && !next)) {
       if (!send) return result('needs_human', `${label}: the last step has no Submit button.`);
       if (!submit) return result('ready', 'Filled every page; stopped at Review without submitting.');
-      // Re-read after filling/recovery; an optional invalid field can still block submission.
+      // The same blocker check as every Next, right before Submit; then the page's own errors and invalid fields.
+      const why = await assess(page, label);
+      if (why) return result('needs_human', why);
       state = await look(page);
       if (state.errors || state.fields.some(f => f.invalid || (f.required && !f.value)))
         return result('needs_human', 'Review validation failed; application was not submitted.');
@@ -984,21 +1020,28 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     if (SUBMIT.test(next.label)) return result('needs_human', `${label}: refusing to click "${next.label}" as Next.`);
     const before = state;
     log(`${label}: Next`);
-    if (!await safeNext(page, next.id)) { state = await look(page); continue; }
+    const movedOn = (s) => s.step.n !== before.step.n || s.url !== before.url || s.step.name !== before.step.name;
+    // Every Next, first try and each retry, goes through the same blocker check (guardedNext).
+    const go = await guardedNext(page, next.id, label);
+    if (go.blocked) return result('needs_human', go.blocked);
+    if (!go.clicked) { state = await look(page); continue; }
     state = await settle(page, before);
-    const moved = state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name;
-    if (!moved) {
-      if (await recoverFields(page, state, ctx, filled)) {
+    if (!movedOn(state)) {
+      let reread = false;
+      for (let retry = 0; retry < 2; retry++) {
+        const fixed = await recoverFields(page, state, ctx, filled);
+        if (!fixed.resolved) break;
         // Retry Next directly: ordinary bank filling must not overwrite the repaired value.
-        if (!await safeNext(page, next.id)) { state = await look(page); continue; }
+        const again = await guardedNext(page, next.id, label);
+        if (again.blocked) return result('needs_human', again.blocked);
+        // Not clicked: the button is no longer Next (it may have become Submit). Read the page again and let the
+        // loop decide what it is now; Submit only ever goes through the Review path above.
+        if (!again.clicked) { state = await look(page); reread = true; break; }
         state = await settle(page, state);
-        if (state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name) { stuck = 0; continue; }
-        if (await recoverFields(page, state, ctx, filled)) {
-          if (!await safeNext(page, next.id)) { state = await look(page); continue; }
-          state = await settle(page, state);
-          if (state.step.n !== before.step.n || state.url !== before.url || state.step.name !== before.step.name) { stuck = 0; continue; }
-        }
+        if (movedOn(state)) break;
       }
+      if (reread) continue;
+      if (movedOn(state)) { stuck = 0; continue; }
       if (state.errors) return result('needs_human', `${label}: recovery exhausted: ${state.errors}`);
       if (++stuck > 2) return result('needs_human', `${label}: Next did not move on.`);
     } else stuck = 0;
