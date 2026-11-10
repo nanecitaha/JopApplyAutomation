@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M } from '../src/answers.js';
 import { fillApplication, signInWith } from '../src/engine.js';
-import { startMock } from '../mock/mock-workday.js';
+import { stepPage, startMock } from '../mock/mock-workday.js';
 
 const resume = join(mkdtempSync(join(tmpdir(), 'sf-')), 'Testy_Resume.pdf');
 writeFileSync(resume, '%PDF-1.4 test');
@@ -51,6 +51,7 @@ async function run(path, opts = {}) {
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   try {
+    if (opts.savedHistory) await page.route('**/step/1', route => route.fulfill({ contentType: 'text/html', body: stepPage(1).replace('<h3>Work Experience</h3>', '<h3>Add a Job</h3>') + `<script>addWork();addWork();document.getElementById('work-1-title').value='Old title';document.getElementById('work-1-company').value='Old employer';document.getElementById('work-2-current').checked=true;</script>` }));
     const r = await fillApplication(page, { url: mock.base + path, bank: testBank(), ai: fakeAi, resume, ...opts });
     return { r, log: mock.log };
   } finally {
@@ -101,7 +102,7 @@ test('with submit turned on it sends the application and sees the confirmation',
 
 test('experience configuration does not suppress disclosure fields when employment wording appears', async () => {
   const { r, log } = await run('/job', { experience: { jobs: [], education: [] } });
-  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   assert.equal(log.submitted, 0);
   assert.match(log.steps[3].gender, /do not wish/);
   assert.equal(log.steps[3].consent, true);
@@ -116,7 +117,7 @@ test('without the AI, a question the bank cannot answer stops that page for you'
 
 test('a required consent box the bank has no answer for is ticked, since leaving it ends the application', async () => {
   const { r, log } = await run('/job', { bank: testBank({ consent: false }) });
-  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   assert.equal(log.steps[3].consent, true);
   assert.ok(r.pages.flatMap((p) => p.fields).some((f) => f.source === 'accept' && /consent to the terms/.test(f.question)));
 });
@@ -128,14 +129,14 @@ test('a closed job is reported and nothing is filled', async () => {
 
 test('a sign-in page is handed to the sign-in step, then the form is filled', async () => {
   const { r, log } = await run('/job-account', { signIn: (page, state) => signInWith(page, state, 'testy@example.com', 'Test-Only-Pa55!') });
-  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   assert.deepEqual(log.signins, [{ e: 'testy@example.com', p: 'Test-Only-Pa55!' }]);
 });
 
 test("Workday's Create Account step (inside the step bar) goes to sign-in, not to the form filler", async () => {
   const t = Date.now();
   const { r, log } = await run('/job-wdaccount', { signIn: (page, state) => signInWith(page, state, 'testy@example.com', 'Test-Only-Pa55!') });
-  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   assert.deepEqual(log.signins, [{ e: 'testy@example.com', p: 'Test-Only-Pa55!' }]);
   assert.ok(!r.pages.some((p) => /create account/i.test(p.step)), 'the account step is not filled as a form page');
   assert.ok(Date.now() - t < 60000);
@@ -154,7 +155,7 @@ test('an account Workday wants verified first is reported as such, not as a fail
 
 test("Workday's 'Something went wrong, please refresh' page is reloaded, then filled", async () => {
   const { r, log } = await run('/oops-step');
-  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   assert.equal(log.oops, 2);
 });
 
@@ -167,7 +168,7 @@ test('Work Experience and Education are added from experience.json, one Add per 
     education: [{ school: 'Test University', degree: "Bachelor's", field: 'Computer Science' }],
   };
   const { r, log } = await run('/job', { experience });
-  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   const v = log.steps[1];
   assert.equal(v['work-1-title'], 'Senior Software Engineer');
   assert.equal(v['work-1-company'], 'Acme');
@@ -189,7 +190,7 @@ test("an 'Add a Job' section that already shows an empty box gets the first job 
     { title: 'Developer', company: 'Beta Co', location: 'Chicago, IL', from: '02/2022', to: '07/2023', description: 'Built more things.' },
   ], education: [{ school: 'Test University', degree: "Bachelor's", field: 'Computer Science' }] };
   const { r, log } = await run('/job-b', { experience });
-  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   const v = log.steps[1];
   assert.equal(v['work-1-title'], 'Senior Software Engineer');
   assert.equal(v['work-1-company'], 'Acme');
@@ -208,7 +209,7 @@ test('the resume made on the job page (tailored) is the one uploaded', async () 
   writeFileSync(tailored, '%PDF-1.4 tailored');
   let seen = '';
   const { r, log } = await run('/job', { onJobPage: async (state) => { seen = state.body; return tailored; } });
-  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
   assert.match(seen, /Senior Engineer/);
   assert.equal(log.steps[1].resume, 'Testy_Tester_Resume.pdf');
 });
@@ -217,4 +218,30 @@ test("a job the skip rules rule out (citizenship, clearance) stops before fillin
   const { r, log } = await run('/job', { jobCheck: async (qs) => (qs.some((q) => /worked for acme/i.test(q)) ? 'Asks about something you skip' : null) });
   assert.equal(r.status, 'skipped');
   assert.equal(log.steps.length, 0);
+});
+
+test('saved Add a Job history is refreshed and missing latest entries are added', async () => {
+  const experience = { jobs: [
+    { title: 'Senior Engineer', company: 'Current Co', from: '07/2023', current: true, description: 'Latest work' },
+    { title: 'Developer', company: 'Previous Co', from: '02/2022', to: '07/2023', description: 'Previous work' },
+    { title: 'Engineer', company: 'Earlier Co', from: '02/2021', to: '02/2022' },
+  ] };
+  const { r, log } = await run('/step/1', { experience, savedHistory: true });
+  assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
+  assert.equal(log.steps[1]['work-1-company'], 'Current Co');
+  assert.equal(log.steps[1]['work-1-desc'], 'Latest work');
+  assert.equal(log.steps[1]['work-1-current'], true);
+  assert.equal(log.steps[1]['work-2-current'], false);
+  assert.equal(log.steps[1]['work-2-to'], '07/2023');
+  assert.equal(log.steps[1]['work-3-company'], 'Earlier Co');
+  assert.equal(log.steps[1]['work-4-title'], undefined);
+  assert.equal(log.submitted, 0);
+});
+
+test('extra saved history stops for review instead of claiming the application is ready', async () => {
+  const { r, log } = await run('/step/1', { savedHistory: true, experience: { jobs: [{ title: 'Engineer', company: 'Current Co', from: '07/2023', current: true }] } });
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /reconcile/);
+  assert.equal(log.submitted, 0);
+  assert.equal(log.steps[1], undefined);
 });

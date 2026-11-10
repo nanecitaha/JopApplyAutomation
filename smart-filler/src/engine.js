@@ -398,7 +398,11 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
   let fields = await find();
   const current = fields.find((f) => f.part === 'current');
   if (current) {
-    const ok = await setBox(page, current.id, !!item.current);
+    // A current-job toggle can replace the entire box, including the checkbox.
+    await at(page, current.id).setChecked(!!item.current, { force: true }).catch(() => {});
+    await sleep(700);
+    const refreshedCurrent = (await find()).find(f => f.part === 'current');
+    const ok = refreshedCurrent ? await at(page, refreshedCurrent.id).isChecked().then(v => v === !!item.current).catch(() => false) : false;
     done.push({ question: `${name}: ${current.question}`, answer: item.current ? 'Yes' : 'No', source: 'experience', status: ok ? 'filled' : 'failed', required: current.required });
     await sleep(700);
     fields = await find();
@@ -418,7 +422,7 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
       const alts = part === 'degree' ? DEGREE_NAMES[/master/i.test(answer) ? 'master' : 'bachelor'] : [];
       if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
       const ok = await put(page, field, answer, [], alts).catch(() => false);
-      done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : 'failed', required: field.required });
+      done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : (parts === SCHOOL_PARTS && !field.required ? 'left' : 'failed'), ...(ok ? {} : { reason: 'Could not fill the saved experience value; review this field.' }), required: field.required });
     }
   }
   for (const f of await find()) ctx.entryIds.add(`${ctx.step}:${f.id}`);
@@ -430,14 +434,15 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
 async function addEntries(page, ctx, titles, items, parts, anchor) {
   const done = [];
   let next = 0;
-  const empty = (b) => b.fields.every((f) => !f.value || f.kind === 'checkbox');
-  for (const box of (await boxesOn(page, parts, anchor)).filter(empty)) {
+  const existing = await boxesOn(page, parts, anchor);
+  if (existing.length > items.length) return [{ question: titles[0], status: 'failed', reason: 'Extra saved history needs review.', required: false }];
+  for (const box of existing) {
     if (next >= items.length) break;
     done.push(...await fillBox(page, ctx, items[next++], box.label, parts, anchor));
   }
   for (; next < items.length; next++) {
     const add = await addButtonOf(page, titles);
-    if (!add) break;
+    if (!add) { done.push({ question: titles[0], status: 'failed', reason: 'Cannot add missing history.', required: false }); break; }
     const seen = new Set((await boxesOn(page, parts, anchor)).map((b) => b.label));
     await press(page, add);
     let fresh = null;
@@ -458,10 +463,9 @@ async function fillExperience(page, state, ctx) {
   [...WORK_TITLES, ...SCHOOL_TITLES].map((t) => t.toLowerCase()));
   if (!hasSections) return [];
   ctx.entryStep = `${state.step.n}:${state.step.name}`; // actual history sections, not employment wording in disclosures
-  const already = (re) => state.fields.some((f) => re.test(f.question) && f.value);
   const done = [];
-  if (exp.jobs?.length && !already(/job title/i)) done.push(...await addEntries(page, ctx, WORK_TITLES, exp.jobs, WORK_PARTS, ['title', 'company']));
-  if (exp.education?.length && !already(/school|university/i)) done.push(...await addEntries(page, ctx, SCHOOL_TITLES, exp.education, SCHOOL_PARTS, ['school']));
+  if (exp.jobs?.length) done.push(...await addEntries(page, ctx, WORK_TITLES, exp.jobs, WORK_PARTS, ['title', 'company']));
+  if (exp.education?.length) done.push(...await addEntries(page, ctx, SCHOOL_TITLES, exp.education, SCHOOL_PARTS, ['school']));
   if (done.length) ctx.experienceDone = true;
   return done;
 }
@@ -577,6 +581,7 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     // Jobs and schools first: their Add buttons bring up fields the rest of the page shouldn't guess at.
     const entries = await fillExperience(page, state, ctx);
     if (entries.length) { filled.push(...entries); state = await look(page); }
+    if (entries.some(f => f.status === 'failed')) { pages.push({ step: label, fields: filled }); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
     const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));
