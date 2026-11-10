@@ -13,7 +13,7 @@ import { createAccount } from '../../accounts/src/signup.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
 import { classifyUrl } from '../../finder/src/shared/ats.js';
 import { loadBank, serverApi } from './answers.js';
-import { needsEmailVerification, plainUrl } from './auth-recovery.js';
+import { LIKELY_EXISTS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
 import { DONE, fillApplication, signInWith } from './engine.js';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
@@ -75,7 +75,12 @@ async function fill() {
     if (saved?.password) {
       const r = await signInWith(page, state, config.email, saved.password);
       if (r.ok) { saveAccount(db, { siteKey, email: config.email, status: 'verified', reason: 'Signed in successfully.' }); return r; }
-      if (!await needsEmailVerification(saved, r, values['no-ai'] ? null : field => api.repair(field)).catch(() => false)) return r;
+      const exists = () => {
+        saveAccount(db, { siteKey, email: config.email, status: 'exists', reason: LIKELY_EXISTS });
+        return { ok: false, status: 'needs_human', reason: LIKELY_EXISTS };
+      };
+      if (saved.status === 'exists' && likelyExisting(saved, r)) return exists();
+      if (!await needsEmailVerification(saved, r, values['no-ai'] ? null : field => api.repair(field)).catch(() => false)) return likelyExisting(saved, r) ? exists() : r;
       if (verificationAttempts.has(siteKey)) return { ok: false, reason: 'Email verification recovery already attempted; no further sign-in attempts.' };
       verificationAttempts.add(siteKey);
       // Verify first: open the link from the site's email (sent when the account was made), then sign in again.
@@ -87,7 +92,7 @@ async function fill() {
       say('The site wants the account verified: looking in Gmail for its email…');
       const since = new Date(new Date(saved.created_at).getTime() - 10 * 60_000);
       const mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: 30_000, expectedHost: siteKey });
-      if (!mail?.link) return { ok: false, reason: 'Sign-in was refused; no matching verification email was found. Account creation is unconfirmed; a wrong password or lock cannot be ruled out.' };
+      if (!mail?.link) return likelyExisting(saved, r) ? exists() : { ok: false, reason: 'Sign-in was refused; no matching verification email was found. Account creation is unconfirmed; a wrong password or lock cannot be ruled out.' };
       say(`Opening the link in "${mail.subject}"`);
       await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
       await new Promise((r) => setTimeout(r, 4000));

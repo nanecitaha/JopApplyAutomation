@@ -14,3 +14,12 @@ export function plainUrl(value) {
   const text = String(value || '').trim();
   return /^\[[^\]]*\]\((https?:\/\/[^\s]+)\)$/.exec(text)?.[1] || text;
 }
+
+// Some Workday sites answer a sign-up for an email that already has an account exactly like a new sign-up: back to
+// Sign In, no error, no email. The new password then doesn't work. So when a password from our own sign-up (one that
+// only returned to Sign In) is refused, the account most likely existed already.
+export const LIKELY_EXISTS = 'This email probably already has an account on this site: the sign-up went straight back to Sign In with no email, and the new password was refused. Sign in with your own password or use "Forgot your password?", then run this again.';
+export function likelyExisting(saved, result) {
+  if (!saved || result.ok || result.verify) return false;
+  return saved.status === 'exists' || (saved.status === 'verification_pending' && /^Signup returned to Sign In/.test(saved.reason || ''));
+}
