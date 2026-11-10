@@ -5,6 +5,7 @@
 // Outcomes: verified (signed in or email confirmed), created (form accepted, nothing to confirm), exists (the site says
 // the email already has an account), not_needed (the site lets you apply as a guest), closed (the job is gone),
 // needs_human (CAPTCHA, terms not allowed, a question it can't answer), failed.
+import { signupRecorder } from './diagnose.js';
 import { PASSWORD_ERROR, generatePassword, readRules } from './passwords.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -135,7 +136,7 @@ function rulesOf(state, extra = {}) {
   return { ...readRules(`${state.body} ${state.alerts}`, { minLength, maxLength: Number.isFinite(maxLength) ? maxLength : 0 }), ...extra };
 }
 
-export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, log = () => {}, stay = false, repair = null }) {
+export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, log = () => {}, stay = false, repair = null, recordDir = null }) {
   const since = new Date();
   // stay: the page is already on the sign-up step (the filler got there), so don't load it again.
   if (!stay) await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -164,17 +165,22 @@ export async function createAccount(page, { url, email, password: given = null, 
   let rules = rulesOf(state);
   let password = given || generatePassword(rules);
   let sent = false;
+  // recordDir: save what the site showed and answered around the Create Account click (see diagnose.js).
+  const rec = recordDir ? signupRecorder(page, { dir: recordDir, password: () => password }) : null;
   for (let attempt = 1; ; attempt++) {
     const problem = await fillSignup(page, state, { email, password, profile, acceptTerms, repair });
+    if (problem) rec?.save();
     if (problem) return { status: problem.startsWith('No sign-up') ? 'failed' : 'needs_human', reason: problem, password: null };
     state = await look(page);
     const inForm = state.buttons.filter((b) => b.inForm);
     const submit = pick(inForm, CREATE, SIGN_IN) || inForm.find((b) => b.submit && !SIGN_IN.test(b.label)) || pick(state.buttons, CREATE, SIGN_IN) || pick(state.buttons, SUBMIT, SIGN_IN);
     if (!submit) return { status: 'needs_human', reason: 'Filled the sign-up form, but found no button to create the account.', password: null };
     log(`Clicking "${submit.label}"`);
+    if (rec) { await rec.stage(`before-${attempt}`, state); rec.listen(); }
     await act(page, submit.id, (l) => l.click());
     state = await settle(page, state, 12000);
     sent = true;
+    if (rec) await rec.stage(`after-${attempt}`, state);
     // Refused because of the password: make one that fits what the error says, and send the form again.
     const refused = state.inputs.some((i) => i.type === 'password') && PASSWORD_ERROR.test(state.alerts) && !EXISTS.test(state.alerts);
     if (!refused || given || attempt >= TRIES) break;
@@ -186,6 +192,17 @@ export async function createAccount(page, { url, email, password: given = null, 
     password = generatePassword(rules);
   }
   const result = await finish(page, state, { since, readEmail, log });
+  if (rec) {
+    await rec.stage('end', await look(page));
+    rec.note('result', { status: result.status, reason: result.reason });
+    // When the outcome is unclear, say whether the site emailed at all (Workday sends its email within seconds).
+    if (readEmail && ['verification_pending', 'needs_human'].includes(result.status)) {
+      const mail = await readEmail({ since, hostHint: new URL(page.url()).hostname, want: 'any', timeoutMs: 20_000 }).catch(() => null);
+      rec.note('email', mail ? { arrived: true, subject: mail.subject, from: mail.from } : { arrived: false, waitedSeconds: 20 });
+    }
+    rec.save();
+    log(`Sign-up recorded: ${rec.file}`);
+  }
   // The password is kept whenever the site may now have an account with it.
   const kept = sent && !['failed', 'exists'].includes(result.status);
   return { ...result, password: kept ? password : null };

@@ -51,6 +51,8 @@ async function run(path, opts = {}) {
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   try {
+    // lockedLocation: every job's (optional) Location box refuses typing, the way a broken widget would.
+    if (opts.lockedLocation) await page.route('**/step/1', async route => route.fulfill({ contentType: 'text/html', body: stepPage(1) + `<script>new MutationObserver(()=>document.querySelectorAll('[id$="-location"]').forEach(e=>e.readOnly=true)).observe(document.body,{childList:true,subtree:true})</script>` }));
     if (opts.savedHistory) await page.route('**/step/1', route => route.fulfill({ contentType: 'text/html', body: stepPage(1).replace('<h3>Work Experience</h3>', '<h3>Add a Job</h3>') + `<script>addWork();addWork();document.getElementById('work-1-title').value='Old title';document.getElementById('work-1-company').value='Old employer';document.getElementById('work-2-current').checked=true;</script>` }));
     const r = await fillApplication(page, { url: mock.base + path, bank: testBank(), ai: fakeAi, resume, ...opts });
     return { r, log: mock.log };
@@ -244,4 +246,18 @@ test('extra saved history stops for review instead of claiming the application i
   assert.match(r.reason, /reconcile/);
   assert.equal(log.submitted, 0);
   assert.equal(log.steps[1], undefined);
+});
+
+test("an optional job field that won't fill is left in the report; the run goes on", async () => {
+  const experience = { jobs: [
+    { title: 'Senior Software Engineer', company: 'Acme', location: 'Remote', from: '07/2023', current: true },
+    { title: 'Developer', company: 'Beta Co', location: 'Chicago, IL', from: '02/2022', to: '07/2023' },
+  ] };
+  const { r, log } = await run('/step/1', { experience, lockedLocation: true });
+  assert.equal(r.status, 'ready', r.reason);
+  const failed = r.pages.flatMap((p) => p.fields).filter((f) => f.status === 'failed');
+  assert.ok(failed.length && failed.every((f) => /Location/.test(f.question) && !f.required), JSON.stringify(failed));
+  assert.equal(log.steps[1]['work-1-current'], true);
+  assert.equal(log.steps[1]['work-2-company'], 'Beta Co');
+  assert.equal(log.submitted, 0);
 });

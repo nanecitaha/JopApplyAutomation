@@ -381,15 +381,6 @@ async function boxesOn(page, parts, anchor) {
   return [...boxes.values()].filter((b) => anchor.some((a) => b.parts.has(a)));
 }
 
-async function setBox(page, id, on) {
-  const el = at(page, id);
-  if ((await el.isChecked().catch(() => null)) === on) return true;
-  await (on ? el.check({ force: true }) : el.uncheck({ force: true })).catch(() => {});
-  if ((await el.isChecked().catch(() => null)) !== on) await el.evaluate((e) => { const l = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (l || e).click(); }).catch(() => {});
-  await sleep(300);
-  return (await el.isChecked().catch(() => null)) === on;
-}
-
 // Fills one job or school box from experience.json. "I currently work here" is set first, because Workday redraws the
 // box when it changes (its fields become new elements and a typed From is wiped); the box is then read again by label.
 async function fillBox(page, ctx, item, label, parts, anchor) {
@@ -399,12 +390,21 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
   let fields = await find();
   const current = fields.find((f) => f.part === 'current');
   if (current) {
-    // A current-job toggle can replace the entire box, including the checkbox.
-    await at(page, current.id).setChecked(!!item.current, { force: true }).catch(() => {});
+    // A current-job toggle can replace the entire box, including the checkbox, so it is found again after each try.
+    // Workday hides the real box under a drawn one: if checking it didn't stick, its label is clicked instead.
+    const want = !!item.current;
+    const currentBox = async () => (await find()).find((f) => f.part === 'current');
+    const isSet = async (f) => !!f && (await at(page, f.id).isChecked().catch(() => null)) === want;
+    await at(page, current.id).setChecked(want, { force: true }).catch(() => {});
     await sleep(700);
-    const refreshedCurrent = (await find()).find(f => f.part === 'current');
-    const ok = refreshedCurrent ? await at(page, refreshedCurrent.id).isChecked().then(v => v === !!item.current).catch(() => false) : false;
-    done.push({ question: `${name}: ${current.question}`, answer: item.current ? 'Yes' : 'No', source: 'experience', status: ok ? 'filled' : 'failed', required: current.required });
+    let refreshedCurrent = await currentBox();
+    if (refreshedCurrent && !await isSet(refreshedCurrent)) {
+      await at(page, refreshedCurrent.id).evaluate((e) => { const l = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (l || e).click(); }).catch(() => {});
+      await sleep(700);
+      refreshedCurrent = await currentBox();
+    }
+    const ok = await isSet(refreshedCurrent);
+    done.push({ question: `${name}: ${current.question}`, answer: item.current ? 'Yes' : 'No', source: 'experience', status: ok ? 'filled' : 'failed', required: current.required, blocking: true });
     await sleep(700);
     fields = await find();
   }
@@ -436,7 +436,7 @@ async function addEntries(page, ctx, titles, items, parts, anchor) {
   const done = [];
   let next = 0;
   const existing = await boxesOn(page, parts, anchor);
-  if (existing.length > items.length) return [{ question: titles[0], status: 'failed', reason: 'Extra saved history needs review.', required: false }];
+  if (existing.length > items.length) return [{ question: titles[0], status: 'failed', reason: 'Extra saved history needs review.', required: false, blocking: true }];
   for (const box of existing) {
     if (next >= items.length) break;
     done.push(...await fillBox(page, ctx, items[next++], box.label, parts, anchor));
@@ -648,7 +648,9 @@ export async function fillApplication(page, { url, bank = {}, ai = null, jobChec
     // Jobs and schools first: their Add buttons bring up fields the rest of the page shouldn't guess at.
     const entries = await fillExperience(page, state, ctx);
     if (entries.length) { filled.push(...entries); state = await look(page); }
-    if (entries.some(f => f.status === 'failed') && !await recoverFields(page, state, ctx, filled)) { pages.push({ step: label, fields: filled }); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
+    // Only a required job or school field, a wrong "I currently work here", or extra saved jobs stop the run;
+    // an optional field that couldn't be filled is left in the report.
+    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !await recoverFields(page, state, ctx, filled)) { pages.push({ step: label, fields: filled }); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
     const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));

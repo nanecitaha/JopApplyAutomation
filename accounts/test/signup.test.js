@@ -244,3 +244,34 @@ test('a signup redirect to sign in is pending rather than confirmed creation', a
   assert.equal(r.status, 'verification_pending', r.reason);
   assert.match(r.reason, /unconfirmed/);
 });
+
+test('the sign-up is recorded around the Create Account click, without the password', async () => {
+  const { mkdtempSync, readFileSync, readdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'signup-rec-'));
+  let asked = null;
+  const r = await run('/uncertain', { recordDir: dir, readEmail: async (o) => { asked = o; return null; } });
+  assert.equal(r.status, 'verification_pending', r.reason);
+  const files = readdirSync(dir);
+  const json = files.find((f) => f.endsWith('-signup.json'));
+  assert.ok(json, `no recording in ${files}`);
+  const text = readFileSync(join(dir, json), 'utf8');
+  assert.ok(!text.includes('Test-Only-Pa55!'), 'the password must not be saved');
+  const rec = JSON.parse(text);
+  assert.deepEqual(rec.stages.map((s) => s.name), ['before-1', 'after-1', 'end']);
+  assert.ok(rec.stages.every((s) => files.includes(s.screenshot)), 'a screenshot for every stage');
+  assert.equal(rec.stages.at(-1).passwordBoxes, 1, 'back on Sign In');
+  assert.ok(rec.responses.some((x) => x.method === 'POST' && x.url.endsWith('/uncertain') && x.status === 200), JSON.stringify(rec.responses));
+  assert.equal(rec.result.status, 'verification_pending');
+  assert.deepEqual(rec.email, { arrived: false, waitedSeconds: 20 });
+  assert.equal(asked.timeoutMs, 20_000);
+});
+
+test('recorded text drops the password, secret-looking JSON fields, and URL queries', async () => {
+  const { scrub, bareUrl } = await import('../src/diagnose.js');
+  assert.equal(scrub('{"error":"Invalid","password":"x","sessionToken":"abc","nested":{"csrf":"t","msg":"ok"}}', ''),
+    '{"error":"Invalid","password":"[removed]","sessionToken":"[removed]","nested":{"csrf":"[removed]","msg":"ok"}}');
+  assert.equal(scrub('Your password Hunter2!x was refused', 'Hunter2!x'), 'Your password [password] was refused');
+  assert.equal(bareUrl('https://a.example.com/wday/create?token=abc#frag'), 'https://a.example.com/wday/create');
+});
