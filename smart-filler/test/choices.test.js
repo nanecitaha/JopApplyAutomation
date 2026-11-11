@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M, bankAnswer, degreeNames } from '../src/answers.js';
 import { fillApplication } from '../src/engine.js';
-import { resolveChoice, statusFacts, vetChoiceClaims, vetRepair } from '../src/recovery.js';
+import { countryNamed, postingCountry, resolveChoice, statusFacts, statusScope, vetChoiceClaims, vetRepair } from '../src/recovery.js';
 import { stepPage, startMock } from '../mock/mock-workday.js';
 
 let browser;
@@ -552,4 +552,64 @@ test('a minus with a space after it is still a minus: "- 5" is not "5"', () => {
   assert.equal(pick(['5', '-5'], '- 5', 'Offset'), '-5');
   assert.equal(pick(['5', '10'], '− 5', 'Offset'), null, 'the Unicode minus too');
   assert.equal(pick(['5-7 years', '57 years'], '5 - 7 years', 'Experience'), '5-7 years', 'a dash between numbers is still a range');
+});
+
+// ---- After the review of bacf318.
+
+test('an option of acknowledgements only does not answer the question, and is never chosen', async () => {
+  const only = 'I understand that documentation will be required if I am hired';
+  const { r, seen } = await status([only, 'No'], reading([only, ack(only)], NO));
+  assert.equal(seen.changes, 0, 'nothing was selected');
+  assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /no option that fits your saved answers actually answers the question/);
+  // A true statement about something else than what is asked doesn't answer it either.
+  const SPONSOR_Q = 'Will you now or in the future require sponsorship for employment visa status?';
+  const aside = 'I am authorized to work';
+  const v = vetChoiceClaims(reading([aside, claim(aside, 'work_authorized', 'yes')], ['Maybe later', ack('Maybe later')]), [aside, 'Maybe later'], FACTS, SPONSOR_Q);
+  assert.equal(v.ok, false);
+  // With a verified claim on the question's topic, it is chosen.
+  const yes = 'Yes, I am authorized';
+  assert.equal(vetChoiceClaims(reading([yes, claim(yes, 'work_authorized', 'yes')], NO), [yes, 'No'], FACTS, AUTH_Q).label, yes);
+});
+
+test('a Canada question with only U.S. authorization saved: not answered, in the normal fill or by the AI', async () => {
+  const q = 'Are you legally authorized to work in Canada?';
+  const asked = [];
+  const plain = await run(select('auth', q, ['Yes', 'No']), { bank: statusBank(), choose: async (p) => { asked.push(p); return reading(['Yes', claim('Yes', 'work_authorized', 'yes')], NO); } });
+  assert.equal(plain.seen.changes, 0, 'the saved U.S. "Yes" was not used');
+  assert.equal(plain.seen.next, false, `Next was clicked, sending ${JSON.stringify(plain.seen.sent)}`);
+  assert.equal(asked.length, 0, 'and the AI was not asked');
+  assert.equal(plain.r.status, 'needs_human', plain.r.reason);
+  assert.deepEqual(plain.r.missingFacts.map((m) => m.facts), [['Are you authorized to work in Canada? (Your saved answer is for the United States.)']]);
+  assert.match(plain.r.reason, /a fact you have not saved: Are you authorized to work in Canada\?/);
+  // The country named in an option, on a U.S. question, through the AI's reading.
+  const inCanada = 'Yes, I am authorized to work in Canada';
+  const v = vetChoiceClaims(reading([inCanada, claim(inCanada, 'work_authorized', 'yes')], NO), [inCanada, 'No'], FACTS, AUTH_Q);
+  assert.equal(v.ok, false);
+  assert.deepEqual(v.missing, ['Are you authorized to work in Canada?']);
+  // A country that is on no list, and sponsorship for a named country.
+  assert.equal(statusScope('Are you eligible to work in Freedonia?').ok, false);
+  assert.equal(statusScope('Will you require sponsorship to work in the United Kingdom?').ok, false);
+  assert.equal(statusScope('Will you now or in the future require sponsorship for employment visa status?').ok, true, 'sponsorship with no country named is the saved answer');
+  assert.equal(statusScope('Are you legally authorized to work in the U.S.?').ok, true);
+  assert.equal(statusScope('What is your preferred work arrangement?').ok, true, 'not a status question');
+});
+
+test('a role-relative question: the saved U.S. answer is used only when the posting plainly is for the United States', async () => {
+  const q = 'Are you legally authorized to work in the country where this role is located?';
+  // The test page has no posting: the country is unknown.
+  const { r, seen } = await run(select('auth', q, ['Yes', 'No']), { bank: statusBank() });
+  assert.equal(seen.changes, 0);
+  assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.missingFacts[0].facts[0], /the country of this job\? The question doesn't name it and the posting doesn't make it plain/);
+  assert.equal(statusScope(q, ['Yes', 'No'], 'Senior Engineer. Remote, United States. Apply now.').ok, true);
+  assert.equal(statusScope(q, ['Yes', 'No'], 'Senior Engineer, Irvine, CA. Apply now.').ok, true);
+  assert.equal(statusScope('Work eligibility', ['Yes', 'No'], 'Senior Engineer. Remote, United States.').ok, true, 'no country named at all: the same rule');
+  assert.match(statusScope(q, ['Yes', 'No'], 'Senior Engineer, Toronto. Our offices are in Canada.').fact, /work in Canada\?/);
+  assert.equal(statusScope(q, ['Yes', 'No'], 'Roles in the United States and Canada.').ok, false, 'two countries: not plain');
+  assert.equal(statusScope(q, ['Yes', 'No'], 'Senior Engineer. Join us.').ok, false, '"us" is not the United States');
+  assert.deepEqual([postingCountry('Remote - US'), postingCountry('London, UK'), postingCountry('')], ['us', 'UK', '']);
+  assert.deepEqual([countryNamed('work in the United States').kind, countryNamed('work in Germany').kind, countryNamed('in the country of hire').kind, countryNamed('authorized to work').kind], ['us', 'other', 'role', '']);
 });

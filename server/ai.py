@@ -530,6 +530,8 @@ Each claim is one of:
   that would be needed to know whether it is true.
 - kind "acknowledgement": the applicant only says they understand or accept a statement about the process
   (documents will be checked later). It states nothing about the applicant's status or needs. topic "", value "".
+A topic is about one country only, the one its description names. A claim about being authorized to work, or needing
+sponsorship, in any other country or region is topic "other", with "fact" naming that country.
 One claim per statement: an option that states two things has two claims, each with its own quote.
 Never merge a statement about sponsorship or a visa into a claim about work authorization, or into an acknowledgement.
 "fact" is "" except for topic "other".'''

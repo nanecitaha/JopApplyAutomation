@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, STATUS_FACTS, STATUS_Q, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, vetChoiceClaims, vetRepair } from './recovery.js';
+import { ACTION_FOR, STATUS_FACTS, STATUS_Q, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
 
@@ -160,7 +160,7 @@ async function aiPick(ctx, field, u, options) {
       ctx.log(`Asking the AI what each option claims: ${field.question.slice(0, 60)}`);
       // The AI gets the question, the options and which facts exist. Not the saved answers: it reads, the filler decides.
       const reply = await ctx.choose({ question: field.question.slice(0, 600), options: options.slice(0, 12), facts: STATUS_FACTS.map(({ topic, question }) => ({ topic, question })) });
-      const verdict = vetChoiceClaims(reply, options.slice(0, 12), statusFacts(ctx.bank));
+      const verdict = vetChoiceClaims(reply, options.slice(0, 12), statusFacts(ctx.bank), field.question);
       if (verdict.ok) return { label: verdict.label, how: 'every claim in it is one of your saved work-authorization and sponsorship answers', protected: true };
       ctx.log(`No option chosen: ${field.question.slice(0, 60)}: ${verdict.reason}`);
       return none(verdict.reason, verdict.missing);
@@ -581,6 +581,18 @@ async function fillPage(page, state, ctx) {
       if (ok) continue;
     }
     if (a && a.skip) { done.push({ question: field.question, status: 'skipped', reason: a.skip, required: field.required }); continue; }
+    // The saved work-authorization answer is for the United States. A question about another country, or about the
+    // role's country when the posting doesn't make it plain, is not answered from it: the missing fact is reported.
+    if (a) {
+      const scope = statusScope(field.question, field.options || [], ctx.jobText || '');
+      if (!scope.ok) {
+        const u = { question: field.question, kind: field.kind, required: !!field.required, locate: () => current(page, field), code: 'no_match', choice: {}, saved: String(a.answer),
+          reason: `your saved answer is for the United States, and this needs a fact you have not saved: ${scope.fact}` };
+        unresolved.set(`${field.kind}|${field.question}`, u);
+        done.push({ ...leftUnchosen(field.question, field, a.source, u), missing: [scope.fact] });
+        continue;
+      }
+    }
     // A check box is ticked only for its own question in the bank ("I have a preferred name" is not "Preferred name").
     // Boxes in a group: each box can be its own saved question ("No, I do not have a disability" = Yes). Tick those.
     if (field.kind === 'checkgroup' && !(a && a.kind === 'exact' && !/^(yes|no)$/i.test(String(a.answer).trim()))) {

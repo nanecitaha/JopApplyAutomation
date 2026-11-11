@@ -152,9 +152,60 @@ export function resolveChoice(options, answer, field = null, { alternates = [], 
 export const STATUS_Q = /\b(sponsor|visa|work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|work permit)/i;
 // The facts and where they are saved (the answer bank's own entries). Only a plain Yes or No is a usable fact.
 export const STATUS_FACTS = [
-  { topic: 'work_authorized', bankId: 'work_auth', question: 'Is the applicant legally authorized to work in this country?' },
-  { topic: 'needs_sponsorship', bankId: 'sponsorship', question: 'Does the applicant need visa or employment sponsorship, now or in the future?' },
+  { topic: 'work_authorized', bankId: 'work_auth', question: 'Is the applicant legally authorized to work in the United States? (Only the United States: any other country is another fact.)' },
+  { topic: 'needs_sponsorship', bankId: 'sponsorship', question: 'Does the applicant need visa or employment sponsorship to work in the United States, now or in the future? (Only the United States.)' },
 ];
+
+// ---- Which country a work-authorization answer is about -------------------------------------------------------------
+// The saved answer is for the United States. A question about another country, or about "the country of this role"
+// when the posting doesn't say which that is, is a fact that isn't saved: it is reported, never answered from the
+// U.S. one.
+const US_NAME = /\b(united states( of america)?|america)\b/i;
+const US_SHORT = /\b(US|USA|U\.S\.A?\.?)(?![\p{L}\p{N}])/u; // capitals only: "us" is also a word
+const OTHER_NAME = /\b(canada|canadian|united kingdom|great britain|england|scotland|ireland|europe|european union|india|australia|new zealand|germany|france|spain|italy|netherlands|belgium|poland|portugal|sweden|norway|denmark|finland|switzerland|austria|mexico|brazil|argentina|colombia|chile|japan|china|south korea|singapore|hong kong|philippines|vietnam|israel|united arab emirates|saudi arabia|south africa|nigeria|egypt|turkey|t\u00fcrkiye)\b/i;
+const OTHER_SHORT = /\b(UK|U\.K\.|EU|EEA|UAE)(?![\p{L}\p{N}])/u;
+// "work in Freedonia": a place named after "in" that isn't the United States, whether or not it is on the list above.
+const WORK_IN = /\b(?:work|working|employment|employed|employable)\s+(?:legally\s+|lawfully\s+)?in\s+(?:the\s+)?([A-Z][\p{L}.]*(?:\s+(?:of\s+)?[A-Z][\p{L}.]*){0,3})/u;
+const ROLE_COUNTRY = /\bcountry\b|\b(location|place) (of|for) (this|the) (job|role|position)\b|\bwhere (this|the) (job|role|position) is\b/i;
+const isUs = (text) => US_NAME.test(text) || US_SHORT.test(text);
+// { kind: 'other', name } | { kind: 'us' } | { kind: 'role' } (the role's country, unnamed) | { kind: '' } (none named)
+export function countryNamed(text) {
+  const t = String(text || '');
+  const other = OTHER_NAME.exec(t) || OTHER_SHORT.exec(t);
+  if (other) return { kind: 'other', name: other[0] };
+  const place = WORK_IN.exec(t);
+  if (place && !isUs(place[1])) return { kind: 'other', name: place[1] };
+  if (isUs(t)) return { kind: 'us' };
+  return { kind: ROLE_COUNTRY.test(t) ? 'role' : '' };
+}
+// The posting's country, only when it is plain: 'us' when it names the United States (or a "City, ST" U.S. place)
+// and no other country; another country's name when it names only that one; '' when it names none or several.
+const US_PLACE = new RegExp(`\\b[A-Z][\\p{L}.]+,\\s(?:${Object.keys(STATES).map((k) => k.toUpperCase()).join('|')})\\b`, 'u');
+export function postingCountry(text) {
+  const t = String(text || '');
+  const other = OTHER_NAME.exec(t) || OTHER_SHORT.exec(t);
+  const us = isUs(t) || US_PLACE.test(t);
+  if (other) return us ? '' : other[0];
+  return us ? 'us' : '';
+}
+const AUTH_Q = /\b(work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|work permit|work eligibility|employment eligibility)/i;
+// May the saved U.S. answers be used for this question? { ok: true } or { ok: false, fact: what would have to be saved }.
+// Work authorization needs the country to be the United States: named in the question, or (when the question names
+// none, or says "the country of this role") plain from the posting. Sponsorship stops only on a country it names.
+export function statusScope(question, options = [], jobText = '') {
+  const q = String(question || '');
+  if (!STATUS_Q.test(q) && !AUTH_Q.test(q)) return { ok: true };
+  const asksAuth = AUTH_Q.test(q);
+  const what = asksAuth ? 'Are you authorized to work in' : 'Do you need sponsorship to work in';
+  const named = countryNamed(`${q} ${(options || []).join(' ')}`);
+  if (named.kind === 'other') return { ok: false, fact: `${what} ${named.name}? (Your saved answer is for the United States.)` };
+  if (named.kind === 'us' || !asksAuth) return { ok: true };
+  const posted = postingCountry(jobText);
+  if (posted === 'us') return { ok: true };
+  if (posted) return { ok: false, fact: `${what} ${posted}? (The posting is for ${posted}; your saved answer is for the United States.)` };
+  return { ok: false, fact: `${what} the country of this job? The question doesn't name it and the posting doesn't make it plain.` };
+}
+
 export function statusFacts(bank) {
   const facts = {};
   for (const f of STATUS_FACTS) { const v = canon(bank?.[f.bankId]?.answer); if (v === 'yes' || v === 'no') facts[f.topic] = v; }
@@ -173,12 +224,14 @@ const mentions = (text) => MENTIONS.filter(([, re]) => re.test(text)).map(([topi
 // options  the labels the page offers now
 // facts    statusFacts(bank): { work_authorized: 'yes', needs_sponsorship: 'no' } (a fact not saved is absent)
 // Returns { ok: true, label } or { ok: false, reason, missing: [facts the person would have to give] }.
-export function vetChoiceClaims(reply, options, facts) {
+// question the question asked: a supported option must answer it, with at least one verified claim on its topic.
+export function vetChoiceClaims(reply, options, facts, question = '') {
+  const asked = mentions(question).filter((t) => STATUS_FACTS.some((f) => f.topic === t));
   const no = (reason, missing = []) => ({ ok: false, reason, missing });
   const listed = reply && Array.isArray(reply.options) ? reply.options : null;
   if (!listed) return no('the AI gave no reading of the options');
   const supported = [], missing = [];
-  let contradicted = 0;
+  let contradicted = 0, unanswering = 0;
   for (const option of options) {
     const mine = listed.filter((o) => o && o.label === option);
     if (mine.length !== 1 || !Array.isArray(mine[0].claims) || !mine[0].claims.length) return no(`the AI did not account for the option "${option.slice(0, 50)}"`);
@@ -192,6 +245,7 @@ export function vetChoiceClaims(reply, options, facts) {
     }
     if (/[\p{L}\p{N}]/u.test(option.slice(at))) return no(`the AI's reading of "${option.slice(0, 50)}" leaves part of it out`);
     let state = 'supported';
+    let answers = false;
     for (const c of mine[0].claims) {
       const about = mentions(c.quote);
       if (c.kind === 'acknowledgement') {
@@ -205,8 +259,14 @@ export function vetChoiceClaims(reply, options, facts) {
       if (!STATUS_FACTS.some((f) => f.topic === c.topic)) { if (state !== 'contradicted') state = 'missing'; missing.push(String(c.fact || c.quote).slice(0, 120)); continue; }
       if (c.value !== 'yes' && c.value !== 'no') return no(`the AI's reading of "${option.slice(0, 50)}" has no yes or no`);
       if (!facts[c.topic]) { if (state !== 'contradicted') state = 'missing'; missing.push(STATUS_FACTS.find((f) => f.topic === c.topic).question); continue; }
+      // A claim about another country than the saved fact's (the United States) is a fact that isn't saved.
+      const where = countryNamed(c.quote);
+      if (where.kind === 'other') { if (state !== 'contradicted') state = 'missing'; missing.push(`${c.topic === 'work_authorized' ? 'Are you authorized to work in' : 'Do you need sponsorship to work in'} ${where.name}?`); continue; }
       if (facts[c.topic] !== c.value) state = 'contradicted';
+      else if (!asked.length || asked.includes(c.topic)) answers = true;
     }
+    // An option of acknowledgements only, or of true statements about something else, doesn't answer the question.
+    if (state === 'supported' && !answers) { state = 'unanswering'; unanswering++; }
     if (state === 'supported') supported.push(option);
     if (state === 'contradicted') contradicted++;
   }
@@ -214,6 +274,7 @@ export function vetChoiceClaims(reply, options, facts) {
   if (supported.length > 1) return no(`${supported.length} options fit your saved answers (${supported.slice(0, 3).map((x) => `"${x.slice(0, 40)}"`).join(', ')})`);
   const need = [...new Set(missing)];
   if (contradicted < options.length && need.length) return no(`an option needs a fact you have not saved: ${need.slice(0, 3).join('; ')}`, need);
+  if (unanswering && contradicted + unanswering === options.length) return no('no option that fits your saved answers actually answers the question');
   return no('every option says something your saved answers do not');
 }
 
