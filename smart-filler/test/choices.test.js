@@ -486,14 +486,14 @@ test('work authorization: the model calls "I will never need sponsorship" an ack
 test('the claim check: what passes and what stops', () => {
   const vet = (options, reply, facts = FACTS) => { const v = vetChoiceClaims(reply, options, facts); return v.ok ? v.label : v.reason; };
   const both = 'Yes, and I will not need sponsorship';
-  const good = reading([both, claim('Yes', 'work_authorized', 'yes'), claim('I will not need sponsorship', 'needs_sponsorship', 'no')], NO);
+  const good = reading([both, claim('Yes', 'work_authorized', 'yes'), claim('and I will not need sponsorship', 'needs_sponsorship', 'no')], NO);
   assert.equal(vet([both, 'No'], good), both, 'a combined option whose claims are both saved facts');
   assert.match(vet([both, 'No'], good, { work_authorized: 'yes', needs_sponsorship: 'yes' }), /every option says something/);
   assert.match(vet([both, 'No'], good, { work_authorized: 'yes' }), /needs a fact you have not saved/, 'the sponsorship answer is not saved');
-  assert.match(vet([both, 'No'], reading([both, claim('Yes', 'work_authorized', 'yes'), claim('I will not need sponsorship', 'needs_sponsorship', 'no')])), /did not account for the option "No"/);
+  assert.match(vet([both, 'No'], reading([both, claim('Yes', 'work_authorized', 'yes'), claim('and I will not need sponsorship', 'needs_sponsorship', 'no')])), /did not account for the option "No"/);
   assert.match(vet([both, 'No'], reading([both, claim('Yes', 'work_authorized', 'yes'), claim('I will not need a sponsor', 'needs_sponsorship', 'no')], NO)), /leaves part of it out/, 'a quote that is not the option\'s text');
   assert.match(vet([both, 'No'], reading([both, claim('Yes, and I will', 'work_authorized', 'yes'), claim('I will not need sponsorship', 'needs_sponsorship', 'no')], NO)), /leaves part of it out/, 'overlapping quotes');
-  assert.match(vet([both, 'No'], reading([both, claim('Yes', 'work_authorized', 'maybe'), claim('I will not need sponsorship', 'needs_sponsorship', 'no')], NO)), /has no yes or no/);
+  assert.match(vet([both, 'No'], reading([both, claim('Yes', 'work_authorized', 'maybe'), claim('and I will not need sponsorship', 'needs_sponsorship', 'no')], NO)), /has no yes or no/);
   assert.match(vet(['Yes', 'Yes, I am authorized'], reading(['Yes', claim('Yes', 'work_authorized', 'yes')], ['Yes, I am authorized', claim('Yes, I am authorized', 'work_authorized', 'yes')])), /2 options fit/);
   assert.match(vet([both, 'No'], null), /gave no reading/);
   // Only a plain saved Yes or No is a fact.
