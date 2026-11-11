@@ -1,0 +1,138 @@
+// Step 4: the AI proposes fill, select or check for one field the reader found; the filler checks it (vetRepair)
+// against the field as it is now, its current options, and the saved answer, then acts and verifies. Unit tests for
+// every rule, then small pages: a valid select repair, an option that vanished after a redraw (nothing is touched),
+// and a protected question where the AI's pick isn't the saved answer.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { M } from '../src/answers.js';
+import { fillApplication } from '../src/engine.js';
+import { isProtected, preserves, savedOption, vetRepair } from '../src/recovery.js';
+
+const text = { id: '7', kind: 'text', question: 'What are your salary expectations?', value: '101000120000' };
+const office = { id: '8', kind: 'select', question: 'Preferred office', options: ['Austin', 'Boston'], value: '' };
+const vet = (action, field, opts = {}) => vetRepair(action, field, { target: field?.id, ...opts });
+
+test('fill: formatting, the same digits, or a number inside the saved range are allowed', () => {
+  assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: '$101,000-$120,000' }).ok, true);
+  assert.equal(vet({ action: 'fill', value: '5555550123' }, text, { original: '+1 (555) 555-0123' }).ok, true);
+  assert.equal(vet({ action: 'fill', value: 'TESTY' }, text, { original: 'Testy' }).ok, true);
+  assert.equal(preserves('100k-120k', '115000'), true);
+});
+
+test('fill: a value that changes the saved answer is refused', () => {
+  assert.match(vet({ action: 'fill', value: '95000' }, text, { original: '$101,000-$120,000' }).reason, /changes your saved answer/);
+  assert.equal(vet({ action: 'fill', value: '123' }, text, { original: '1234' }).ok, false, 'a dropped digit');
+  assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: '' }).ok, false, 'no saved answer to adapt');
+  assert.equal(preserves('100k-120k', '50'), false, 'a number in other units');
+});
+
+test('the action must fit the field, name the field asked about, and be one of fill, select, check', () => {
+  assert.match(vet({ action: 'select', value: 'Boston' }, text, { original: 'x' }).reason, /doesn't fit a text field/);
+  assert.match(vet({ action: 'fill', value: 'Boston' }, office, { original: 'Boston' }).reason, /doesn't fit a select field/);
+  assert.match(vetRepair({ action: 'select', target: '99', value: 'Boston' }, office, { target: '8', original: 'Boston' }).reason, /different field/);
+  assert.match(vet({ action: 'click', value: 'Boston' }, office, { original: 'Boston' }).reason, /not an action/);
+  assert.match(vet({ action: 'stop', value: '', reason: 'cannot' }, office).reason, /AI stopped/);
+  assert.match(vet({ action: 'fill', value: 'x' }, { id: '1', kind: 'file', question: 'Resume' }).reason, /never repaired/);
+  assert.match(vet({ action: 'fill', value: 'x' }, null, { target: '1' }).reason, /no longer on the page/);
+  // The old reply ("set") means the field's own action.
+  assert.deepEqual(vet({ action: 'set', value: 'Boston' }, office, { original: 'BOS' }), { ok: true, action: 'select', value: 'Boston' });
+});
+
+test('select and check: only options the page offers now', () => {
+  assert.match(vet({ action: 'select', value: 'Chicago' }, office, { original: 'Chicago' }).reason, /not offered on the page now/);
+  const where = { id: '9', kind: 'checkgroup', question: 'Locations you would work in', options: ['Austin', 'Boston'] };
+  assert.deepEqual(vet({ action: 'check', value: 'Austin; Boston' }, where, { original: 'Austin, Boston' }), { ok: true, action: 'check', value: 'Austin; Boston' });
+  assert.match(vet({ action: 'check', value: 'Austin; Denver' }, where, { original: 'Austin' }).reason, /"Denver" is not offered/);
+});
+
+test('protected questions: only the option the saved answer maps to, exactly or as an approved decline', () => {
+  const eth = { id: '3', kind: 'select', question: 'Ethnicity', options: ['Asian', 'White', 'I do not wish to answer. (United States of America)'] };
+  assert.equal(isProtected(eth), true);
+  const label = savedOption(eth.options, 'Decline to self-identify');
+  assert.equal(label, 'I do not wish to answer. (United States of America)');
+  assert.equal(vet({ action: 'select', value: label }, eth, { guard: { label } }).ok, true);
+  assert.match(vet({ action: 'select', value: 'White' }, eth, { guard: { label } }).reason, /only your saved answer/);
+  // No saved answer, or one that fits two options: stop for review, whatever the AI picks.
+  assert.equal(vet({ action: 'select', value: 'Asian' }, eth, { guard: { reason: 'no saved answer for this question; review it' } }).ok, false);
+  assert.equal(savedOption(['I prefer not to answer', 'Decline to self-identify', 'Yes'], 'Decline'), null, 'two declines: ambiguous');
+  assert.equal(savedOption(['Yes', 'No'], 'Yes, I am authorized'), null, 'not the same words');
+  // A consent box: only the saved Yes ticks it.
+  const terms = { id: '4', kind: 'checkbox', question: 'I agree to the terms and conditions' };
+  assert.equal(isProtected(terms), true);
+  assert.equal(vet({ action: 'check', value: 'Yes' }, terms, { guard: { label: 'Yes' } }).ok, true);
+  assert.equal(vet({ action: 'check', value: 'Yes' }, terms, { guard: { reason: 'no saved yes or no for this box; review it' } }).ok, false);
+  // Disability boxes say so in their options, not the question.
+  assert.equal(isProtected({ question: 'Please check one of the boxes below:', options: ['Yes, I have a disability, or have had one in the past'] }), true);
+});
+
+let browser;
+before(async () => { browser = await chromium.launch({ headless: true }); });
+after(async () => { await browser?.close(); });
+
+function bank(extra = {}) {
+  const b = M.seedBank().entries;
+  for (const [q, answer] of Object.entries(extra)) b[`t_${q}`] = { id: `t_${q}`, q, aliases: [M.normalize(q)], notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 };
+  return b;
+}
+// One form page with a Next to a Review page. The page counts change events on its select (any touch would fire one).
+async function run(fields, opts) {
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: r.request().url().endsWith('/review')
+      ? '<!doctype html><div data-automation-id=progressBarActiveStep><label>step 2 of 2</label><label>Review</label></div><form onsubmit="return false"><button type=button onclick="sessionStorage.submitted=1">Submit</button></form>'
+      : `<!doctype html><meta charset=utf-8><div data-automation-id=progressBarActiveStep><label>step 1 of 2</label><label>Apply</label></div><form onsubmit="return false">${fields}
+        <button type=button onclick="sessionStorage.next=1;location.href='/review'">Next</button></form>
+        <script>window.__changes = 0; document.querySelectorAll('select').forEach((s) => s.addEventListener('change', () => window.__changes++));</script>` }));
+    const repair = typeof opts.repair === 'function' ? (p) => opts.repair(p, page) : undefined;
+    const r = await fillApplication(page, { url: 'http://test.local/form', ...opts, repair });
+    const seen = await page.evaluate(() => ({ next: !!sessionStorage.next, submitted: !!sessionStorage.submitted,
+      changes: window.__changes ?? null, value: document.querySelector('select')?.value ?? null }));
+    return { r, rows: r.pages.flatMap((p) => p.fields), seen };
+  } finally { await page.close(); }
+}
+const OFFICE = '<label for=off>Preferred office *</label><select id=off required><option value="">Select One</option><option>Austin</option><option>Boston</option></select>';
+
+test('a valid select repair: the offered option is chosen, verified, and Next goes on', async () => {
+  const { r, rows, seen } = await run(OFFICE, { bank: bank({ 'Preferred office': 'The Massachusetts one' }),
+    repair: async (p) => ({ action: 'select', target: p.target, value: 'Boston', reason: 'Massachusetts is Boston' }) });
+  const fix = rows.find((f) => f.source === 'ai-repair');
+  assert.ok(fix, JSON.stringify({ rows, reason: r.reason }));
+  assert.deepEqual([fix.action, fix.status, fix.answer], ['select', 'filled', 'Boston']);
+  assert.equal(seen.next, true);
+  assert.equal(r.status, 'ready', r.reason);
+});
+
+test('an option the AI saw but a redraw removed: the action is refused and the field is not touched', async () => {
+  const { r, rows, seen } = await run(OFFICE, { bank: bank({ 'Preferred office': 'The Massachusetts one' }),
+    repair: async (p, page) => {
+      assert.ok(p.options.includes('Boston'), 'the AI saw Boston');
+      await page.evaluate(() => { [...document.querySelectorAll('#off option')].find((o) => o.textContent === 'Boston').remove(); window.__changes = 0; });
+      return { action: 'select', target: p.target, value: 'Boston', reason: 'Massachusetts is Boston' };
+    } });
+  const fix = rows.find((f) => f.source === 'ai-repair');
+  assert.equal(fix.status, 'refused');
+  assert.match(fix.reason, /"Boston" is not offered on the page now/);
+  assert.equal(seen.changes, 0, 'nothing was selected');
+  assert.equal(seen.value, '');
+  assert.equal(seen.next, false);
+  assert.equal(r.status, 'needs_human', r.reason);
+});
+
+test('a protected question: the AI\'s pick is refused when it is not the saved answer, and nothing is selected', async () => {
+  const VETERAN = `<div data-automation-id="formField-veteran"><label for=vet>Veteran status</label>
+    <select id=vet><option value="">Select One</option><option>I am a protected veteran</option><option>I am not a protected veteran</option>
+    <option>I do not wish to answer</option></select><p data-automation-id=inputAlert>Please choose again.</p></div>
+    <script>document.getElementById('vet').value = 'I am a protected veteran';</script>`;
+  const b = bank();
+  b.veteran.answer = 'Decline to self-identify';
+  const { r, rows, seen } = await run(VETERAN, { bank: b,
+    repair: async (p) => ({ action: 'select', target: p.target, value: 'I am not a protected veteran', reason: 'most likely' }) });
+  const fix = rows.find((f) => f.source === 'ai-repair');
+  assert.equal(fix?.status, 'refused', JSON.stringify(rows));
+  assert.match(fix.reason, /only your saved answer \("I do not wish to answer"\)/);
+  assert.equal(seen.changes, 0);
+  assert.equal(seen.value, 'I am a protected veteran', 'left as the page had it');
+  assert.equal(seen.next, false);
+  assert.equal(r.status, 'needs_human', r.reason);
+});

@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { fieldEvidence, validRepair } from './recovery.js';
+import { ACTION_FOR, fieldEvidence, isProtected, savedOption, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { acceptOption, bankAnswer, choiceOf, isConsent } from './answers.js';
 
@@ -849,7 +849,7 @@ async function identityOf(field) {
   return {};
 }
 
-// Returns what it did: { attempted, resolved, failed } (counts). Navigation never relies on this: it runs the same
+// Returns what it did: { attempted, resolved, failed, refused } (counts). Navigation never relies on this: it runs the same
 // blocker check as always (see guardedNext), so one repair that worked can't carry another that didn't.
 async function recoverFields(page, state, ctx, filled) {
   const record = { attempted: 0, resolved: 0, failed: 0 };
@@ -863,7 +863,7 @@ async function recoverFields(page, state, ctx, filled) {
   const candidates = [];
   for (const f of state.fields) if (ids.has(f.id) || (await identityOf(f)).key) candidates.push(f);
   for (const field of candidates.slice(0, 6)) {
-    if (M_SENSITIVE(field.question) || ['file', 'checkbox', 'checkgroup'].includes(field.kind)) continue;
+    if (M_SENSITIVE(field.question) || !ACTION_FOR[field.kind]) continue;
     const evidence = await at(page, field.id).evaluate(fieldEvidence).catch(() => ({ error: '', constraints: {} }));
     const previous = [...filled].reverse().find(x => x.question.endsWith(field.question) && x.answer);
     const saved = bankAnswer(field, ctx.bank);
@@ -873,25 +873,56 @@ async function recoverFields(page, state, ctx, filled) {
     if (count >= 2 || ctx.repairCalls >= 8) continue;
     ctx.repairs.set(key, count + 1); ctx.repairCalls++;
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
-    const packet = { question: field.question.slice(0, 400), kind: field.kind,
+    const packet = { target: field.id, action: ACTION_FOR[field.kind], question: field.question.slice(0, 400), kind: field.kind,
       value: String(field.value || '').slice(0, 2000), original: String(original).slice(0, 2000),
       options: (field.options || []).slice(0, 60), ...evidence,
       history: ctx.repairHistory.get(key) || [] };
     try {
       ctx.log(`Repairing: ${field.question.slice(0, 60)}`);
       const action = await ctx.repair(packet);
-      if (!validRepair(action, field)) continue;
-      if ((packet.history || []).some(h => h.value === action.value)) continue;
-      ctx.repairHistory.set(key, [...packet.history, { value: action.value, error: packet.error }]);
+      // Right before acting: the field and its options as the page shows them now (a redraw may have changed them),
+      // then the checks in vetRepair. A refused action touches nothing.
+      const now = await current(page, field).catch(() => null);
+      if (now && (now.kind === 'listbox' || now.kind === 'multiselect')) now.options = await optionsOf(page, now);
+      const guard = now && isProtected({ ...now, options: now.options || field.options }) ? protectedChoice(now, ctx.bank) : null;
+      const verdict = vetRepair(action, now, { target: field.id, original, guard });
+      if (!verdict.ok) {
+        ctx.log(`Repair refused: ${field.question.slice(0, 60)}: ${verdict.reason}`);
+        filled.push({ question: field.question, answer: typeof action?.value === 'string' ? action.value.slice(0, 80) : undefined, source: 'ai-repair', status: 'refused', reason: verdict.reason, required: field.required });
+        record.refused = (record.refused || 0) + 1;
+        continue;
+      }
+      if ((packet.history || []).some(h => h.value === verdict.value)) continue;
+      ctx.repairHistory.set(key, [...packet.history, { value: verdict.value, error: packet.error }]);
       record.attempted++;
       // The flag this repair answers, read before it: only that same flag can be a leftover afterwards.
       const signal = signalOf(list.find((b) => b.id === field.id));
-      const ok = await put(page, field, action.value, [], [], await identityOf(field)).catch(() => false);
-      filled.push({ question: field.question, answer: action.value, source: 'ai-repair', status: ok ? 'filled' : 'failed', required: field.required });
-      if (ok) { record.resolved++; const now = await current(page, field).catch(() => null); if (now) repaired.set(now.id, { value: String(now.value || ''), signal }); } else record.failed++;
+      const ok = await put(page, now, verdict.value, [], [], await identityOf(now)).catch(() => false);
+      filled.push({ question: field.question, answer: verdict.value, source: 'ai-repair', action: verdict.action, status: ok ? 'filled' : 'failed', required: field.required });
+      if (ok) { record.resolved++; const after = await current(page, now).catch(() => null); if (after) repaired.set(after.id, { value: String(after.value || ''), signal }); } else record.failed++;
     } catch (e) { ctx.log(`Repair unavailable: ${e.message}`); }
   }
   return record;
+}
+// For a protected question (recovery.js PROTECTED): the one choice the owner's saved answer allows, or why there is none.
+// The saved answer for the question itself, or (Workday's boxes, saved one by one) the one box saved as Yes.
+function protectedChoice(field, bank) {
+  const a = bankAnswer(field, bank);
+  const answer = a && !a.skip ? String(a.answer || '') : '';
+  if (field.kind === 'checkbox') {
+    if (YES.test(answer.trim())) return { label: 'Yes' };
+    if (/^(no|n|false|off)$/i.test(answer.trim())) return { label: 'No' };
+    return { reason: 'no saved yes or no for this box; review it' };
+  }
+  if (!ACTION_FOR[field.kind] || ACTION_FOR[field.kind] === 'fill') return answer ? { label: answer } : { reason: 'no saved answer for this question; review it' };
+  const options = field.options || [];
+  const one = savedOption(options, answer);
+  if (one) return { label: one };
+  if (!answer || field.kind === 'checkgroup') {
+    const yes = options.filter((o) => { const b = bankAnswer({ question: o, kind: 'checkbox', options: [] }, bank); return b && !b.skip && b.kind === 'exact' && YES.test(String(b.answer).trim()); });
+    if (yes.length === 1) return { label: yes[0] };
+  }
+  return { reason: answer ? `your saved answer ("${answer.slice(0, 40)}") doesn't match exactly one option; review it` : 'no saved answer for this question; review it' };
 }
 const M_SENSITIVE = q => /social security|passport|national id|password|credit card/i.test(q);
 

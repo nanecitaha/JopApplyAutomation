@@ -11,7 +11,9 @@ for (const submit of [false, true]) test(`recovery cannot click a Next button th
     await page.route('http://test.local/**', r => r.fulfill({ contentType: 'text/html', body: `<h2>Application Questions</h2>
       <label for=v>Amount</label><input id=v value=123 aria-describedby=err oninput="if(window.attempt){document.querySelector('button').textContent='Submit';this.removeAttribute('aria-invalid');err.textContent=''}"><p id=err role=alert></p>
       <button data-automation-id=pageFooterNextButton onclick="if(this.textContent==='Submit'){recordSubmit();document.body.innerHTML='Application submitted'}else{window.attempt=true;v.setAttribute('aria-invalid','true');err.textContent='Invalid value'}">Next</button>` }));
-    const result = await fillApplication(page, { url: 'http://test.local/form', submit,
+    // The repair adapts a saved answer (step 4: a repair never invents one); this test is about the button changing.
+    const bank = { t_amount: { id: 't_amount', q: 'Amount', aliases: ['amount'], notAliases: [], answer: '456', hints: [], verify: false, options: [], uses: 1 } };
+    const result = await fillApplication(page, { url: 'http://test.local/form', submit, bank,
       repair: async () => ({ action: 'set', value: '456' }) });
     assert.equal(sent, submit ? 1 : 0);
     assert.equal(result.status, submit ? 'submitted' : 'ready', result.reason);

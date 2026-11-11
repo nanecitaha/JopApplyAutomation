@@ -218,6 +218,8 @@ test('a repair that holds is not repaired again in a later round (College Board 
   // (Employee ID) invalid, which starts a second repair round: salary must stay out of it and keep 110000.
   const b = bank();
   b.salary.answer = '$101,000-$120,000';
+  // Employee ID's repair adapts a saved answer too (a repair never invents one): "none" becomes the site's "NONE".
+  b.t_emp = { id: 't_emp', q: 'Employee ID', aliases: [M.normalize('Employee ID')], notAliases: [], answer: 'none', hints: [], verify: false, options: [], uses: 1 };
   const asked = [];
   const page = await browser.newPage();
   try {

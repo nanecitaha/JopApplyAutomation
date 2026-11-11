@@ -432,9 +432,9 @@ def read_resume_text(pdf_path):
 
 REPAIR_SCHEMA = {
     'type': 'object', 'properties': {
-        'action': {'type': 'string', 'enum': ['set', 'stop']},
-        'value': {'type': 'string'}, 'reason': {'type': 'string'},
-    }, 'required': ['action', 'value', 'reason'], 'additionalProperties': False,
+        'action': {'type': 'string', 'enum': ['set', 'fill', 'select', 'check', 'stop']},
+        'target': {'type': 'string'}, 'value': {'type': 'string'}, 'reason': {'type': 'string'},
+    }, 'required': ['action', 'target', 'value', 'reason'], 'additionalProperties': False,
 }
 
 
@@ -442,7 +442,7 @@ def repair_field(conn, field):
     """One bounded, tool-free repair request using only local evidence and an authorized answer."""
     if not isinstance(field, dict):
         raise AiUnavailable('Invalid field evidence.')
-    packet = {k: field.get(k) for k in ('question', 'kind', 'value', 'original', 'options', 'error', 'constraints', 'history')}
+    packet = {k: field.get(k) for k in ('target', 'action', 'question', 'kind', 'value', 'original', 'options', 'error', 'constraints', 'history')}
     if len(json.dumps(packet)) > 14000:
         raise AiUnavailable('Field evidence too large.')
     if re.search(r'social security|passport|national id|password|credit card', str(packet['question']), re.I):
@@ -462,12 +462,17 @@ Never propose credential changes or password guesses.
 For a checkbox, return set with Yes ONLY when local context clearly identifies terms/privacy agreement
 and original explicitly authorizes that consent. Return stop for marketing, factual declarations,
 unclear context, or other checkboxes. Never see or request passwords.
-No code, selectors, navigation, or submission. The browser will verify the result.'''
+When the evidence names an action (fill, select, or check) and a target, return that same action and target:
+fill gives the text to type; select gives exactly one offered option label, copied as written (for kind multiselect,
+labels joined by "; "); check gives Yes or No for one checkbox, or for kind checkgroup the offered labels to tick
+joined by "; ". Without a named action, use set, and an empty target.
+No code, selectors, navigation, or submission. The filler checks the action against the page and the saved answer
+before acting, and the browser verifies the result.'''
     raw = call_model(conn, 'field_repair', system, json.dumps(packet), 350, 'low', schema=REPAIR_SCHEMA)
     try:
         result = json.loads(raw)
     except (ValueError, TypeError) as e:
         raise AiUnavailable('Invalid repair response.') from e
-    if result.get('action') not in ('set', 'stop') or not isinstance(result.get('value'), str) or len(result['value']) > 2000:
+    if result.get('action') not in ('set', 'fill', 'select', 'check', 'stop') or not isinstance(result.get('value'), str) or len(result['value']) > 2000:
         raise AiUnavailable('Invalid repair action.')
     return result

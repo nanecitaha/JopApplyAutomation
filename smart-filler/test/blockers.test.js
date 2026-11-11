@@ -21,6 +21,12 @@ function bank() {
   b.first_name.answer = 'Testy';
   return b;
 }
+// A saved Amount for the repairs to adapt (the filler leaves the pre-filled box alone, so only a repair uses it).
+function withAmount() {
+  const b = bank();
+  b.t_amount = { id: 't_amount', q: 'Amount', aliases: [M.normalize('Amount')], notAliases: [], answer: '12', hints: [], verify: false, options: [], uses: 1 };
+  return b;
+}
 
 const REVIEW = '<h2>Review</h2><form onsubmit="return false"><button type=button onclick="sessionStorage.submitted=1">Submit</button></form>';
 // A form page (Next goes to Review) or a one-page form (Submit). Returns the result, what was clicked, and the log.
@@ -79,7 +85,7 @@ test('a verified repair clears its blocker, and Next goes on', async () => {
   const { r, clicked } = await run(`<div data-automation-id="formField-amt"><label for=amt>Amount</label>
     <input id=amt value="12x" aria-invalid=true aria-describedby=amt-err><p id=amt-err data-automation-id=inputAlert>Enter numbers only.</p></div>
     <script>document.getElementById('amt').addEventListener('input', (e) => { if (/^\\d+$/.test(e.target.value)) { e.target.removeAttribute('aria-invalid'); document.getElementById('amt-err').remove(); } });</script>`,
-  { repair: async (p) => { asked.push(p); return { action: 'set', value: '12', reason: 'digits only' }; } });
+  { bank: withAmount(), repair: async (p) => { asked.push(p); return { action: 'fill', target: p.target, value: '12', reason: 'digits only' }; } });
   assert.equal(asked.length, 1);
   assert.match(asked[0].error, /Enter numbers only/, 'the repair saw the field\'s own error');
   assert.equal(clicked.next, true);
@@ -116,7 +122,7 @@ test('a banner that names a field it belongs to is that field\'s error, not a pa
 
 const STALE = `<label for=amt>Amount</label><input id=amt value="12x" aria-invalid=true aria-describedby=amt-err>
   <p id=amt-err role=alert>Enter numbers only.</p>`;
-const digits = { repair: async () => ({ action: 'set', value: '12', reason: 'digits only' }) };
+const digits = { bank: withAmount(), repair: async (p) => ({ action: 'fill', target: p.target, value: '12', reason: 'digits only' }) };
 test('a flag the site keeps until Next is clicked does not stop Next after a verified repair', async () => {
   // This site checks the field again only on Next: the flag outlives the fix until then.
   const { r, clicked } = await run(STALE, digits);

@@ -22,7 +22,9 @@ for (const sample of [
       packets.push(evidence); return { action: 'set', value: sample.fail ? '123' : sample.expected };
     } });
     assert.equal(r.status, sample.fail ? 'needs_human' : 'ready', r.reason);
-    assert.equal(packets.length, sample.fail ? 2 : 1);
+    // The failing sample's repair ("123" for the saved "1234") drops a digit: refused before anything is typed (step 4).
+    assert.equal(packets.length, 1);
+    if (sample.fail) assert.equal(r.pages.flatMap((p) => p.fields).find((f) => f.source === 'ai-repair')?.status, 'refused');
     assert.equal(packets[0].original, sample.original);
     // The evidence is the site's error after Next, or (when the fill's own check already saw the site change the value,
     // as "101000-120000" becoming "101000120000") the field showing something other than the saved answer.
