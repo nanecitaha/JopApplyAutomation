@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, STATUS_FACTS, STATUS_Q, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
+import { ACTION_FOR, STATUS_FACTS, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
 
@@ -153,6 +153,20 @@ async function aiPick(ctx, field, u, options) {
   if (!options.length || M_SENSITIVE(field.question) || (ctx.picks || 0) >= AI_PICKS) return none();
   const offered = (label) => { const x = String(label ?? '').trim(); return options.find((o) => o === x) || options.find((o) => o.trim().toLowerCase() === x.toLowerCase()) || null; };
   const kind = field.kind === 'multiselect' ? 'listbox' : field.kind;
+  const declines = disclosureOptOutOptions(field, u.saved, options).slice(0, 60);
+  if (declines.length && ctx.repair) {
+    ctx.picks = (ctx.picks || 0) + 1;
+    const action = field.kind === 'checkgroup' ? 'check' : 'select';
+    try {
+      const reply = await ctx.repair({ target: field.id, action, question: field.question.slice(0, 400), kind,
+        original: u.saved.slice(0, 2000), options: declines, error: 'Choose one option that expresses the saved decision to decline disclosure.' });
+      const label = reply && [action, 'set'].includes(reply.action) && String(reply.target) === String(field.id)
+        && declines.find((option) => option === reply.value);
+      if (label) return { label, how: 'expresses your saved decision to decline disclosure', protected: true, disclosure: true };
+      return none('the AI did not identify an offered opt-out');
+    } catch { return none('the AI could not be asked'); }
+  }
+  if (field.kind === 'checkgroup') return none();
   if (isProtected({ question: field.question, options })) {
     if (!STATUS_Q.test(field.question) || !ctx.choose) return none();
     ctx.picks = (ctx.picks || 0) + 1;
@@ -190,13 +204,22 @@ async function aiPick(ctx, field, u, options) {
 async function pickOrLeave(page, ctx, field, key, question, source, refind = null) {
   const u = unchosen(key);
   const options = u.seen?.length ? u.seen : (field.options || []);
-  const pick = ['select', 'listbox', 'radio', 'multiselect'].includes(field.kind) ? await aiPick(ctx, field, u, options) : { why: '' };
+  const pick = ['select', 'listbox', 'radio', 'multiselect', 'checkgroup'].includes(field.kind) ? await aiPick(ctx, field, u, options) : { why: '' };
   if (!pick.label) {
     // Why the AI's reading chose nothing goes with the field's own reason, into its row, the blocker and the to-do.
     if (pick.why) u.reason = `${u.reason}; ${pick.why}`;
     return { ...leftUnchosen(question, field, source, u), ...(pick.missing?.length ? { missing: pick.missing } : {}) };
   }
-  const now = (await (refind ? refind() : current(page, field)).catch(() => null)) || field;
+  let now = await (refind ? refind() : current(page, field)).catch(() => null);
+  if (pick.disclosure) {
+    const offeredNow = now && (['listbox', 'multiselect'].includes(now.kind) ? await optionsOf(page, now).catch(() => []) : now.options);
+    if (!now || now.value || !offeredNow?.includes(pick.label)) {
+      u.reason = 'the disclosure field or its options changed while the AI was answering';
+      return leftUnchosen(question, field, source, u);
+    }
+    now.options = offeredNow;
+  }
+  now ||= field;
   const ok = await put(page, { ...now, options: now.options || field.options }, pick.label, {}, { refind, key }).catch(() => false);
   if (!ok && unchosen(key)) return leftUnchosen(question, field, source, u);
   return { question, answer: pick.label, saved: u.saved.slice(0, 80), source: 'ai-choice', status: ok ? 'filled' : 'failed', required: field.required, ...(pick.protected ? { protected: true } : {}),
@@ -609,6 +632,14 @@ async function fillPage(page, state, ctx) {
       // when exactly one is ("I decline sponsorship" is not one). Any other loosely matched answer never ticks boxes.
       const optOut = a && isOptOut(String(a.answer)) ? savedOption(field.options, String(a.answer), field) : null;
       if (!optOut) {
+        const saved = String(a?.answer || '');
+        if (ctx.repair && disclosureOptOutOptions(field, saved, field.options).length) {
+          const key = `${field.kind}|${field.question}`;
+          unresolved.set(key, { question: field.question, kind: field.kind, required: field.required,
+            locate: () => current(page, field), code: 'no_match', saved, reason: 'no approved opt-out matched the saved answer' });
+          done.push(await pickOrLeave(page, ctx, field, key, field.question, a.source));
+          continue;
+        }
         done.push({ question: field.question, status: 'unknown', reason: 'Only exact bank answers tick boxes.', required: field.required, kind: field.kind, options: field.options });
         continue;
       }

@@ -76,6 +76,14 @@ const shown = (option, field) => {
 
 export const isOptOut = (s, field = null) => OPT_OUTS.has(plain(shown(s, field)));
 
+// The model may interpret a saved decline, using only labels phrased as withholding a disclosure.
+const DISCLOSURE = /\b(race|racial|ethnic(?:ity)?|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit(?:y|ies)|disabled|veteran|military service)\b/i;
+const DISCLOSURE_DECLINE = /^(?:opt out|(?:i )?(?:wish|prefer|choose|elect) not to (?:answer|respond|say|disclose|self identify)|(?:i )?decline to (?:answer|respond|disclose|self identify)(?: for protected veteran status)?)$/;
+export function disclosureOptOutOptions(field, saved, options) {
+  if (!field.required || !isOptOut(saved) || !DISCLOSURE.test(field.question || '')) return [];
+  return options.filter((label) => isOptOut(label, field) || DISCLOSURE_DECLINE.test(plain(shown(label, field))));
+}
+
 // Approved equal forms: whole answers that mean the same, nothing partial.
 const US = new Set(['us', 'u s', 'usa', 'u s a', 'united states', 'united states of america']);
 const STATES = { al: 'alabama', ak: 'alaska', az: 'arizona', ar: 'arkansas', ca: 'california', co: 'colorado', ct: 'connecticut', de: 'delaware', fl: 'florida', ga: 'georgia', hi: 'hawaii', id: 'idaho', il: 'illinois', in: 'indiana', ia: 'iowa', ks: 'kansas', ky: 'kentucky', la: 'louisiana', me: 'maine', md: 'maryland', ma: 'massachusetts', mi: 'michigan', mn: 'minnesota', ms: 'mississippi', mo: 'missouri', mt: 'montana', ne: 'nebraska', nv: 'nevada', nh: 'new hampshire', nj: 'new jersey', nm: 'new mexico', ny: 'new york', nc: 'north carolina', nd: 'north dakota', oh: 'ohio', ok: 'oklahoma', or: 'oregon', pa: 'pennsylvania', ri: 'rhode island', sc: 'south carolina', sd: 'south dakota', tn: 'tennessee', tx: 'texas', ut: 'utah', vt: 'vermont', va: 'virginia', wa: 'washington', wv: 'west virginia', wi: 'wisconsin', wy: 'wyoming', dc: 'district of columbia' };

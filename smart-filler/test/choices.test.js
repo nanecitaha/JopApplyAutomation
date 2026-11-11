@@ -501,19 +501,39 @@ test('the claim check: what passes and what stops', () => {
   assert.deepEqual(statusFacts(bank({}, { work_auth: 'Yes (does not require sponsorship)', sponsorship: '' })), {});
 });
 
-test('voluntary disclosures and other protected questions get no AI: a hint does not choose "Opt Out"', async () => {
+test('a blocked Sidley-style disclosure uses AI only to interpret a saved opt-out', async () => {
+  const q = 'Race/Ethnicity (select all that apply):';
+  const decline = 'Wish not to answer (United States of America)';
+  const identity = 'White (United States of America)';
+  const html = `<fieldset><legend>${q} *</legend>
+    <input id="identity" type="checkbox" aria-required="true"><label for="identity">${identity}</label>
+    <input id="decline" type="checkbox" aria-required="true"><label for="decline">${decline}</label></fieldset>`;
+  const b = bank({ [q]: "I don't wish to answer" });
+  const asked = [];
+  const repair = (value) => async (p) => {
+    asked.push(p.options);
+    return { action: 'check', target: p.target, value };
+  };
+  const good = await run(html, { bank: b, repair: repair(decline) });
+  assert.equal(good.r.status, 'ready', good.r.reason);
+  assert.equal(good.seen.next, true);
+  assert.deepEqual(good.r.aiChoices.map((choice) => [choice.chose, choice.protected]), [[decline, true]]);
+  const bad = await run(html, { bank: b, repair: repair(identity) });
+  assert.equal(bad.r.status, 'needs_human', bad.r.reason);
+  assert.equal(bad.seen.changes, 0);
+  assert.equal(bad.seen.next, false);
+  assert.deepEqual(asked, [[decline], [decline]]);
+});
+
+test('an explicit disclosure choice works without AI; hints alone do not choose', async () => {
   const b = bank({}, { gender: 'Decline To Self Identify' });
   b.gender.hints = ['decline', 'prefer not', 'opt out'];
-  const asked = [];
-  const note = (name) => async (x) => { asked.push(name); return name === 'ai' ? Object.fromEntries(x.map((q) => [q.id, { status: 'answered', answer: 'Opt Out' }])) : { action: 'select', target: x.target, value: 'Opt Out' }; };
-  const { r, seen } = await run(select('gender', 'Gender', ['Male', 'Female', 'Opt Out']), { bank: b, repair: note('repair'), ai: note('ai'), choose: note('choose') });
-  assert.deepEqual(asked, [], 'no AI was asked');
-  assert.equal(seen.changes, 0);
-  assert.equal(seen.next, false);
-  assert.equal(r.status, 'needs_human', r.reason);
-  // The saved answer in the site's exact words, or a complete decline phrase, is still chosen without any AI.
+  const html = select('gender', 'Gender', ['Male', 'Female', 'Opt Out']);
+  const unmatched = await run(html, { bank: b });
+  assert.equal(unmatched.seen.changes, 0);
+  assert.equal(unmatched.r.status, 'needs_human', unmatched.r.reason);
   b.gender.answer = 'Opt Out';
-  const exact = await run(select('gender', 'Gender', ['Male', 'Female', 'Opt Out']), { bank: b });
+  const exact = await run(html, { bank: b });
   assert.deepEqual(exact.seen.sent, { gender: 'Opt Out' });
 });
 
