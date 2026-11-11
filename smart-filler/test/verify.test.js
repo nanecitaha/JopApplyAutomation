@@ -212,3 +212,30 @@ test('two AI repairs, one fixed and one not: neither Next nor Submit is clicked'
     assert.deepEqual(clicked, { next: false, submitted: false });
   } finally { await page.close(); }
 });
+
+test('a repair that holds is not repaired again in a later round (College Board salary)', async () => {
+  // The box takes digits only, so the saved range never holds; the AI's 110000 does. Next then marks a different field
+  // (Employee ID) invalid, which starts a second repair round: salary must stay out of it and keep 110000.
+  const b = bank();
+  b.salary.answer = '$101,000-$120,000';
+  const asked = [];
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: r.request().url().endsWith('/review')
+      ? '<!doctype html><h2>Review</h2><button type=button onclick="sessionStorage.submitted=1">Submit</button>'
+      : `<!doctype html><meta charset=utf-8><h2>Apply</h2><form onsubmit="return false">
+        <label for=salary>What are your salary expectations?</label><input id=salary>
+        <script>document.getElementById('salary').addEventListener('blur', (e) => { if (!/^\\d+$/.test(e.target.value)) setTimeout(() => { e.target.value = ''; }, 50); });</script>
+        <label for=emp>Employee ID</label><input id=emp aria-describedby=e1><p id=e1 role=alert></p>
+        <button type=button onclick="if (emp.value !== 'NONE') { emp.setAttribute('aria-invalid','true'); e1.textContent='Enter NONE if you have no ID.'; } else { sessionStorage.salary=salary.value; sessionStorage.next=1; location.href='/review'; }">Next</button></form>` }));
+    const r = await fillApplication(page, { url: 'http://test.local/form', bank: b, resume,
+      repair: async (p) => { asked.push(p.question); return { action: 'set', value: /salary/i.test(p.question) ? (asked.filter((q) => /salary/i.test(q)).length > 1 ? '101000' : '110000') : 'NONE', reason: 'format' }; } });
+    const seen = await page.evaluate(() => ({ next: !!sessionStorage.next, salary: sessionStorage.salary, submitted: !!sessionStorage.submitted }));
+    assert.equal(asked.filter((q) => /salary/i.test(q)).length, 1, `salary sent to the AI: ${asked.join(' | ')}`);
+    assert.ok(asked.some((q) => /Employee ID/.test(q)), 'the second round ran');
+    assert.equal(seen.salary, '110000');
+    assert.equal(seen.next, true);
+    assert.equal(seen.submitted, false);
+    assert.equal(r.status, 'ready', r.reason);
+  } finally { await page.close(); }
+});

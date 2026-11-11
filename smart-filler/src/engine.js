@@ -764,8 +764,13 @@ async function identityOf(field) {
 async function recoverFields(page, state, ctx, filled) {
   const record = { attempted: 0, resolved: 0, failed: 0 };
   if (!ctx.repair) return record;
-  const candidates = state.fields.filter(f => f.invalid || (f.required && !f.value) ||
-    filled.some(x => x.question.endsWith(f.question) && x.status === 'failed'));
+  // A field is repaired when the page marks it invalid, when it's required and empty, or when its latest fill is still
+  // on the unresolved list (by its own identity, so one job entry's failure isn't another's). A verified fill or repair
+  // takes it off that list, so it stays out of later rounds; the run's history only says what was tried.
+  const candidates = [];
+  for (const f of state.fields) {
+    if (f.invalid || (f.required && !f.value) || (await identityOf(f)).key) candidates.push(f);
+  }
   for (const field of candidates.slice(0, 6)) {
     if (M_SENSITIVE(field.question) || ['file', 'checkbox', 'checkgroup'].includes(field.kind)) continue;
     const evidence = await at(page, field.id).evaluate(fieldEvidence).catch(() => ({ error: '', constraints: {} }));
