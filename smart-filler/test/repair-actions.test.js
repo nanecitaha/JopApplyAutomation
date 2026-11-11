@@ -23,6 +23,18 @@ test('fill: formatting, the same digits, or a number inside the saved range are 
   assert.equal(preserves('100k-120k', '115000', text), true);
 });
 
+test('AI repair can normalize a LinkedIn URL for the same profile only', () => {
+  const field = { kind: 'text', question: 'LinkedIn' };
+  const original = 'https://linkedin.com/in/example-profile';
+  const repair = (value) => vetRepair({ action: 'fill', target: 'profile', value }, field, { target: 'profile', original });
+  assert.equal(repair('https://www.linkedin.com/in/example-profile').ok, true);
+  assert.equal(repair('https://www.linkedin.com/in/example-profile/').ok, true);
+  assert.equal(repair('https://www.linkedin.com/in/another-profile').ok, false);
+  assert.equal(repair('https://www.linkedin.com.example.org/in/example-profile').ok, false);
+  assert.equal(repair('https://linkedin.com/in/example-profile?redirect=elsewhere').ok, false);
+  assert.equal(repair('http://linkedin.com/in/example-profile').ok, false);
+});
+
 test('fill: a value that changes the saved answer is refused', () => {
   assert.match(vet({ action: 'fill', value: '95000' }, text, { original: '$101,000-$120,000' }).reason, /changes your saved answer/);
   assert.equal(vet({ action: 'fill', value: '123' }, text, { original: '1234' }).ok, false, 'a dropped digit');

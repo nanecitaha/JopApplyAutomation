@@ -331,6 +331,21 @@ function pay(s) {
   return { lo: n, hi: n, cur: curs[0] || '', per: period(m[6]), range: false };
 }
 
+// Recognize only LinkedIn's two profile hosts. URL parsing checks the actual host and path instead of
+// dropping punctuation, which could make another host or profile look equivalent.
+function linkedInProfile(value) {
+  const raw = String(value).trim();
+  if (!/^https?:\/\//i.test(raw) || /[\\\s]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (!['linkedin.com', 'www.linkedin.com'].includes(url.hostname) || url.username || url.password || url.port
+      || !/^\/in\/[a-z0-9_-]+\/?$/i.test(url.pathname)) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
 // Does a new value say the same as the saved answer?
 //  - A pay field whose saved answer is wholly an amount or a range: one amount inside the range, or the same range,
 //    in the same pay period (none added, none dropped, none changed) and no other currency (a digits-only box may drop
@@ -340,6 +355,13 @@ function pay(s) {
 //    two numbers never join into one ("12 34" is not "1234"), and a ZIP's "12345-6789" is not a range.
 export function preserves(original, value, field = null) {
   if (!original || !value) return false;
+  const savedProfile = linkedInProfile(original);
+  if (savedProfile) {
+    const proposed = linkedInProfile(value);
+    return !!proposed && savedProfile.pathname.replace(/\/$/, '') === proposed.pathname.replace(/\/$/, '')
+      && savedProfile.search === proposed.search && savedProfile.hash === proposed.hash
+      && (savedProfile.protocol === proposed.protocol || proposed.protocol === 'https:');
+  }
   original = minus(original); value = minus(value);
   const phoneField = field && (field.type === 'tel' || PHONE_Q.test(field.question || ''));
   if (!phoneField && signs(original) !== signs(value)) return false;

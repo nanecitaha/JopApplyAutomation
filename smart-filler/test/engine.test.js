@@ -329,3 +329,38 @@ test("a job field the AI repairs clears that job field's failure, and the run go
   assert.ok(asked.some((q) => /Job Title/.test(q)), JSON.stringify(asked));
   assert.equal(log.steps[1]['work-1-title'], 'Senior Engineer');
 });
+
+for (const mode of ['off', 'valid', 'missing', 'no progress']) test(`CCC-style sign-in chooser: ${mode}`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body: `
+      <div data-automation-id="progressBarActiveStep"><label>step 1 of 6</label><label>Create Account/Sign In</label></div>
+      <h2>Sign In</h2>
+      <button onclick="window.provider = 'apple'">Sign in with Apple</button>
+      <button onclick="window.provider = 'google'">Sign in with Google</button>
+      <button onclick="window.provider = 'email'; ${mode === 'no progress' ? '' : "document.querySelector('form').hidden = false"}">Sign in with email</button>
+      <form hidden><label>Email<input type="email"></label><label>Password<input type="password"></label>
+        <button type="button">Sign In</button></form>` }));
+    let signInCalls = 0;
+    let asked = 0;
+    const repair = mode === 'off' ? null : async ({ kind, controls }) => {
+      assert.equal(kind, 'navigation');
+      asked++;
+      const email = controls.find((control) => control.label === 'Sign in with email');
+      assert.ok(email.allowed);
+      assert.ok(controls.filter((control) => control.allowed).every((control) => control.id === email.id));
+      return asked > 1 ? { action: 'stop' } : { action: 'click', target: mode === 'missing' ? 'missing' : email.id };
+    };
+    const result = await fillApplication(page, { url: 'http://test.local/apply', submit: true, repair, signIn: async (_page, state) => {
+      signInCalls++;
+      assert.equal(state.passwords.length, 1);
+      return { ok: false, reason: 'Reached existing sign-in handler' };
+    } });
+    assert.equal(result.status, 'needs_human');
+    assert.match(result.reason, { off: /no Next button found/i, valid: /Reached existing sign-in handler/,
+      missing: /could not use/, 'no progress': /no supported action/ }[mode]);
+    assert.equal(signInCalls, mode === 'valid' ? 1 : 0);
+    assert.equal(asked, { off: 0, valid: 1, missing: 1, 'no progress': 2 }[mode]);
+    assert.equal(await page.evaluate(() => window.provider ?? null), ['valid', 'no progress'].includes(mode) ? 'email' : null);
+  } finally { await page.close(); }
+});

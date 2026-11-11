@@ -234,6 +234,13 @@ def tech_stack():
         store.save_tech_stack(conn, job['url'], tools)
     return jsonify({"ok": True, "tools": tools, "source": "ai", "fullJd": jd})
 
+@app.after_request
+def report_filler_ai_usage(response):
+    if request.path in ('/ai/answer', '/ai/repair', '/ai/choose'):
+        response.headers['X-Filler-AI-Usage'] = json.dumps(getattr(g, 'filler_ai_usage', []), separators=(',', ':'))
+    return response
+
+
 @app.route('/ai/repair', methods=['POST'])
 def ai_repair():
     try:

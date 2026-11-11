@@ -56,12 +56,41 @@ const EXACT_ONLY = /\bextension\b|\bext\.?$|middle name|address line 2|suffix|al
 const AI_KIND = { listbox: 'select', multiselect: 'combo', checkgroup: 'checkbox', textarea: 'textarea', text: 'text', select: 'select', radio: 'radio', checkbox: 'checkbox' };
 
 // The local app's server: AI answers (from the resume, with its own safety checks and spend limit) and the skip rules.
-export function serverApi(base) {
+export function serverApi(base, { budget = null, onUsage = () => {} } = {}) {
+  const usage = { requests: 0, modelCalls: 0, inputTokens: 0, outputTokens: 0, estimatedUsd: 0, unmeteredRequests: 0, blockedRequests: 0 };
+  const byPurpose = Object.create(null);
+
   const post = async (path, body) => {
-    const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...(path === '/ai/repair' || path === '/ai/choose' ? { signal: AbortSignal.timeout(45000) } : {}) });
+    const metered = ['/ai/answer', '/ai/repair', '/ai/choose'].includes(path);
+    if (metered && budget && (usage.requests >= budget.calls || usage.inputTokens + usage.outputTokens >= budget.tokens)) {
+      usage.blockedRequests++;
+      onUsage({ type: 'ai.budget_exhausted', path });
+      throw new Error('The per-run AI budget was reached.');
+    }
+    if (metered) usage.requests++;
+    const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });
+    if (metered) {
+      const header = r.headers.get('X-Filler-AI-Usage');
+      let rows;
+      try { rows = header ? JSON.parse(header) : null; } catch { rows = null; }
+      if (!Array.isArray(rows)) usage.unmeteredRequests++;
+      else for (const row of rows) {
+        if (!row || !['inputTokens', 'outputTokens', 'estimatedUsd'].every((key) => Number.isFinite(row[key]) && row[key] >= 0)) continue;
+        const purpose = String(row.purpose || 'unknown');
+        const stats = byPurpose[purpose] ||= { modelCalls: 0, inputTokens: 0, outputTokens: 0, estimatedUsd: 0 };
+        stats.modelCalls++;
+        usage.modelCalls++;
+        for (const key of ['inputTokens', 'outputTokens', 'estimatedUsd']) {
+          stats[key] += row[key];
+          usage[key] += row[key];
+        }
+        onUsage({ type: 'ai.usage', purpose, model: row.model, inputTokens: row.inputTokens, outputTokens: row.outputTokens, estimatedUsd: row.estimatedUsd });
+      }
+    }
     return r.json();
   };
   return {
+    usage: () => ({ ...usage, byPurpose }),
     async aiAnswer(questions, url) {
       const r = await post('/ai/answer', { url, questions: questions.map((q) => ({ ...q, kind: AI_KIND[q.kind] || q.kind })) });
       if (r.ok === false) throw new Error(r.message || 'The AI could not be asked.');

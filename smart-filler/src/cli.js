@@ -4,7 +4,7 @@
 // Fills the application page by page in your Chrome (its own profile, shared with the account creator) and stops at
 // Review. Nothing is submitted unless you pass --submit. A site that wants an account gets one from the account creator,
 // or is signed in to with the account saved for it.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { CONFIG_PATH, ROOT, loadConfig } from '../../accounts/src/config.js';
@@ -15,6 +15,7 @@ import { classifyUrl } from '../../finder/src/shared/ats.js';
 import { loadBank, serverApi } from './answers.js';
 import { LIKELY_EXISTS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
 import { DONE, fillApplication, signInWith } from './engine.js';
+import { offlineReview } from './review-export.js';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
@@ -60,7 +61,9 @@ async function fill() {
     copyFileSync(resume, named);
     resume = named;
   }
-  const api = serverApi(values.server);
+  const usageEvents = [];
+  let writeUsage = (event) => usageEvents.push(event);
+  const api = serverApi(values.server, { budget: { calls: 20, tokens: 25000 }, onUsage: (event) => writeUsage(event) });
   // Jobs and schools for Work Experience / Education: private/experience.json (see smart-filler/experience.example.json).
   const expFile = config.experiencePath;
   const experience = existsSync(expFile) ? JSON.parse(readFileSync(expFile, 'utf8')) : null;
@@ -127,7 +130,12 @@ async function fill() {
   let pageNo = 0;
   const snapshot = async (label) => {
     mkdirSync(pagesDir, { recursive: true });
-    writeFileSync(join(pagesDir, `${String(++pageNo).padStart(2, '0')}-${label.replace(/[^\w]+/g, '-')}.html`), await page.content().catch(() => ''));
+    const stem = `${String(++pageNo).padStart(2, '0')}-${label.replace(/[^\w]+/g, '-')}`;
+    writeFileSync(join(pagesDir, `${stem}.html`), await page.content().catch(() => ''));
+    if (/^review$/i.test(label.trim())) {
+      const offline = await page.evaluate(offlineReview).catch(() => null);
+      if (offline) writeFileSync(join(pagesDir, `${stem}-Offline.html`), offline, { mode: 0o600 });
+    }
   };
   // The resume tailored to this job, made by the server from the posting (as the extension does); the backup otherwise.
   let resumeSource = 'backup';
@@ -149,18 +157,33 @@ async function fill() {
     say(`Resume: ${source}${source === 'tailored' ? ` for ${stack.tools.slice(0, 8).join(', ')}` : ''}${note ? ` (${note})` : ''}`);
     return { resume: file, techStack };
   };
-  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, submit: values.submit, signIn,
+  mkdirSync(reportsDir, { recursive: true });
+  const auditPath = join(reportsDir, `${run}-audit.jsonl`);
+  let auditWriteFailed = false;
+  const auditEvent = (event) => {
+    try { appendFileSync(auditPath, JSON.stringify(event) + '\n', { mode: 0o600 }); }
+    catch { if (!auditWriteFailed) say('Could not write the audit timeline.'); auditWriteFailed = true; }
+  };
+  writeUsage = (event) => auditEvent({ at: new Date().toISOString(), ...event });
+  for (const event of usageEvents) writeUsage(event);
+  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn,
     repair: values['no-ai'] ? null : field => api.repair(field),
     choose: values['no-ai'] ? null : choice => api.choose(choice),
+    diagnose: values['no-ai'] ? null : evidence => api.repair(evidence),
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
     log: say });
 
+  if (!auditWriteFailed) console.log(`Audit timeline: ${auditPath}`);
   for (const p of r.pages) {
     console.log(`\n${p.step}`);
     for (const f of p.fields) console.log(`  ${f.status.padEnd(8)} ${(f.source || '').padEnd(6)} ${f.question.slice(0, 70)}${f.answer ? ` = ${String(f.answer).slice(0, 50)}` : ''}${f.reason ? `  (${f.reason})` : ''}${(f.status === 'unknown' || f.review) && f.options?.length ? `\n           choices: ${f.options.join(' | ')}` : ''}`);
   }
   console.log(`\n${r.status}: ${r.reason}`);
+  const aiUsage = api.usage();
+  if (aiUsage.blockedRequests) console.log('AI budget reached. The report lists which calls were blocked.');
+  if (aiUsage.modelCalls) console.log(`AI usage: ${aiUsage.modelCalls} calls, ${aiUsage.inputTokens} input and ${aiUsage.outputTokens} output tokens, estimated $${aiUsage.estimatedUsd.toFixed(4)}`);
+  if (r.diagnosis) console.log(`AI diagnosis: ${r.diagnosis}`);
   // The recovery report, short: what the AI repaired, and what is left for you.
   for (const e of r.recovery || []) {
     const tries = e.attempts.map((a) => `${a.action || '?'}${a.value !== undefined ? ` "${a.value}"` : ''} ${a.verdict}${a.verdict === 'accepted' ? (a.verified ? ', kept' : ', not kept') : a.reason ? ` (${a.reason})` : ''}`).join('; ');
@@ -187,7 +210,7 @@ async function fill() {
   const dir = reportsDir;
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${siteKeyOf(url)}.json`);
-  writeFileSync(file, JSON.stringify({ url, ...r }, null, 2));
+  writeFileSync(file, JSON.stringify({ url, ...r, auditPath, auditWriteFailed, aiUsage: api.usage() }, null, 2));
   console.log(`Report: ${file}`);
   if (r.status === 'needs_human' || r.status === 'failed') {
     await page.screenshot({ path: file.replace(/\.json$/, '.png'), fullPage: true }).catch(() => {});

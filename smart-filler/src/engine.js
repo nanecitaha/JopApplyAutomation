@@ -5,6 +5,7 @@
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
 import { ACTION_FOR, STATUS_FACTS, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
+import { runAudit } from './audit.js';
 import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -113,16 +114,27 @@ async function put(page, field, answer, choice = {}, { refind = null, key = null
   const fail = (reason, code = '', seen = []) => { unresolved.set(k, { question: field.question, kind: field.kind, required: !!field.required, locate, reason, code, choice, saved: String(answer), seen }); return false; };
   let target = field;
   for (let attempt = 0; attempt < 2; attempt++) {
+    const audit = (outcome, reason) => tracer(field.question, { question: field.question, kind: field.kind,
+      attempt: attempt + 1, answer: String(answer), outcome, reason });
+    audit('started');
     const expect = await operate(page, target, answer, choice).catch(() => false);
     // No option says the answer: nothing was chosen, and trying again would find the same options.
-    if (expect && expect.unresolved) return fail(expect.unresolved, 'no_match', expect.seen || []);
-    if (!expect) return fail('the answer could not be put in');
+    if (expect && expect.unresolved) {
+      audit('failed', expect.unresolved);
+      return fail(expect.unresolved, 'no_match', expect.seen || []);
+    }
+    if (!expect) {
+      audit('failed', 'the answer could not be put in');
+      return fail('the answer could not be put in');
+    }
     await sleep(attempt ? 700 : 120);
     const now = await locate().catch(() => null);
     if (now && holds(field.kind, now.value, answer, { hints: choice.hints, alts: choice.alternates, listed: choice.listed, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
       unresolved.delete(k);
+      audit('verified');
       return true;
     }
+    audit('failed', now ? 'the page did not keep the answer' : 'the field could not be found again to check it');
     if (!now) return fail('the field could not be found again to check it');
     target = now;
   }
@@ -1060,7 +1072,7 @@ async function identityOf(field) {
 // Returns what it did: { attempted, resolved, failed, refused } (counts). Navigation never relies on this: it runs the same
 // blocker check as always (see guardedNext), so one repair that worked can't carry another that didn't.
 async function recoverFields(page, state, ctx, filled) {
-  const record = { attempted: 0, resolved: 0, failed: 0 };
+  const record = { attempted: 0, resolved: 0, failed: 0, repeated: false };
   // What gets repaired is what blocks the page: the same list Next and Submit check (blockersOf). A failed fill is on it
   // by its own identity (one job entry's failure isn't another's); a verified fill or repair takes it off, so it stays
   // out of later rounds. Page errors no field owns aren't fields, so there's nothing to repair for them. A failed optional
@@ -1103,10 +1115,17 @@ async function recoverFields(page, state, ctx, filled) {
     story.eligible = true; story.ineligible = '';
     ctx.repairs.set(key, count + 1); ctx.repairCalls++;
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
+    const value = String(field.value || '').slice(0, 2000);
+    const blocker = list.find((b) => b.id === field.id);
+    const signal = signalOf(blocker);
+    const history = ctx.repairHistory.get(key) || [];
+    // The value already on an invalid field is a failed attempt too, even if it came from the answer bank.
+    const rejected = signal && value && !history.some((entry) => entry.value === value)
+      ? [...history, { value, error: blocker.why }] : history;
     const packet = { target: field.id, action: ACTION_FOR[field.kind], question: field.question.slice(0, 400), kind: field.kind,
-      value: String(field.value || '').slice(0, 2000), original: String(original).slice(0, 2000),
+      value, original: String(original).slice(0, 2000),
       options: (field.options || []).slice(0, 60), ...evidence,
-      history: ctx.repairHistory.get(key) || [] };
+      history: rejected };
     try {
       ctx.log(`Repairing: ${field.question.slice(0, 60)}`);
       const action = await ctx.repair(packet);
@@ -1125,21 +1144,27 @@ async function recoverFields(page, state, ctx, filled) {
       story.attempts.push(attempt);
       if (!verdict.ok) {
         Object.assign(attempt, { verdict: 'refused', reason: verdict.reason, verified: false });
+        ctx.audit.repair(ctx.pageLabel, field.question, attempt);
         ctx.log(`Repair refused: ${field.question.slice(0, 60)}: ${verdict.reason}`);
         filled.push({ question: field.question, source: 'ai-repair', status: 'refused', reason: verdict.reason, required: field.required });
         record.refused = (record.refused || 0) + 1;
         continue;
       }
-      if ((packet.history || []).some(h => h.value === verdict.value)) { Object.assign(attempt, { verdict: 'skipped', reason: 'the AI proposed a value already tried', verified: false }); continue; }
+      if (packet.history.some((entry) => entry.value === verdict.value)) {
+        Object.assign(attempt, { verdict: 'skipped', reason: 'the AI proposed a value already tried', verified: false });
+        ctx.audit.repair(ctx.pageLabel, field.question, attempt);
+        record.repeated = true;
+        continue;
+      }
       Object.assign(attempt, { action: verdict.action, value: verdict.value.slice(0, 80), verdict: 'accepted' });
       ctx.repairHistory.set(key, [...packet.history, { value: verdict.value, error: packet.error }]);
       record.attempted++;
       // The flag this repair answers, read before it: only that same flag can be a leftover afterwards.
-      const signal = signalOf(list.find((b) => b.id === field.id));
       const ok = await put(page, now, verdict.value, {}, await identityOf(now)).catch(() => false);
       filled.push({ question: field.question, answer: verdict.value, source: 'ai-repair', action: verdict.action, status: ok ? 'filled' : 'failed', required: field.required });
       attempt.verified = !!ok;
       if (!ok) attempt.reason = unresolved.get((await identityOf(now)).key)?.reason || 'the page did not keep it';
+      ctx.audit.repair(ctx.pageLabel, field.question, attempt);
       if (ok) { record.resolved++; const after = await current(page, now).catch(() => null); if (after) repaired.set(after.id, { value: String(after.value || ''), signal }); } else record.failed++;
     } catch {
       // What the AI service says when it fails is its own text: neither the log nor the report repeats it.
@@ -1292,23 +1317,109 @@ const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.aut
 // The guard is there to stop the filler's own clicks. Once the run is over the browser is the person's, so their own
 // Submit click has to work (Workday never reloads the page, so the guard would otherwise stay until a reload).
 // The filler clicks nothing after this. Dry runs (tests, probes) keep the guard.
+async function diagnoseStop(page, opts, result) {
+  if (!opts.diagnose || !['failed', 'needs_human', 'verification_pending'].includes(result.status)) return result;
+  const state = page.isClosed() ? null : await look(page).catch(() => null);
+  const audit = runAudit((event) => opts.auditEvent?.({ ...event, phase: 'stop-diagnosis' }));
+  const diagnose = audit.wrap('repair', opts.diagnose, () => state?.step?.name || 'Unavailable');
+  const controls = (state?.buttons || []).filter((button) => !M_SENSITIVE(button.label)).slice(0, 30)
+    .map(({ id, label }) => ({ id, label: label.slice(0, 100), allowed: false }));
+  const blocked = (result.blockers || []).filter((field) => !M_SENSITIVE(field.question))
+    .slice(0, 6).map(({ code, question }) => ({ code, question: question.slice(0, 120) }));
+  try {
+    const reply = await diagnose({ kind: 'navigation', question: state?.step?.name || 'Application page unavailable',
+      error: blocked.length ? 'The run stopped with the listed field blockers.' : result.reason.slice(0, 600), controls, history: blocked });
+    const diagnosis = reply?.action === 'stop' && typeof reply.reason === 'string'
+      ? reply.reason.replace(/<[^>]*>/g, '').slice(0, 240) : 'AI did not return a supported diagnosis.';
+    audit.emit('stop.diagnosed', { diagnosis });
+    return { ...result, diagnosis };
+  } catch {
+    audit.emit('stop.diagnosis_unavailable');
+    return { ...result, diagnosis: 'AI diagnosis was unavailable.' };
+  }
+}
+
 export async function fillApplication(page, opts) {
-  try { return await fillRun(page, opts); } finally {
+  let result;
+  try {
+    try { result = await fillRun(page, opts); }
+    catch (error) {
+      if (!opts.diagnose) throw error;
+      result = { status: 'failed', reason: 'The browser or filler stopped unexpectedly.', pages: [], blockers: [] };
+    }
+    return await diagnoseStop(page, opts, result);
+  } finally {
     if (!opts.dryRun && !page.isClosed()) {
       await page.evaluate(() => { window.__sfAllowSubmit = true; }).catch(() => {});
-      opts.log?.('Submit is yours now: the filler won\'t click anything else on this page.');
+      if (result?.status === 'ready') opts.log?.('Submit is yours now: the filler will not click anything else on this page.');
     }
   }
 }
 
-async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
+const emailSignIn = (button) => /^sign in with email$/i.test(button.label.trim());
+
+async function recoverNavigation(page, ctx, state) {
+  const history = [];
+  const outcome = (status, control) => ctx.audit.navigation(state.step.name, status, control);
+  for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < 8; attempt++) {
+    const buttons = state.buttons.slice(0, 30);
+    if (!buttons.length) break;
+    const signInStep = /sign in|create account/i.test(state.step.name);
+    const controls = buttons.map((button) => ({ id: button.id, label: button.label.slice(0, 100),
+      allowed: signInStep && emailSignIn(button) }));
+    ctx.repairCalls++;
+    ctx.log('Asking AI about a page with no Next button…');
+    let action;
+    try {
+      action = await ctx.repair({ kind: 'navigation', question: state.step.name || 'Application page',
+        error: 'No Next button found.', controls, history });
+    } catch {
+      return { state, reason: 'AI navigation recovery was unavailable' };
+    }
+    if (!action || action.action === 'stop') return { state, reason: 'AI found no supported action' };
+    const fresh = await look(page);
+    if (fresh.passwords.length || fresh.step.name !== state.step.name || fresh.url !== state.url) return { state: fresh, progressed: true };
+    if (action.action === 'wait') {
+      await sleep(600);
+    } else {
+      const target = controls.find((control) => control.allowed && control.id === action.target);
+      const currentButton = target && fresh.buttons.find((button) => button.id === target.id && emailSignIn(button));
+      if (action.action !== 'click' || !currentButton || history.some((entry) => entry.target === target.id)) {
+        outcome('refused');
+        return { state: fresh, reason: 'AI proposed a control the filler could not use' };
+      }
+      const clicked = await at(page, currentButton.id).click().then(() => true, () => false);
+      outcome(clicked ? 'clicked' : 'click failed', currentButton.label);
+      if (!clicked) return { state: fresh, reason: 'the proposed control could not be clicked' };
+      history.push({ action: 'click', target: target.id, outcome: 'the page did not advance' });
+      await sleep(600);
+    }
+    const after = await look(page);
+    if (after.passwords.length || after.step.name !== state.step.name || after.url !== state.url
+      || after.buttons.some((button) => NEXT.test(button.label))) {
+      outcome('advanced');
+      return { state: after, progressed: true };
+    }
+    outcome('no progress');
+    state = after;
+  }
+  return { state, reason: history.length ? 'the AI action did not advance the page' : '' };
+}
+
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
   const ctx = { bank, ai, log, resume, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
+  ctx.audit = runAudit((event) => auditEvent?.(event));
+  const auditPage = () => ctx.pageLabel;
+  ctx.repair = ctx.audit.wrap('repair', repair, auditPage);
+  ctx.choose = ctx.audit.wrap('choice', choose, auditPage);
+  ctx.ai = ctx.audit.wrap('answer', ai, auditPage);
+  ctx.audit.emit('run.started');
   let stepLabel = '';
-  tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
+  tracer = (q, event) => event ? ctx.audit.fill(ctx.pageLabel, event) : trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
   const pages = [];
   // blockers: what still stood in the way the last time the page was checked (codes in blockersOf), for the report.
   // recovery / needsYou: the recovery report (see recoveryReport).
@@ -1320,7 +1431,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => f.source === 'ai-choice' && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer, ...(f.protected ? { protected: true } : {}) })));
   // missingFacts: a work-authorization or sponsorship option needed a fact that isn't saved; nothing was chosen.
   const missingFacts = () => pages.flatMap((p) => p.fields.filter((f) => f.missing?.length).map((f) => ({ page: p.step, question: f.question, facts: f.missing })));
-  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices(), missingFacts: missingFacts() });
+  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices(), missingFacts: missingFacts(), audit: ctx.audit.finish(status, reason, reportOf(ctx.blockers || [])) });
   let stuck = 0;
   let signIns = 0;
   let reloads = 0;
@@ -1350,6 +1461,12 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       if (!r.ok) return result(r.status || 'needs_human', r.reason);
       state = await settle(page, state);
       continue;
+    }
+    if (ctx.repair && /sign in|create account/i.test(state.step.name) && state.buttons.some(emailSignIn)) {
+      const recovery = await recoverNavigation(page, ctx, state);
+      state = recovery.state;
+      if (recovery.progressed) continue;
+      return result('needs_human', `${state.step.name}: ${recovery.reason || 'could not open the email sign-in form'}.`);
     }
     // Not in the form yet: Apply or a guest path. A page header's own controls (a language picker, a search box) don't
     // make it a form: only a step bar, a required field, or other fields with no Apply button left to click do.
@@ -1433,7 +1550,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (entries.length) { filled.push(...entries); state = await look(page); }
     // Only a required job or school field, a wrong "I currently work here", or extra saved jobs stop the run;
     // an optional field that couldn't be filled is left in the report.
-    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, fields: filled }); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
+    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
     const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));
@@ -1444,12 +1561,14 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       state = await look(page);
       if (!untried(state)) { await sleep(1500); state = await look(page); if (!untried(state)) break; }
     }
-    pages.push({ step: label, fields: filled });
+    pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled);
     if (snapshot) await snapshot(label).catch(() => {});
     // One list (blockersOf) decides what gets repaired and whether the page can go on. Repairs first, then read again.
     let { list } = await blockersOf(page, state);
     if (list.some((b) => !['required_empty', 'page_error'].includes(b.code)) || filled.some((f) => f.status === 'failed')) {
-      if ((await recoverFields(page, state, ctx, filled)).attempted) ({ list, state } = await blockersOf(page));
+      let repairResult = await recoverFields(page, state, ctx, filled);
+      if (repairResult.repeated && !repairResult.attempted) repairResult = await recoverFields(page, state, ctx, filled);
+      if (repairResult.attempted) ({ list, state } = await blockersOf(page));
     }
     // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank, and only
     // then ask for a repair.
@@ -1487,7 +1606,12 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       if (DONE.test(state.body)) return result('submitted', 'The site confirmed the application.');
       return result('needs_human', state.errors ? `The site did not take it: ${state.errors}` : 'Clicked Submit, but no confirmation showed.');
     }
-    if (!next) return result('needs_human', `${label}: no Next button found.`);
+    if (!next) {
+      const recovery = await recoverNavigation(page, ctx, state);
+      state = recovery.state;
+      if (recovery.progressed) continue;
+      return result('needs_human', `${label}: no Next button found${recovery.reason ? '; ' + recovery.reason : ''}.`);
+    }
     if (SUBMIT.test(next.label)) return result('needs_human', `${label}: refusing to click "${next.label}" as Next.`);
     const before = state;
     log(`${label}: Next`);
@@ -1503,7 +1627,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       for (let retry = 0; retry < 2; retry++) {
         // The site refused to move on: what it flags now is on the list, and the list says what to repair.
         const fixed = await recoverFields(page, state, ctx, filled);
-        if (!fixed.resolved) break;
+        if (!fixed.resolved) {
+          if (fixed.repeated) continue;
+          break;
+        }
         // Retry Next directly: ordinary bank filling must not overwrite the repaired value.
         const again = await guardedNext(page, next.id, label, ctx);
         if (again.blocked) return result('needs_human', again.blocked);
