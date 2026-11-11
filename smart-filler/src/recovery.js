@@ -97,7 +97,11 @@ const PHONE_Q = /\b(phone|mobile|cell|telephone|tel)\b/i;
 // The signs written in an answer, in order: a + or - that starts a number, right against it or its currency symbol
 // ("-$100", "$-100", "-5"). Never a dash between two numbers ("100-120", "101,000 - 120,000"): the text before it ends
 // in a number. A phone number's +1 is a country code: the phone rule handles it.
-const SIGNS = /([+-])(?=(?:\$|us\$|€|£|c\$)?\d)|(?:\$|us\$|€|£|c\$)([+-])(?=\d)/gi;
+// Spaces between the sign, the currency symbol and the digits don't matter ("$ - 100" is minus 100).
+const SIGNS = /([+-])\s*(?=(?:(?:\$|us\$|€|£|c\$)\s*)?\d)|(?:\$|us\$|€|£|c\$)\s*([+-])\s*(?=\d)/gi;
+// Other ways to write a minus (the Unicode minus, the small and full-width hyphen-minus) are a minus. En and em dashes
+// stay dashes: they separate ranges.
+const minus = (s) => String(s).replace(/[\u2212\uFE63\uFF0D]/g, '-');
 const signs = (s) => { const t = String(s); return [...t.matchAll(SIGNS)].filter((m) => !/[\d.,]\s*k?\s*$/i.test(t.slice(0, m.index))).map((m) => m[1] || m[2]).join(''); };
 
 // Pay: the only fields where a saved range can become one number. The whole answer must be an amount or a range of
@@ -138,6 +142,7 @@ function pay(s) {
 //    two numbers never join into one ("12 34" is not "1234"), and a ZIP's "12345-6789" is not a range.
 export function preserves(original, value, field = null) {
   if (!original || !value) return false;
+  original = minus(original); value = minus(value);
   const phoneField = field && (field.type === 'tel' || PHONE_Q.test(field.question || ''));
   if (!phoneField && signs(original) !== signs(value)) return false;
   const saved = field && PAY_Q.test(field.question || '') ? pay(original) : null;

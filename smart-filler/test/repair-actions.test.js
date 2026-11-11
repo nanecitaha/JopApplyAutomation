@@ -257,3 +257,12 @@ test('a range needs a compensation phrase: "Military base ZIP code" is not pay',
   assert.equal(vet({ action: 'fill', value: '15' }, { id: '42', kind: 'text', question: 'Do you agree to pay the fee?' }, { original: '10-20' }).ok, false);
   assert.equal(vet({ action: 'fill', value: '110000' }, { id: '43', kind: 'text', question: 'Base pay' }, { original: '100k-120k' }).ok, true);
 });
+
+// ---- Regressions from Codex's review of 196fd63.
+
+test('every way of writing a minus is a minus: "−$100" and "$ - 100" never become positive', () => {
+  assert.equal(vet({ action: 'fill', value: '100' }, text, { original: '−$100' }).ok, false, 'Unicode minus');
+  assert.equal(vet({ action: 'fill', value: '$100' }, text, { original: '$ - 100' }).ok, false, 'spaces around the sign');
+  assert.equal(vet({ action: 'fill', value: '-$100' }, text, { original: '−$100' }).ok, true, 'the same minus, written another way');
+  assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: '$101,000 - $120,000' }).ok, true, 'a spaced range is still a range');
+});
