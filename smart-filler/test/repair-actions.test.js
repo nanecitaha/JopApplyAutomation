@@ -7,15 +7,18 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { M } from '../src/answers.js';
 import { fillApplication } from '../src/engine.js';
-import { isProtected, preserves, savedOption, vetRepair } from '../src/recovery.js';
+import { isProtected, preserves, sameAnswer, savedOption, vetRepair } from '../src/recovery.js';
 
 const text = { id: '7', kind: 'text', question: 'What are your salary expectations?', value: '101000120000' };
 const office = { id: '8', kind: 'select', question: 'Preferred office', options: ['Austin', 'Boston'], value: '' };
-const vet = (action, field, opts = {}) => vetRepair(action, field, { target: field?.id, ...opts });
+// The AI names the field it was asked about; vetRepair is called with that field's id. (A missing or different target
+// is its own test.)
+const vet = (action, field, opts = {}) => vetRepair({ target: field?.id, ...action }, field, { target: field?.id, ...opts });
+const phone = { id: '5', kind: 'text', type: 'tel', question: 'Phone Number', value: '' };
 
 test('fill: formatting, the same digits, or a number inside the saved range are allowed', () => {
   assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: '$101,000-$120,000' }).ok, true);
-  assert.equal(vet({ action: 'fill', value: '5555550123' }, text, { original: '+1 (555) 555-0123' }).ok, true);
+  assert.equal(vet({ action: 'fill', value: '5555550123' }, phone, { original: '+1 (555) 555-0123' }).ok, true);
   assert.equal(vet({ action: 'fill', value: 'TESTY' }, text, { original: 'Testy' }).ok, true);
   assert.equal(preserves('100k-120k', '115000'), true);
 });
@@ -31,12 +34,14 @@ test('the action must fit the field, name the field asked about, and be one of f
   assert.match(vet({ action: 'select', value: 'Boston' }, text, { original: 'x' }).reason, /doesn't fit a text field/);
   assert.match(vet({ action: 'fill', value: 'Boston' }, office, { original: 'Boston' }).reason, /doesn't fit a select field/);
   assert.match(vetRepair({ action: 'select', target: '99', value: 'Boston' }, office, { target: '8', original: 'Boston' }).reason, /different field/);
+  assert.match(vetRepair({ action: 'select', value: 'Boston' }, office, { target: '8', original: 'Boston' }).reason, /names no field/);
+  assert.match(vetRepair({ action: 'set', value: 'Boston' }, office, { target: '8', original: 'Boston' }).reason, /names no field/, 'set too, on an application');
   assert.match(vet({ action: 'click', value: 'Boston' }, office, { original: 'Boston' }).reason, /not an action/);
   assert.match(vet({ action: 'stop', value: '', reason: 'cannot' }, office).reason, /AI stopped/);
   assert.match(vet({ action: 'fill', value: 'x' }, { id: '1', kind: 'file', question: 'Resume' }).reason, /never repaired/);
   assert.match(vet({ action: 'fill', value: 'x' }, null, { target: '1' }).reason, /no longer on the page/);
   // The old reply ("set") means the field's own action.
-  assert.deepEqual(vet({ action: 'set', value: 'Boston' }, office, { original: 'BOS' }), { ok: true, action: 'select', value: 'Boston' });
+  assert.deepEqual(vet({ action: 'set', value: 'Boston' }, office, { original: 'Boston' }), { ok: true, action: 'select', value: 'Boston' });
 });
 
 test('select and check: only options the page offers now', () => {
@@ -91,28 +96,30 @@ async function run(fields, opts) {
     return { r, rows: r.pages.flatMap((p) => p.fields), seen };
   } finally { await page.close(); }
 }
-const OFFICE = '<label for=off>Preferred office *</label><select id=off required><option value="">Select One</option><option>Austin</option><option>Boston</option></select>';
+// The page undoes the first two choices (a redraw), so the filler's own fill fails and the repair is asked.
+const OFFICE = `<label for=off>Home state *</label><select id=off required><option value="">Select One</option><option>Texas</option><option>Massachusetts</option></select>
+  <script>let undo = 2; document.getElementById('off').addEventListener('change', (e) => { if (undo-- > 0) setTimeout(() => { e.target.value = ''; }, 30); });</script>`;
 
 test('a valid select repair: the offered option is chosen, verified, and Next goes on', async () => {
-  const { r, rows, seen } = await run(OFFICE, { bank: bank({ 'Preferred office': 'The Massachusetts one' }),
-    repair: async (p) => ({ action: 'select', target: p.target, value: 'Boston', reason: 'Massachusetts is Boston' }) });
+  const { r, rows, seen } = await run(OFFICE, { bank: bank({ 'Home state': 'MA' }),
+    repair: async (p) => ({ action: 'select', target: p.target, value: 'Massachusetts', reason: 'MA is Massachusetts' }) });
   const fix = rows.find((f) => f.source === 'ai-repair');
   assert.ok(fix, JSON.stringify({ rows, reason: r.reason }));
-  assert.deepEqual([fix.action, fix.status, fix.answer], ['select', 'filled', 'Boston']);
+  assert.deepEqual([fix.action, fix.status, fix.answer], ['select', 'filled', 'Massachusetts']);
   assert.equal(seen.next, true);
   assert.equal(r.status, 'ready', r.reason);
 });
 
 test('an option the AI saw but a redraw removed: the action is refused and the field is not touched', async () => {
-  const { r, rows, seen } = await run(OFFICE, { bank: bank({ 'Preferred office': 'The Massachusetts one' }),
+  const { r, rows, seen } = await run(OFFICE, { bank: bank({ 'Home state': 'MA' }),
     repair: async (p, page) => {
-      assert.ok(p.options.includes('Boston'), 'the AI saw Boston');
-      await page.evaluate(() => { [...document.querySelectorAll('#off option')].find((o) => o.textContent === 'Boston').remove(); window.__changes = 0; });
-      return { action: 'select', target: p.target, value: 'Boston', reason: 'Massachusetts is Boston' };
+      assert.ok(p.options.includes('Massachusetts'), 'the AI saw Massachusetts');
+      await page.evaluate(() => { [...document.querySelectorAll('#off option')].find((o) => o.textContent === 'Massachusetts').remove(); window.__changes = 0; });
+      return { action: 'select', target: p.target, value: 'Massachusetts', reason: 'MA is Massachusetts' };
     } });
   const fix = rows.find((f) => f.source === 'ai-repair');
   assert.equal(fix.status, 'refused');
-  assert.match(fix.reason, /"Boston" is not offered on the page now/);
+  assert.match(fix.reason, /"Massachusetts" is not offered on the page now/);
   assert.equal(seen.changes, 0, 'nothing was selected');
   assert.equal(seen.value, '');
   assert.equal(seen.next, false);
@@ -135,4 +142,51 @@ test('a protected question: the AI\'s pick is refused when it is not the saved a
   assert.equal(seen.value, 'I am a protected veteran', 'left as the page had it');
   assert.equal(seen.next, false);
   assert.equal(r.status, 'needs_human', r.reason);
+});
+
+// ---- Regressions from Codex's review of 8f84287: each is a proposal that changes the saved answer.
+
+test('an ordinary choice must say the saved answer, not just be on the page', () => {
+  const where = { id: '20', kind: 'select', question: 'Work arrangement', options: ['Remote', 'Relocate', 'No remote work', 'Remote after relocation', 'Remote (US)'] };
+  assert.match(vet({ action: 'select', value: 'Relocate' }, where, { original: 'Remote' }).reason, /isn't your saved answer/);
+  assert.match(vet({ action: 'select', value: 'No remote work' }, where, { original: 'Remote' }).reason, /isn't your saved answer/);
+  assert.match(vet({ action: 'select', value: 'Remote after relocation' }, where, { original: 'Remote' }).reason, /isn't your saved answer/);
+  assert.equal(vet({ action: 'select', value: 'Remote (US)' }, where, { original: 'Remote' }).ok, false, 'the (US) restriction is not in the saved answer');
+  assert.equal(vet({ action: 'select', value: 'Remote' }, where, { original: 'remote' }).ok, true);
+  assert.equal(vet({ action: 'select', value: 'Remote (US)' }, where, { original: 'Remote (US)' }).ok, true);
+  // Approved equal forms are whole answers.
+  const country = { id: '21', kind: 'select', question: 'Country', options: ['Canada', 'United States of America'] };
+  assert.equal(vet({ action: 'select', value: 'United States of America' }, country, { original: 'USA' }).ok, true);
+  const state = { id: '22', kind: 'select', question: 'State', options: ['Texas', 'Massachusetts'] };
+  assert.equal(vet({ action: 'select', value: 'Massachusetts' }, state, { original: 'MA' }).ok, true);
+  assert.equal(sameAnswer('Yes', 'y'), true);
+});
+
+test('a checkbox group: every ticked box must be in the saved answer', () => {
+  const where = { id: '23', kind: 'checkgroup', question: 'Locations you would work in', options: ['Austin', 'Boston', 'Denver'] };
+  assert.equal(vet({ action: 'check', value: 'Austin; Boston' }, where, { original: 'Austin, Boston' }).ok, true);
+  assert.match(vet({ action: 'check', value: 'Austin; Denver' }, where, { original: 'Austin' }).reason, /"Denver" isn't in your saved answer/);
+});
+
+test('qualifiers are part of the answer; only display labels on identity questions are dropped', () => {
+  const sponsor = { question: 'Will you require sponsorship?', kind: 'select' };
+  assert.equal(savedOption(['Yes (requires sponsorship)', 'No'], 'Yes (does not require sponsorship)', sponsor), null);
+  assert.equal(savedOption(['Remote (US)', 'Remote (Canada)'], 'Remote', { question: 'Work location' }), null, 'a country can change a location answer');
+  assert.equal(savedOption(['Asian (United States of America)', 'White (United States of America)'], 'Asian', { question: 'Ethnicity' }), 'Asian (United States of America)', 'Workday labels EEO answers this way');
+  assert.equal(savedOption(['Authorized (US)', 'Authorized (Canada)'], 'Authorized', { question: 'Are you authorized to work?' }), null);
+});
+
+test('a saved range is read first: one number inside it, never the two run together', () => {
+  const range = '$101,000–$120,000';
+  assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: range }).ok, true);
+  assert.equal(vet({ action: 'fill', value: '101000120000' }, text, { original: range }).ok, false, 'the College Board failure');
+  assert.equal(vet({ action: 'fill', value: '101,000 - 120,000' }, text, { original: range }).ok, true, 'the same range, written another way');
+  assert.equal(vet({ action: 'fill', value: '95000' }, text, { original: range }).ok, false);
+  assert.equal(preserves('12 34', '1234'), false, 'two numbers never join into one');
+});
+
+test('phone digits are only normalized on a phone field with one saved number', () => {
+  assert.equal(vet({ action: 'fill', value: '5555550123' }, phone, { original: '+1 (555) 555-0123' }).ok, true);
+  assert.equal(vet({ action: 'fill', value: '5555550123' }, text, { original: '+1 (555) 555-0123' }).ok, false, 'not a phone field');
+  assert.equal(vet({ action: 'fill', value: '5555550123' }, phone, { original: '555-0123 or 555-0199' }).ok, false, 'two numbers saved');
 });

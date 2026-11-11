@@ -205,7 +205,7 @@ test('two AI repairs, one fixed and one not: neither Next nor Submit is clicked'
         <script>document.getElementById('last').addEventListener('blur', (e) => { if (e.target.value === 'TESTER') setTimeout(() => { e.target.value = 'TESTERX'; }, 50); });</script>
         <button type=button onclick="if (first.value !== 'TESTY') { first.setAttribute('aria-invalid','true'); last.setAttribute('aria-invalid','true'); e1.textContent='Use capitals.'; } else { sessionStorage.next=1; location.href='/review'; }">Next</button></form>` }));
     const r = await fillApplication(page, { url: 'http://test.local/form', bank: bank(), resume, submit: true,
-      repair: async (p) => ({ action: 'set', value: /first/i.test(p.question) ? 'TESTY' : 'TESTER', reason: 'capitals' }) });
+      repair: async (p) => ({ action: 'set', target: p.target, value: /first/i.test(p.question) ? 'TESTY' : 'TESTER', reason: 'capitals' }) });
     const clicked = await page.evaluate(() => ({ next: !!sessionStorage.next, submitted: !!sessionStorage.submitted }));
     assert.equal(r.status, 'needs_human', r.reason);
     assert.match(r.reason, /Last Name/);
@@ -231,7 +231,7 @@ test('a repair that holds is not repaired again in a later round (College Board 
         <label for=emp>Employee ID</label><input id=emp aria-describedby=e1><p id=e1 role=alert></p>
         <button type=button onclick="if (emp.value !== 'NONE') { emp.setAttribute('aria-invalid','true'); e1.textContent='Enter NONE if you have no ID.'; } else { sessionStorage.salary=salary.value; sessionStorage.next=1; location.href='/review'; }">Next</button></form>` }));
     const r = await fillApplication(page, { url: 'http://test.local/form', bank: b, resume,
-      repair: async (p) => { asked.push(p.question); return { action: 'set', value: /salary/i.test(p.question) ? (asked.filter((q) => /salary/i.test(q)).length > 1 ? '101000' : '110000') : 'NONE', reason: 'format' }; } });
+      repair: async (p) => { asked.push(p.question); return { action: 'set', target: p.target, value: /salary/i.test(p.question) ? (asked.filter((q) => /salary/i.test(q)).length > 1 ? '101000' : '110000') : 'NONE', reason: 'format' }; } });
     const seen = await page.evaluate(() => ({ next: !!sessionStorage.next, salary: sessionStorage.salary, submitted: !!sessionStorage.submitted }));
     assert.equal(asked.filter((q) => /salary/i.test(q)).length, 1, `salary sent to the AI: ${asked.join(' | ')}`);
     assert.ok(asked.some((q) => /Employee ID/.test(q)), 'the second round ran');

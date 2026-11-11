@@ -37,39 +37,70 @@ const RYES = /^(yes|y|true|on|checked)$/i;
 const RNO = /^(no|n|false|off|unchecked)$/i;
 // "I prefer not to answer", "Decline to self-identify", "I do not wish to answer" … are one answer.
 export const DECLINE = /\b(decline|prefer not|not wish|don.?t wish|do not wish|choose not|rather not|not to (answer|disclose|say|self))/i;
-// An option's label as an answer: case, punctuation and a trailing "(United States of America)" don't matter.
-const plain = (s) => String(s || '').replace(/\s*\([^)]*\)\s*$/, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const squash = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
-// The one offered option the saved answer means: the same words, or both a decline. null when none or several do.
-export function savedOption(options, answer) {
-  if (!answer) return null;
-  const same = options.filter((o) => plain(o) === plain(answer));
-  if (same.length === 1) return same[0];
-  if (same.length > 1) return null;
-  if (!DECLINE.test(answer)) return null;
-  const declines = options.filter((o) => DECLINE.test(o));
-  return declines.length === 1 ? declines[0] : null;
+// Words as an answer: case and punctuation don't matter; every word, qualifier and number does.
+const plain = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// Endings that are only how a site labels its options, never part of the answer, and only on questions where that's
+// so: Workday's "(United States of America)" after EEO identity answers. On a location or work-authorization question
+// a country in parentheses changes the answer, so it stays.
+const IDENTITY = /\b(race|racial|ethnic|hispanic|latin[oax]|gender|sex|veteran|disabilit|disabled)/i;
+const DISPLAY = /\s*\((united states of america|usa|us)\)\s*$/i;
+const shown = (option, field) => (IDENTITY.test(`${field?.question || ''}`) || IDENTITY.test(option) ? String(option).replace(DISPLAY, '') : String(option));
+
+// Approved equal forms: whole answers that mean the same, nothing partial.
+const US = new Set(['us', 'u s', 'usa', 'u s a', 'united states', 'united states of america']);
+const STATES = { al: 'alabama', ak: 'alaska', az: 'arizona', ar: 'arkansas', ca: 'california', co: 'colorado', ct: 'connecticut', de: 'delaware', fl: 'florida', ga: 'georgia', hi: 'hawaii', id: 'idaho', il: 'illinois', in: 'indiana', ia: 'iowa', ks: 'kansas', ky: 'kentucky', la: 'louisiana', me: 'maine', md: 'maryland', ma: 'massachusetts', mi: 'michigan', mn: 'minnesota', ms: 'mississippi', mo: 'missouri', mt: 'montana', ne: 'nebraska', nv: 'nevada', nh: 'new hampshire', nj: 'new jersey', nm: 'new mexico', ny: 'new york', nc: 'north carolina', nd: 'north dakota', oh: 'ohio', ok: 'oklahoma', or: 'oregon', pa: 'pennsylvania', ri: 'rhode island', sc: 'south carolina', sd: 'south dakota', tn: 'tennessee', tx: 'texas', ut: 'utah', vt: 'vermont', va: 'virginia', wa: 'washington', wv: 'west virginia', wi: 'wisconsin', wy: 'wyoming', dc: 'district of columbia' };
+const canon = (s) => {
+  const p = plain(s);
+  if (RYES.test(p)) return 'yes';
+  if (RNO.test(p)) return 'no';
+  if (US.has(p)) return 'united states';
+  if (STATES[p]) return STATES[p];
+  return p;
+};
+// Does this option say the saved answer? The same words, an approved equal form, or both a decline. Containing the
+// answer's words is not enough ("Remote" is in "No remote work").
+export function sameAnswer(option, answer, field = null) {
+  if (!option || !answer) return false;
+  const o = shown(option, field), a = shown(answer, field);
+  if (canon(o) === canon(a)) return true;
+  return DECLINE.test(o) && DECLINE.test(a);
 }
 
-// Numbers in a saved answer, "100k" as 100000: "$101,000 - $120,000" -> [101000, 120000].
-const numbers = (s) => [...String(s).replace(/(\d),(?=\d{3})/g, '$1').matchAll(/(\d+(?:\.\d+)?)\s*(k)?\b/gi)].map((m) => Number(m[1]) * (m[2] ? 1000 : 1));
-const plainNumber = (s) => /^\s*\$?\s*\d[\d,]*(\.\d+)?\s*$/.test(s) ? Number(String(s).replace(/[$,\s]/g, '')) : null;
+// The one offered option the saved answer means (sameAnswer). null when none or several do.
+export function savedOption(options, answer, field = null) {
+  if (!answer) return null;
+  const hits = options.filter((o) => sameAnswer(o, answer, field));
+  return hits.length === 1 ? hits[0] : null;
+}
 
-// Does a new value say the same as the saved answer? Formatting only (case, spaces, punctuation), the same digits (a
-// phone number with or without the US 1), the same numbers in the same order (a date), or one number inside a saved
-// range, in the range's own units.
-export function preserves(original, value) {
+// Numbers as written, thousands separators joined: "$101,000 - $120,000" -> ["101000", "120000"]; "100k" -> "100000".
+const tokens = (s) => [...String(s).replace(/(\d),(?=\d{3}\b)/g, '$1').matchAll(/(\d+(?:\.\d+)?)\s*(k\b)?/gi)].map((m) => String(m[2] ? Number(m[1]) * 1000 : m[1]));
+const RANGE = /\d\s*k?\s*(-|–|—|\bto\b)\s*\$?\s*\d/i;
+const ONE_NUMBER = /^\s*\$?\s*\d[\d,]*(\.\d+)?\s*$/;
+const PHONE_Q = /\b(phone|mobile|cell|telephone|tel)\b/i;
+
+// Does a new value say the same as the saved answer?
+//  - A saved range: only one number inside it, or the same range written another way (its two numbers kept apart).
+//  - A phone field with one saved number: the same digits, with or without the US 1.
+//  - Anything else: only formatting (case, spaces, punctuation), with every number kept as the same number; two
+//    numbers never join into one ("12 34" is not "1234").
+export function preserves(original, value, field = null) {
   if (!original || !value) return false;
-  if (squash(original) === squash(value)) return true;
-  const od = String(original).replace(/\D/g, ''), vd = String(value).replace(/\D/g, '');
-  if (od.length >= 7 && vd.length >= 7 && (od === vd || od === `1${vd}` || vd === `1${od}`) && !/[a-z]/i.test(value)) return true;
-  const n = plainNumber(value);
-  const range = numbers(original);
-  if (n !== null && range.length === 2 && /\d\s*(k\b|,\d{3})?\s*(-|–|—|to)\s*\$?\s*\d/i.test(original)) return n >= Math.min(...range) && n <= Math.max(...range);
-  const on = String(original).match(/\d+/g) || [], vn = String(value).match(/\d+/g) || [];
-  if (on.length >= 2 && on.join('|') === vn.join('|') && squash(value.replace(/\d+/g, '')) === squash(original.replace(/\d+/g, ''))) return true;
-  return false;
+  const on = tokens(original), vn = tokens(value);
+  if (RANGE.test(original) && on.length === 2) {
+    const [lo, hi] = on.map(Number).sort((a, b) => a - b);
+    if (ONE_NUMBER.test(value)) { const n = Number(String(value).replace(/[$,\s]/g, '')); return n >= lo && n <= hi; }
+    return RANGE.test(value) && vn.length === 2 && vn.map(Number).sort((a, b) => a - b).join('|') === `${lo}|${hi}`;
+  }
+  const phoneField = field && (field.type === 'tel' || PHONE_Q.test(field.question || ''));
+  if (phoneField && /^[\d\s()+.\-]+$/.test(original) && /^[\d\s()+.\-]+$/.test(value)) {
+    const od = original.replace(/\D/g, ''), vd = value.replace(/\D/g, '');
+    if (od.length >= 7 && (od === vd || od === `1${vd}` || vd === `1${od}`)) return true;
+  }
+  if (on.join('|') !== vn.join('|')) return false;
+  const words = (s) => String(s).replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/\d+(?:\.\d+)?/g, ' # ').toLowerCase().replace(/[^\p{L}#]+/gu, '');
+  return words(original) === words(value);
 }
 
 // The verdict on one proposed action, before anything is touched.
@@ -88,7 +119,9 @@ export function vetRepair(action, field, { target, original = '', guard = null }
   if (!want) return no(`a ${field.kind} field is never repaired`);
   const act = action.action === 'set' ? want : action.action;
   if (!['fill', 'select', 'check'].includes(act)) return no(`"${String(act).slice(0, 20)}" is not an action`);
-  if (action.target !== undefined && action.target !== null && String(action.target) !== String(target)) return no('the action names a different field');
+  // Every application repair names its field (the account creator's old targetless "set" never comes through here).
+  if (action.target === undefined || action.target === null || action.target === '') return no('the action names no field');
+  if (String(action.target) !== String(target)) return no('the action names a different field');
   if (act !== want) return no(`${act} doesn't fit a ${field.kind} field`);
   const value = typeof action.value === 'string' ? action.value.trim() : '';
   if (!value || value.length > 2000) return no('no usable value');
@@ -100,12 +133,23 @@ export function vetRepair(action, field, { target, original = '', guard = null }
     const many = field.kind === 'multiselect' || field.kind === 'checkgroup';
     const picks = many ? value.split(/\s*;\s*/).filter(Boolean) : [value];
     const offered = field.options || [];
+    // Which offered option the AI means: its label as written (or the same words).
     const labels = picks.map((p) => offered.find((o) => o === p) || offered.find((o) => plain(o) === plain(p)));
     const missing = picks.find((p, i) => !labels[i]);
     if (missing) return no(`"${missing.slice(0, 60)}" is not offered on the page now`);
     if (guard) {
       if (!guard.label) return no(guard.reason || 'no saved answer for this question');
       if (labels.length !== 1 || labels[0] !== guard.label) return no(`only your saved answer ("${guard.label.slice(0, 60)}") can be chosen here`);
+      return { ok: true, action: act, value: labels.join('; ') };
+    }
+    // An option being on the page only says it can be chosen. It must also say the saved answer: the same words or an
+    // approved equal form (sameAnswer), and for a single choice the only option that does.
+    if (!many) {
+      if (savedOption(offered, original, field) !== labels[0]) return no(`"${labels[0].slice(0, 60)}" isn't your saved answer ("${String(original).slice(0, 40)}")`);
+    } else {
+      const parts = [original, ...String(original).split(/\s*[;,]\s*|\s+and\s+/)].filter(Boolean);
+      const stray = labels.find((l) => !parts.some((part) => sameAnswer(l, part, field)));
+      if (stray) return no(`"${stray.slice(0, 60)}" isn't in your saved answer ("${String(original).slice(0, 40)}")`);
     }
     return { ok: true, action: act, value: labels.join('; ') };
   }
@@ -120,9 +164,9 @@ export function vetRepair(action, field, { target, original = '', guard = null }
   // fill
   if (guard) {
     if (!guard.label) return no(guard.reason || 'no saved answer for this question');
-    if (!preserves(guard.label, value)) return no('only your saved answer can go here');
+    if (!preserves(guard.label, value, field)) return no('only your saved answer can go here');
     return { ok: true, action: act, value };
   }
-  if (!preserves(original, value)) return no(`it changes your saved answer ("${String(original).slice(0, 40)}")`);
+  if (!preserves(original, value, field)) return no(`it changes your saved answer ("${String(original).slice(0, 40)}")`);
   return { ok: true, action: act, value };
 }

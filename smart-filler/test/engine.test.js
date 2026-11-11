@@ -324,7 +324,7 @@ test("Alkami's ethnicity boxes: the question is read from the field's legend, an
 test("a job field the AI repairs clears that job field's failure, and the run goes on", async () => {
   const experience = { jobs: [{ title: 'Senior Engineer', company: 'Acme', from: '07/2023', current: true }] };
   const asked = [];
-  const { r, log } = await run('/job', { experience, stubbornTitle: true, repair: async (p) => { asked.push(p.question); return { action: 'set', value: 'Senior Engineer', reason: 'same title' }; } });
+  const { r, log } = await run('/job', { experience, stubbornTitle: true, repair: async (p) => { asked.push(p.question); return { action: 'set', target: p.target, value: 'Senior Engineer', reason: 'same title' }; } });
   assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap((p) => p.fields).filter((f) => f.status !== 'filled')));
   assert.ok(asked.some((q) => /Job Title/.test(q)), JSON.stringify(asked));
   assert.equal(log.steps[1]['work-1-title'], 'Senior Engineer');

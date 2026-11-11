@@ -14,7 +14,7 @@ for (const submit of [false, true]) test(`recovery cannot click a Next button th
     // The repair adapts a saved answer (step 4: a repair never invents one); this test is about the button changing.
     const bank = { t_amount: { id: 't_amount', q: 'Amount', aliases: ['amount'], notAliases: [], answer: '456', hints: [], verify: false, options: [], uses: 1 } };
     const result = await fillApplication(page, { url: 'http://test.local/form', submit, bank,
-      repair: async () => ({ action: 'set', value: '456' }) });
+      repair: async (p) => ({ action: 'set', target: p.target, value: '456' }) });
     assert.equal(sent, submit ? 1 : 0);
     assert.equal(result.status, submit ? 'submitted' : 'ready', result.reason);
   } finally { await browser.close(); }

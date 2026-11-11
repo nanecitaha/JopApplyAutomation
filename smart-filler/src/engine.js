@@ -916,7 +916,7 @@ function protectedChoice(field, bank) {
   }
   if (!ACTION_FOR[field.kind] || ACTION_FOR[field.kind] === 'fill') return answer ? { label: answer } : { reason: 'no saved answer for this question; review it' };
   const options = field.options || [];
-  const one = savedOption(options, answer);
+  const one = savedOption(options, answer, field);
   if (one) return { label: one };
   if (!answer || field.kind === 'checkgroup') {
     const yes = options.filter((o) => { const b = bankAnswer({ question: o, kind: 'checkbox', options: [] }, bank); return b && !b.skip && b.kind === 'exact' && YES.test(String(b.answer).trim()); });

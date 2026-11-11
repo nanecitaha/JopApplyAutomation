@@ -19,7 +19,7 @@ for (const sample of [
     const bank = M.seedBank().entries; bank[sample.bankId].answer = sample.original;
     const packets = [];
     const r = await fillApplication(page, { url: 'http://test.local/form', bank, repair: async evidence => {
-      packets.push(evidence); return { action: 'set', value: sample.fail ? '123' : sample.expected };
+      packets.push(evidence); return { action: 'set', target: evidence.target, value: sample.fail ? '123' : sample.expected };
     } });
     assert.equal(r.status, sample.fail ? 'needs_human' : 'ready', r.reason);
     // The failing sample's repair ("123" for the saved "1234") drops a digit: refused before anything is typed (step 4).
