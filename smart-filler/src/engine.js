@@ -100,6 +100,8 @@ let tracer = () => {};
 // not only at the page, because a failed upload or a field lost in a redraw can look fine on the page.
 // key -> { question, kind, required, locate: how to find the field now, reason }
 const unresolved = new Map();
+// Fields a repair fixed on this page: in-page id -> the verified value (see waiting in blockersOf).
+const repaired = new Map();
 async function put(page, field, answer, hints = [], alts = [], { refind = null, key = null } = {}) {
   tracer(field.question);
   const k = key || `${field.kind}|${field.question}`;
@@ -121,18 +123,94 @@ async function put(page, field, answer, hints = [], alts = [], { refind = null, 
   return fail('the page did not keep the answer');
 }
 
-// What on the list still stops the run: a required field, one that shows something (a wrong value, or a file the site
-// never took), one that can't be found again, and every failed upload. A failed optional field left empty sends nothing
-// wrong, so it doesn't stop anything.
-async function blockers() {
-  const out = [];
+// Error text on the page, sorted by owner. A field owns an alert its aria-describedby points at, and any alert inside its
+// own Workday form field box. What no field owns is a page error (a banner). Runs inside the page.
+function errorsOnPage(ids) {
+  const visible = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  const text = (e) => (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim();
+  const ALERT = '[data-automation-id="errorMessage"], [role="alert"], [data-automation-id="errorBanner"], [data-automation-id="inputAlert"]';
+  const alerts = [...document.querySelectorAll(ALERT)].filter((a) => visible(a) && text(a));
+  const owned = new Set();
+  const fields = {};
+  for (const id of ids) {
+    const el = document.querySelector(`[data-sf="${id}"]`);
+    if (!el) continue;
+    const described = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean).map((x) => document.getElementById(x))
+      .filter((d) => d && visible(d) && text(d) && (d.matches(ALERT) || /^error/i.test(d.id)));
+    const box = el.closest('[data-automation-id^="formField-"]');
+    const mine = [...new Set([...described, ...alerts.filter((a) => box && box.contains(a))])];
+    mine.forEach((a) => owned.add(a));
+    if (mine.length) fields[id] = [...new Set(mine.map(text))].join(' ').slice(0, 300);
+  }
+  // An alert inside another one (Workday's banner lists its messages) is part of it, not a second error.
+  const loose = alerts.filter((a) => !owned.has(a) && ![...owned].some((o) => o.contains(a) || a.contains(o)) && !alerts.some((b) => b !== a && b.contains(a)));
+  return { fields, page: [...new Set(loose.map(text))].join(' | ').slice(0, 600) };
+}
+
+// Every reason the page can't be sent on, one list for recovery, Next and Submit. Each entry has a stable code:
+//   required_empty  a required field with nothing in it
+//   not_kept        a fill the page didn't keep, and the field shows something (or is required)
+//   not_found       a failed field that can't be found again after a redraw
+//   upload_failed   the resume never showed as uploaded
+//   invalid         the page marks the field invalid (aria-invalid)
+//   field_error     the field has its own error message
+//   page_error      an error on the page that no field owns (a banner)
+//   unreadable      the page couldn't be read
+// A failed optional field left empty sends nothing wrong, so it isn't on the list. page_error stops Submit; on Next it
+// is only context (the site decides whether to move on, and a stall reports it).
+// waiting: an invalid or field_error flag on a field a repair just fixed, still showing that verified value. Many sites
+// check a field again only when Next is clicked, so the flag outlives the fix. It stays on the list and stops Submit,
+// but doesn't stop Next: the site gets to check it (and if it still refuses, the stall path reports it).
+// Returns { list, state } (the state it read, so callers don't read the page twice).
+async function blockersOf(page, state = null) {
+  state = state || await look(page).catch(() => null);
+  if (!state) return { list: [{ code: 'unreadable', question: '', kind: '', shows: '', why: 'the page could not be read' }], state: null };
+  const errs = await page.evaluate(errorsOnPage, state.fields.map((f) => f.id)).catch(() => ({ fields: {}, page: '' }));
+  const list = [];
+  const seen = new Set();
+  const add = (code, f, why) => { seen.add(f.id); list.push({ code, id: f.id, question: f.question || '', kind: f.kind || '', shows: String(f.value || '').slice(0, 80), why }); };
   for (const u of unresolved.values()) {
     const now = await u.locate().catch(() => null);
-    const shows = u.kind === 'file' ? '' : now?.value || '';
-    if (u.kind === 'file' || u.required || !now || now.value) out.push({ ...u, shows });
+    if (u.kind === 'file') { list.push({ code: 'upload_failed', id: now?.id, question: u.question, kind: 'file', shows: '', why: u.reason }); if (now) seen.add(now.id); continue; }
+    if (!now) { list.push({ code: 'not_found', question: u.question, kind: u.kind, shows: '', why: u.reason }); continue; }
+    if (u.required || now.value) add('not_kept', { ...now, question: u.question }, u.reason);
   }
-  return out;
+  for (const f of state.fields) {
+    if (seen.has(f.id)) continue;
+    const error = errs.fields[f.id] || '';
+    const code = f.invalid ? 'invalid' : error ? 'field_error' : '';
+    if (code) {
+      add(code, f, error || 'the page marks it invalid');
+      if (repaired.has(f.id) && repaired.get(f.id) === String(f.value || '')) {
+        const last = list[list.length - 1];
+        last.waiting = true;
+        last.why += ' (repaired; waiting for the site to check it again)';
+      }
+    }
+    else if (f.required && !f.value) add('required_empty', f, 'required, and nothing is in it');
+  }
+  if (errs.page) list.push({ code: 'page_error', question: '', kind: '', shows: '', why: errs.page });
+  return { list, state };
 }
+const stopsNext = (list) => list.filter((b) => b.code !== 'page_error' && !b.waiting);
+const pageErrors = (list) => list.filter((b) => b.code === 'page_error').map((b) => b.why).join(' | ');
+
+// The stop message, built from the list the same way every time.
+function describe(label, list) {
+  const q = (b) => b.question.slice(0, 60);
+  const parts = [];
+  const of = (...codes) => list.filter((b) => codes.includes(b.code));
+  if (of('unreadable').length) parts.push('the page could not be read');
+  if (of('required_empty').length) parts.push(`required field(s) left for you: ${of('required_empty').map(q).join('; ')}`);
+  const bad = of('not_kept', 'not_found', 'upload_failed');
+  if (bad.length) parts.push(`these didn't take the answer given: ${bad.map((b) => `${q(b)}${b.shows ? ` (shows "${b.shows.slice(0, 40)}")` : ''}: ${b.why}`).join('; ')}`);
+  const flagged = of('invalid', 'field_error');
+  if (flagged.length) parts.push(`the site flags: ${flagged.map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
+  if (of('page_error').length) parts.push(`the page shows: ${pageErrors(list)}`);
+  return `${label}: ${parts.join('. ')}`;
+}
+// For the run report: the list without the in-page ids.
+const reportOf = (list) => list.map(({ id, ...b }) => b);
 
 // The field as the page shows it now: by the page reader's mark if it's still there, else the one field of the same
 // kind and question. null when it's gone, when several fields could be it, or when the page can't be read.
@@ -764,13 +842,14 @@ async function identityOf(field) {
 async function recoverFields(page, state, ctx, filled) {
   const record = { attempted: 0, resolved: 0, failed: 0 };
   if (!ctx.repair) return record;
-  // A field is repaired when the page marks it invalid, when it's required and empty, or when its latest fill is still
-  // on the unresolved list (by its own identity, so one job entry's failure isn't another's). A verified fill or repair
-  // takes it off that list, so it stays out of later rounds; the run's history only says what was tried.
+  // What gets repaired is what blocks the page: the same list Next and Submit check (blockersOf). A failed fill is on it
+  // by its own identity (one job entry's failure isn't another's); a verified fill or repair takes it off, so it stays
+  // out of later rounds. Page errors no field owns aren't fields, so there's nothing to repair for them. A failed optional
+  // fill left empty doesn't block, but is still worth repairing (a salary box that refused the saved range).
+  const { list } = await blockersOf(page, state);
+  const ids = new Set(stopsNext(list).map((b) => b.id).filter(Boolean));
   const candidates = [];
-  for (const f of state.fields) {
-    if (f.invalid || (f.required && !f.value) || (await identityOf(f)).key) candidates.push(f);
-  }
+  for (const f of state.fields) if (ids.has(f.id) || (await identityOf(f)).key) candidates.push(f);
   for (const field of candidates.slice(0, 6)) {
     if (M_SENSITIVE(field.question) || ['file', 'checkbox', 'checkgroup'].includes(field.kind)) continue;
     const evidence = await at(page, field.id).evaluate(fieldEvidence).catch(() => ({ error: '', constraints: {} }));
@@ -795,31 +874,24 @@ async function recoverFields(page, state, ctx, filled) {
       record.attempted++;
       const ok = await put(page, field, action.value, [], [], await identityOf(field)).catch(() => false);
       filled.push({ question: field.question, answer: action.value, source: 'ai-repair', status: ok ? 'filled' : 'failed', required: field.required });
-      if (ok) record.resolved++; else record.failed++;
+      if (ok) { record.resolved++; const now = await current(page, field).catch(() => null); if (now) repaired.set(now.id, String(now.value || '')); } else record.failed++;
     } catch (e) { ctx.log(`Repair unavailable: ${e.message}`); }
   }
   return record;
 }
 const M_SENSITIVE = q => /social security|passport|national id|password|credit card/i.test(q);
 
-// What stops the page from being sent on: a required field still empty, or a failed fill that still matters.
-// null when nothing does.
-async function assess(page, label) {
-  const state = await look(page).catch(() => null);
-  if (!state) return `${label}: the page could not be read before moving on.`;
-  const blank = state.fields.filter((f) => f.required && !f.value);
-  if (blank.length) return `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`;
-  const failedFills = await blockers();
-  if (failedFills.length) return `${label}: these didn't take the answer given: ${failedFills.map((u) => `${u.question.slice(0, 50)}${u.shows ? ` (shows "${String(u.shows).slice(0, 40)}")` : ''}: ${u.reason}`).join('; ')}`;
-  return null;
-}
-
-// The only way the filler clicks Next, first try or retry after a repair: the blocker check runs right before it.
-// Returns { blocked: reason } or { clicked: true/false }.
-async function guardedNext(page, id, label) {
-  const why = await assess(page, label);
-  if (why) return { blocked: why };
-  return { clicked: await safeNext(page, id) };
+// The only way the filler clicks Next, first try or retry after a repair: the blocker list is read right before it.
+// Everything but a page error stops it; a page error is kept as context. Returns { blocked: reason, list } or
+// { clicked: true/false, list }.
+async function guardedNext(page, id, label, ctx) {
+  const { list } = await blockersOf(page);
+  ctx.blockers = list;
+  if (stopsNext(list).length) return { blocked: describe(label, list), list };
+  const clicked = await safeNext(page, id);
+  // The site has now checked the page: a flag still there after this is the site's current answer, not a leftover.
+  if (clicked) repaired.clear();
+  return { clicked, list };
 }
 
 // Every navigation attempt re-reads the current button. Never trust a stale Next id.
@@ -869,11 +941,13 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
+  repaired.clear();
   const ctx = { bank, ai, log, resume, experience, repair, repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), entryIds: new Set(), step: 0 };
   let stepLabel = '';
   tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
   const pages = [];
-  const result = (status, reason) => ({ status, reason, pages, url: page.url() });
+  // blockers: what still stood in the way the last time the page was checked (codes in blockersOf), for the report.
+  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []) });
   let stuck = 0;
   let signIns = 0;
   let reloads = 0;
@@ -963,7 +1037,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     const label = state.step.name || `page ${turn + 1}`;
     // Failures belong to their page: a new page starts with an empty list (the same page again keeps it).
     const pageKey = `${state.step.n}:${state.step.name}:${state.url}`;
-    if (pageKey !== ctx.pageKey) { unresolved.clear(); ctx.pageKey = pageKey; }
+    if (pageKey !== ctx.pageKey) { unresolved.clear(); repaired.clear(); ctx.pageKey = pageKey; }
     stepLabel = label;
     if (jobCheck) {
       const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
@@ -998,18 +1072,23 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     }
     pages.push({ step: label, fields: filled });
     if (snapshot) await snapshot(label).catch(() => {});
-    if (state.fields.some(f => f.invalid) || filled.some(f => f.status === 'failed')) {
-      if ((await recoverFields(page, state, ctx, filled)).resolved) state = await look(page);
+    // One list (blockersOf) decides what gets repaired and whether the page can go on. Repairs first, then read again.
+    let { list } = await blockersOf(page, state);
+    if (list.some((b) => !['required_empty', 'page_error'].includes(b.code)) || filled.some((f) => f.status === 'failed')) {
+      if ((await recoverFields(page, state, ctx, filled)).attempted) ({ list, state } = await blockersOf(page));
     }
-    let blank = state.fields.filter((f) => f.required && !f.value);
-    // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank.
-    if (blank.length) { await sleep(2000); state = await look(page); blank = state.fields.filter((f) => f.required && !f.value); }
-    if (blank.length && (await recoverFields(page, state, ctx, filled)).resolved) { state = await look(page); blank = state.fields.filter(f => f.required && !f.value); }
-    if (blank.length) return result('needs_human', `${label}: required field(s) left for you: ${blank.map((f) => f.question.slice(0, 60)).join('; ')}`);
-    // A fill that failed and still matters (see blockers) stops the run before Next or Submit: the page could be sent
-    // with a wrong answer, a missing resume, or a field nobody checked.
-    const failedFills = await blockers();
-    if (failedFills.length) return result('needs_human', `${label}: these didn't take the answer given: ${failedFills.map((u) => `${u.question.slice(0, 50)}${u.shows ? ` (shows "${String(u.shows).slice(0, 40)}")` : ''}: ${u.reason}`).join('; ')}`);
+    // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank, and only
+    // then ask for a repair.
+    if (list.some((b) => b.code === 'required_empty')) {
+      await sleep(2000);
+      ({ list, state } = await blockersOf(page));
+      if (list.some((b) => b.code === 'required_empty') && (await recoverFields(page, state, ctx, filled)).attempted) ({ list, state } = await blockersOf(page));
+    }
+    ctx.blockers = list;
+    if (!state) return result('needs_human', describe(label, list));
+    // What still blocks stops the run before Next or Submit: the page could be sent with a wrong answer, a missing
+    // resume, a field the site flags, or a field nobody checked.
+    if (stopsNext(list).length) return result('needs_human', describe(label, list));
     // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
     // and the only place the engine ever clicks Submit.
     // Dry run (tests and probes): fill the first form page, then stop before anything is sent.
@@ -1017,10 +1096,11 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (lastStep || (send && !next)) {
       if (!send) return result('needs_human', `${label}: the last step has no Submit button.`);
       if (!submit) return result('ready', 'Filled every page; stopped at Review without submitting.');
-      // The same blocker check as every Next, right before Submit; then the page's own errors and invalid fields.
-      const why = await assess(page, label);
-      if (why) return result('needs_human', why);
-      state = await look(page);
+      // The same blocker list as every Next, read again right before Submit. Here everything on it stops, page errors
+      // too; and the page's own error text and invalid fields, as before.
+      ({ list, state } = await blockersOf(page));
+      ctx.blockers = list;
+      if (list.length) return result('needs_human', `Review validation failed; application was not submitted. ${describe(label, list)}`);
       if (state.errors || state.fields.some(f => f.invalid || (f.required && !f.value)))
         return result('needs_human', 'Review validation failed; application was not submitted.');
       const currentSend = pick(state.buttons, SUBMIT, /pageFooterSubmitButton/);
@@ -1039,17 +1119,19 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     log(`${label}: Next`);
     const movedOn = (s) => s.step.n !== before.step.n || s.url !== before.url || s.step.name !== before.step.name;
     // Every Next, first try and each retry, goes through the same blocker check (guardedNext).
-    const go = await guardedNext(page, next.id, label);
+    const go = await guardedNext(page, next.id, label, ctx);
     if (go.blocked) return result('needs_human', go.blocked);
+    if (go.list.length) log(`${label}: going on despite: ${pageErrors(go.list)}`);
     if (!go.clicked) { state = await look(page); continue; }
     state = await settle(page, before);
     if (!movedOn(state)) {
       let reread = false;
       for (let retry = 0; retry < 2; retry++) {
+        // The site refused to move on: what it flags now is on the list, and the list says what to repair.
         const fixed = await recoverFields(page, state, ctx, filled);
         if (!fixed.resolved) break;
         // Retry Next directly: ordinary bank filling must not overwrite the repaired value.
-        const again = await guardedNext(page, next.id, label);
+        const again = await guardedNext(page, next.id, label, ctx);
         if (again.blocked) return result('needs_human', again.blocked);
         // Not clicked: the button is no longer Next (it may have become Submit). Read the page again and let the
         // loop decide what it is now; Submit only ever goes through the Review path above.
@@ -1059,6 +1141,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       }
       if (reread) continue;
       if (movedOn(state)) { stuck = 0; continue; }
+      // Next stalled: the stop says what the page shows, banner included.
+      ({ list } = await blockersOf(page, state));
+      ctx.blockers = list;
+      if (list.length) return result('needs_human', `${describe(label, list)}. Next did not move on.`);
       if (state.errors) return result('needs_human', `${label}: recovery exhausted: ${state.errors}`);
       if (++stuck > 2) return result('needs_human', `${label}: Next did not move on.`);
     } else stuck = 0;
