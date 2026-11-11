@@ -239,3 +239,20 @@ test('a repair that holds is not repaired again in a later round (College Board 
     assert.equal(r.status, 'ready', r.reason);
   } finally { await page.close(); }
 });
+
+test('after the run stops at Review, the person\'s own Submit click works (one-page app, no reload)', async () => {
+  // Like Workday: Next swaps the page in place, so the guard the filler put on the form page is still there at Review.
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset=utf-8>
+      <div id=app><div data-automation-id=progressBarActiveStep><label>step 1 of 2</label><label>Apply</label></div><form onsubmit="return false"><label for=first>First Name *</label><input id=first required>
+      <button type=button id=go>Next</button></form></div>
+      <script>document.getElementById('go').onclick = () => { document.getElementById('app').innerHTML =
+        '<div data-automation-id=progressBarActiveStep><label>step 2 of 2</label><label>Review</label></div><form onsubmit="return false"><button type=button onclick="window.__submitted=true">Submit</button></form>'; };</script>` }));
+    const r = await fillApplication(page, { url: 'http://test.local/form', bank: bank(), resume });
+    assert.equal(r.status, 'ready', r.reason);
+    assert.equal(await page.evaluate(() => !!window.__submitted), false, 'the filler did not submit');
+    await page.getByRole('button', { name: 'Submit' }).click();
+    assert.equal(await page.evaluate(() => !!window.__submitted), true, 'the person\'s click went through');
+  } finally { await page.close(); }
+});

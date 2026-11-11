@@ -853,7 +853,19 @@ function guardSubmission() {
 
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
-export async function fillApplication(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
+// The guard is there to stop the filler's own clicks. Once the run is over the browser is the person's, so their own
+// Submit click has to work (Workday never reloads the page, so the guard would otherwise stay until a reload).
+// The filler clicks nothing after this. Dry runs (tests, probes) keep the guard.
+export async function fillApplication(page, opts) {
+  try { return await fillRun(page, opts); } finally {
+    if (!opts.dryRun && !page.isClosed()) {
+      await page.evaluate(() => { window.__sfAllowSubmit = true; }).catch(() => {});
+      opts.log?.('Submit is yours now: the filler won\'t click anything else on this page.');
+    }
+  }
+}
+
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
