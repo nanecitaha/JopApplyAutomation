@@ -104,3 +104,17 @@ test('Slate disability (saved page): the box saved as Yes is ticked, and only th
     assert.equal(r.status, 'dry_run', r.reason);
   } finally { await page.close(); }
 });
+
+test('WEX My Experience (saved page): Skills is an empty search list, Field of Study already shows its choice', async () => {
+  // What the engine decides from this: fill Skills from experience.json, and keep the Field of Study choice instead of
+  // typing a second one. The search itself and option picking are the mock Workday tests.
+  const page = await browser.newPage();
+  try {
+    await page.setContent(fixture('wex-skills-field-of-study.html'));
+    const { fields } = await page.evaluate(readPage);
+    assert.deepEqual(fields.map((f) => [f.kind, f.question, f.value, f.required]), [
+      ['multiselect', 'Type to Add Skills', '', false],
+      ['multiselect', 'Field of Study', 'Mathematics', false],
+    ]);
+  } finally { await page.close(); }
+});
