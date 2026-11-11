@@ -100,7 +100,8 @@ let tracer = () => {};
 // not only at the page, because a failed upload or a field lost in a redraw can look fine on the page.
 // key -> { question, kind, required, locate: how to find the field now, reason }
 const unresolved = new Map();
-// Fields a repair fixed on this page: in-page id -> the verified value (see waiting in blockersOf).
+// Fields a repair fixed on this page: in-page id -> { value: the verified value, signal: the flag the repair was
+// answering } (see waiting in blockersOf).
 const repaired = new Map();
 async function put(page, field, answer, hints = [], alts = [], { refind = null, key = null } = {}) {
   tracer(field.question);
@@ -126,7 +127,13 @@ async function put(page, field, answer, hints = [], alts = [], { refind = null, 
 // Error text on the page, sorted by owner. A field owns an alert its aria-describedby points at, and any alert inside its
 // own Workday form field box. What no field owns is a page error (a banner). Runs inside the page.
 function errorsOnPage(ids) {
-  const visible = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
+  // The page reader's own rule (page.js): hidden, see-through or zero-size text is not on the page.
+  const visible = (el) => {
+    if (!el) return false;
+    const s = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > 0.05 && r.width > 2 && r.height > 2;
+  };
   const text = (e) => (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim();
   const ALERT = '[data-automation-id="errorMessage"], [role="alert"], [data-automation-id="errorBanner"], [data-automation-id="inputAlert"]';
   const alerts = [...document.querySelectorAll(ALERT)].filter((a) => visible(a) && text(a));
@@ -158,9 +165,11 @@ function errorsOnPage(ids) {
 //   unreadable      the page couldn't be read
 // A failed optional field left empty sends nothing wrong, so it isn't on the list. page_error stops Submit; on Next it
 // is only context (the site decides whether to move on, and a stall reports it).
-// waiting: an invalid or field_error flag on a field a repair just fixed, still showing that verified value. Many sites
-// check a field again only when Next is clicked, so the flag outlives the fix. It stays on the list and stops Submit,
-// but doesn't stop Next: the site gets to check it (and if it still refuses, the stall path reports it).
+// waiting: an invalid or field_error flag on a field a repair just fixed, still showing that verified value, and still
+// the same flag the repair was answering (same code, same message). Many sites check a field again only when Next is
+// clicked, so the flag outlives the fix. It stays on the list and stops Submit, but doesn't stop Next: the site gets to
+// check it (and if it still refuses, the stall path reports it). A new or changed message is the site's answer to the
+// repair, and stops Next.
 // Returns { list, state } (the state it read, so callers don't read the page twice).
 async function blockersOf(page, state = null) {
   state = state || await look(page).catch(() => null);
@@ -181,7 +190,8 @@ async function blockersOf(page, state = null) {
     const code = f.invalid ? 'invalid' : error ? 'field_error' : '';
     if (code) {
       add(code, f, error || 'the page marks it invalid');
-      if (repaired.has(f.id) && repaired.get(f.id) === String(f.value || '')) {
+      const fix = repaired.get(f.id);
+      if (fix && fix.value === String(f.value || '') && fix.signal === signalOf(list[list.length - 1])) {
         const last = list[list.length - 1];
         last.waiting = true;
         last.why += ' (repaired; waiting for the site to check it again)';
@@ -192,6 +202,8 @@ async function blockersOf(page, state = null) {
   if (errs.page) list.push({ code: 'page_error', question: '', kind: '', shows: '', why: errs.page });
   return { list, state };
 }
+// What a flag says, to tell the flag a repair answered from a new one.
+const signalOf = (b) => (b && ['invalid', 'field_error'].includes(b.code) ? `${b.code}|${b.why}` : '');
 const stopsNext = (list) => list.filter((b) => b.code !== 'page_error' && !b.waiting);
 const pageErrors = (list) => list.filter((b) => b.code === 'page_error').map((b) => b.why).join(' | ');
 
@@ -872,9 +884,11 @@ async function recoverFields(page, state, ctx, filled) {
       if ((packet.history || []).some(h => h.value === action.value)) continue;
       ctx.repairHistory.set(key, [...packet.history, { value: action.value, error: packet.error }]);
       record.attempted++;
+      // The flag this repair answers, read before it: only that same flag can be a leftover afterwards.
+      const signal = signalOf(list.find((b) => b.id === field.id));
       const ok = await put(page, field, action.value, [], [], await identityOf(field)).catch(() => false);
       filled.push({ question: field.question, answer: action.value, source: 'ai-repair', status: ok ? 'filled' : 'failed', required: field.required });
-      if (ok) { record.resolved++; const now = await current(page, field).catch(() => null); if (now) repaired.set(now.id, String(now.value || '')); } else record.failed++;
+      if (ok) { record.resolved++; const now = await current(page, field).catch(() => null); if (now) repaired.set(now.id, { value: String(now.value || ''), signal }); } else record.failed++;
     } catch (e) { ctx.log(`Repair unavailable: ${e.message}`); }
   }
   return record;

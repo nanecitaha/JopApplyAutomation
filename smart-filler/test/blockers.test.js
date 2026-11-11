@@ -130,3 +130,25 @@ test('the same leftover flag stops Submit, even with --submit, and the report sa
   assert.equal(r.status, 'needs_human', r.reason);
   assert.deepEqual(r.blockers.map((b) => [b.code, b.waiting, b.shows]), [['invalid', true, '12']]);
 });
+
+test('a repair the site answers with a new message is not a leftover: Next stays blocked', async () => {
+  // Digits fix "Enter numbers only", but this site then says the amount is too small; the page keeps 12.
+  const { r, clicked } = await run(`<label for=amt>Amount</label><input id=amt value="12x" aria-invalid=true aria-describedby=amt-err>
+    <p id=amt-err role=alert>Enter numbers only.</p>
+    <script>document.getElementById('amt').addEventListener('input', (e) => { if (/^\\d+$/.test(e.target.value)) document.getElementById('amt-err').textContent = 'Amount must be at least 50.'; });</script>`, digits);
+  assert.equal(clicked.next, false);
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /at least 50/);
+  const amt = r.blockers.find((b) => b.question === 'Amount');
+  assert.equal(amt.code, 'invalid');
+  assert.ok(!amt.waiting, JSON.stringify(amt));
+});
+
+test('a hidden error message is not on the page: it blocks nothing', async () => {
+  // Rendered, sized, but visibility:hidden (and one fully see-through): the page reader wouldn't show them either.
+  const { r, clicked } = await run(`<div data-automation-id="formField-amt"><label for=amt>Amount</label><input id=amt value="12">
+    <p data-automation-id=inputAlert style="visibility:hidden">Enter numbers only.</p></div>
+    <div role=alert style="opacity:0">Errors Found</div>`, { next: false, submit: true });
+  assert.deepEqual(r.blockers, []);
+  assert.equal(clicked.submitted, true, r.reason);
+});
