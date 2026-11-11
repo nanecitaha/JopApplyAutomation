@@ -224,6 +224,10 @@ def stop_all(services, sleep=time.sleep, grace=STOP_GRACE_SECONDS):
     return forced
 
 
+class UnknownIdentity(Exception):
+    """This process's own start time couldn't be read, so a lock it wrote could never be told from a stale one."""
+
+
 class Lock:
     """Only one copy at a time. The lock names its launcher by process number and start time, so a lock left by a
     crash doesn't count, even after another program has been given the same number."""
@@ -251,12 +255,17 @@ class Lock:
     def acquire(self, **extra):
         """Returns None when the lock is now ours, or the record of the launcher that is running.
         The check and the write happen under a file lock, so of several launchers started together only one gets it.
-        A stale lock is only overwritten; whatever process has its old number now is left alone."""
+        A stale lock is only overwritten; whatever process has its old number now is left alone.
+        Raises UnknownIdentity, writing nothing, if this process can't be identified."""
+        started = process_started(os.getpid())
+        if started is None:
+            raise UnknownIdentity('Job Apply could not read its own process start time, so it cannot tell whether another copy is running. '
+                                  'Nothing was started. Open Job Apply again; if this keeps happening, restart the computer.')
         with exclusive(f'{self.path}.guard'):
             holder = self.holder()
             if holder:
                 return holder
-            write_json(self.path, {'pid': os.getpid(), 'started': process_started(os.getpid()), **extra})
+            write_json(self.path, {'pid': os.getpid(), 'started': started, **extra})
         return None
 
     def release(self):
@@ -460,7 +469,11 @@ def main(argv=None):
         return stop_running(lock)
 
     # Taken before setup: a first run installs for minutes, and a second launch then must not install alongside it.
-    holder = lock.acquire(url=dashboard_url)
+    try:
+        holder = lock.acquire(url=dashboard_url)
+    except UnknownIdentity as e:
+        tell(str(e), dialog)
+        return 1
     if holder:
         url = holder.get('url', dashboard_url)
         if port_in_use(urlparse(url).port or args.dashboard_port):

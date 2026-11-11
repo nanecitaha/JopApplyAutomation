@@ -149,6 +149,19 @@ class Locks(Base):
         launcher.write_json(self.lock.path, {'pid': os.getpid(), 'url': 'http://old'})
         self.assertIsNone(self.lock.holder())
 
+    def test_a_launcher_that_cannot_identify_itself_stops_before_setup(self):
+        with mock.patch.object(launcher, 'process_started', return_value=None), \
+             mock.patch.object(launcher, 'node_problem') as node, \
+             mock.patch.object(launcher, 'first_run_setup') as setup, \
+             mock.patch.object(launcher, 'tell') as tell:
+            self.assertEqual(launcher.main(['--no-browser', '--data-dir', self.dir]), 1)
+            with self.assertRaises(launcher.UnknownIdentity):
+                self.lock.acquire(url='http://x')
+        node.assert_not_called()
+        setup.assert_not_called()
+        self.assertIn('could not read its own process start time', tell.call_args.args[0])
+        self.assertFalse(os.path.exists(self.lock.path))  # no lock is left that nothing could ever verify
+
     def test_a_running_launcher_keeps_its_lock(self):
         first = self.other_launcher()
         self.assertEqual(first.stdout.readline().strip(), 'won')
