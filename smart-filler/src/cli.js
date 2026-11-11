@@ -157,13 +157,17 @@ async function fill() {
 
   for (const p of r.pages) {
     console.log(`\n${p.step}`);
-    for (const f of p.fields) console.log(`  ${f.status.padEnd(8)} ${(f.source || '').padEnd(6)} ${f.question.slice(0, 70)}${f.answer ? ` = ${String(f.answer).slice(0, 50)}` : ''}${f.reason ? `  (${f.reason})` : ''}${f.status === 'unknown' && f.options?.length ? `\n           choices: ${f.options.join(' | ')}` : ''}`);
+    for (const f of p.fields) console.log(`  ${f.status.padEnd(8)} ${(f.source || '').padEnd(6)} ${f.question.slice(0, 70)}${f.answer ? ` = ${String(f.answer).slice(0, 50)}` : ''}${f.reason ? `  (${f.reason})` : ''}${(f.status === 'unknown' || f.review) && f.options?.length ? `\n           choices: ${f.options.join(' | ')}` : ''}`);
   }
   console.log(`\n${r.status}: ${r.reason}`);
   // The recovery report, short: what the AI repaired, and what is left for you.
   for (const e of r.recovery || []) {
     const tries = e.attempts.map((a) => `${a.action || '?'}${a.value !== undefined ? ` "${a.value}"` : ''} ${a.verdict}${a.verdict === 'accepted' ? (a.verified ? ', kept' : ', not kept') : a.reason ? ` (${a.reason})` : ''}`).join('; ');
     console.log(`  recovery ${e.status.padEnd(9)} ${e.page}${e.entry ? ` / ${e.entry}` : ''}: ${e.question.slice(0, 60)}${e.of > 1 ? ` (${e.position} of ${e.of})` : ''} [${e.blocker?.code || '?'}]${tries ? ` — ${tries}` : e.eligible === false ? ` — not sent to the AI: ${e.ineligible}` : ''}`);
+  }
+  if (r.review?.length) {
+    console.log('\nLeft unchosen: no choice said your saved answer. A more specific saved answer fills these next time.');
+    for (const v of r.review) console.log(`  - ${v.page}: "${v.question.slice(0, 70)}" (saved: "${v.saved}"; ${v.required ? 'required, the run stopped here' : 'optional, left blank: check it on Review'}). ${v.reason}`);
   }
   if (r.needsYou?.length) {
     console.log('\nWhat you need to do:');
@@ -179,10 +183,13 @@ async function fill() {
     console.log(`Screenshot: ${file.replace(/\.json$/, '.png')}`);
     writeFileSync(file.replace(/\.json$/, '.html'), await page.content().catch(() => ''));
   }
-  const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step), needsYou: r.needsYou || [] };
+  const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step), needsYou: r.needsYou || [], review: r.review || [] };
   if (!values.headless && r.status !== 'submitted') {
     console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
-    progress({ state: 'waiting', ...final, message: r.status === 'ready' ? 'Filled to Review. Check it and click Submit in the filler window, or close the window to leave it.' : `Needs you: ${r.reason}` });
+    // Optional choices left blank (no option said the saved answer) are named, so they're looked at before Submit.
+    const blank = (r.review || []).filter((v) => !v.required).map((v) => v.question.slice(0, 50));
+    const look = blank.length ? ` Left blank for you to choose: ${blank.slice(0, 4).join('; ')}${blank.length > 4 ? `; and ${blank.length - 4} more` : ''}.` : '';
+    progress({ state: 'waiting', ...final, message: r.status === 'ready' ? `Filled to Review.${look} Check it and click Submit in the filler window, or close the window to leave it.` : `Needs you: ${r.reason}` });
     // Watch the window: a confirmation page means you submitted it; a closed window means you left it.
     const submitted = await new Promise((done) => {
       const end = setTimeout(() => done(false), 30 * 60_000);

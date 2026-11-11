@@ -1,0 +1,293 @@
+// Choosing an option in the normal fill (no AI repair): the same rule as for AI repairs. An option is chosen only when
+// it says the saved answer: the same words, an approved equal form, or an explicit alternate for that question. Workday
+// accepts a wrong choice without any error, so nothing after the fill would catch one.
+// Every page here is served by the test itself (no site, no server, no port); the data is made up.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+import { M, bankAnswer, degreeNames } from '../src/answers.js';
+import { fillApplication } from '../src/engine.js';
+import { resolveChoice, vetRepair } from '../src/recovery.js';
+import { stepPage, startMock } from '../mock/mock-workday.js';
+
+let browser;
+before(async () => { browser = await chromium.launch({ headless: true }); });
+after(async () => { await browser?.close(); });
+
+function bank(extra = {}, seeded = {}) {
+  const b = M.seedBank().entries;
+  for (const [id, answer] of Object.entries(seeded)) b[id].answer = answer;
+  for (const [q, answer] of Object.entries(extra)) b[`t_${q}`] = { id: `t_${q}`, q, aliases: [M.normalize(q)], notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 };
+  return b;
+}
+const select = (id, label, options, required = true) => `<div data-automation-id="formField-${id}"><label for="${id}">${label}${required ? ' *' : ''}</label>
+  <select id="${id}"${required ? ' required' : ''}><option value="">Select One</option>${options.map((o) => `<option>${o}</option>`).join('')}</select></div>`;
+const radios = (id, label, options, required = true) => `<div data-automation-id="formField-${id}"><fieldset><legend>${label}${required ? ' *' : ''}</legend>
+  ${options.map((o, i) => `<div><input id="${id}${i}" name="${id}" type="radio" value="${o}"${required ? ' required' : ''}><label for="${id}${i}">${o}</label></div>`).join('')}</fieldset></div>`;
+
+// One form page with a Next to a Review page. The page counts every change to a choice, so "not touched" can be checked.
+async function run(fields, opts = {}) {
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: r.request().url().endsWith('/review')
+      ? '<!doctype html><div data-automation-id=progressBarActiveStep><label>step 2 of 2</label><label>Review</label></div><form onsubmit="return false"><button type=button onclick="sessionStorage.submitted=1">Submit</button></form>'
+      : `<!doctype html><meta charset=utf-8><div data-automation-id=progressBarActiveStep><label>step 1 of 2</label><label>Apply</label></div><form onsubmit="return false">${fields}
+        <button type=button onclick="sessionStorage.values=JSON.stringify(Object.fromEntries([...document.querySelectorAll('select')].map((s) => [s.id, s.value]).concat([...document.querySelectorAll('input[type=radio]:checked')].map((x) => [x.name, x.value]))));sessionStorage.next=1;location.href='/review'">Next</button></form>
+        <script>window.__changes = 0; document.addEventListener('change', () => window.__changes++);</script>` }));
+    // No AI and no AI repair unless a test passes one.
+    const r = await fillApplication(page, { url: 'http://test.local/form', ...opts });
+    const seen = await page.evaluate(() => ({ next: !!sessionStorage.next, submitted: !!sessionStorage.submitted, sent: JSON.parse(sessionStorage.values || 'null'),
+      changes: window.__changes ?? null, now: Object.fromEntries([...document.querySelectorAll('select')].map((s) => [s.id, s.value]).concat([...document.querySelectorAll('input[type=radio]:checked')].map((x) => [x.name, x.value]))) }));
+    return { r, rows: r.pages.flatMap((p) => p.fields), seen };
+  } finally { await page.close(); }
+}
+
+const AUTH_Q = 'Are you legally authorized to work in the United States?';
+
+test('normal fill: a saved "Yes (does not require sponsorship)" never selects "Yes (requires sponsorship)"', async () => {
+  const { r, rows, seen } = await run(select('auth', AUTH_Q, ['Yes (requires sponsorship)', 'No']),
+    { bank: bank({}, { work_auth: 'Yes (does not require sponsorship)' }) });
+  assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+  assert.equal(seen.changes, 0, 'nothing was selected');
+  assert.equal(seen.now.auth, '');
+  assert.equal(seen.submitted, false);
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /authorized to work/);
+  assert.ok(!rows.some((f) => f.status === 'filled' && /authorized/.test(f.question)), JSON.stringify(rows));
+});
+
+test('normal fill: a saved "Remote" never selects "Remote after relocation"', async () => {
+  for (const widget of [select, radios]) {
+    const { r, seen } = await run(widget('arr', 'What is your preferred work arrangement?', ['Remote after relocation', 'Hybrid', 'On-site']),
+      { bank: bank({ 'What is your preferred work arrangement?': 'Remote' }) });
+    assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+    assert.equal(seen.changes, 0, 'nothing was chosen');
+    assert.equal(r.status, 'needs_human', r.reason);
+  }
+});
+
+test('a required choice left unmade is reported with its reason, and the AI repair is not asked to choose another', async () => {
+  const asked = [];
+  const { r, rows, seen } = await run(select('auth', AUTH_Q, ['Yes (requires sponsorship)', 'No']),
+    { bank: bank({}, { work_auth: 'Yes (does not require sponsorship)' }), repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'Yes (requires sponsorship)' }; } });
+  assert.equal(asked.length, 0, 'the repair runs under the same rule, so it is not asked');
+  assert.equal(seen.changes, 0);
+  assert.equal(seen.next, false);
+  assert.equal(r.status, 'needs_human');
+  const row = rows.find((f) => f.question === AUTH_Q);
+  assert.deepEqual([row.status, row.saved, row.required, row.review], ['left', 'Yes (does not require sponsorship)', true, true], JSON.stringify(row));
+  assert.match(row.reason, /no choice says your saved answer "Yes \(does not require sponsorship\)"/);
+  assert.deepEqual(r.blockers.map((b) => b.code), ['no_match']);
+  assert.match(r.needsYou[0].todo, /Choose "Are you legally authorized[^"]*" yourself: no choice says your saved answer/);
+  assert.deepEqual(r.review.map((v) => [v.question, v.saved, v.required]), [[AUTH_Q, 'Yes (does not require sponsorship)', true]]);
+  assert.match(r.recovery[0].ineligible, /the AI may not choose another/);
+});
+
+test('an optional choice left unmade stays blank and is listed for review; the run goes on', async () => {
+  const { r, rows, seen } = await run(
+    select('arr', 'What is your preferred work arrangement?', ['Remote after relocation', 'Hybrid', 'On-site'], false)
+    + select('state', 'State', ['Texas', 'California']),
+    { bank: bank({ 'What is your preferred work arrangement?': 'Remote' }, { state: 'CA' }) });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(seen.next, true, 'Next was clicked: an optional blank blocks nothing');
+  assert.deepEqual(seen.sent, { arr: '', state: 'California' });
+  assert.equal(seen.submitted, false);
+  const row = rows.find((f) => /work arrangement/.test(f.question));
+  assert.deepEqual([row.status, row.saved, row.required, row.review], ['left', 'Remote', false, true]);
+  assert.match(row.reason, /the nearest, "Remote after relocation", says something else/);
+  assert.deepEqual(r.review.map((v) => [v.page, v.question, v.saved, v.required]), [['Apply', 'What is your preferred work arrangement?', 'Remote', false]]);
+  assert.deepEqual(r.blockers, []);
+  assert.deepEqual(r.needsYou, []);
+});
+
+test('legitimate equivalents still fill and the run moves on', async () => {
+  const b = bank({ 'What is your preferred work arrangement?': 'Remote', 'Phone number country': 'United States' },
+    { state: 'CA', country: 'United States', work_auth: 'Yes', sponsorship: 'no', how_heard: 'Indeed', gender: 'Decline To Self Identify' });
+  const { r, seen } = await run(
+    select('auth', AUTH_Q, ['No', 'Yes'])
+    + radios('sponsor', 'Will you now or in the future require sponsorship for employment visa status?', ['Yes', 'No'])
+    // The saved words are offered next to look-alikes: the exact one is chosen.
+    + select('arr', 'What is your preferred work arrangement?', ['Remote after relocation', 'No remote work', 'Remote', 'Remote (US)'])
+    + select('state', 'State', ['Alabama', 'California', 'Texas'])
+    + select('country', 'Country', ['Canada', 'United States of America', 'United States Minor Outlying Islands'])
+    + select('code', 'Phone number country', ['American Samoa (+1)', 'United States of America (+1)', 'U.S. Virgin Islands (+1)'])
+    + select('heard', 'How did you hear about us?', ['Employee Referral', 'Indeed/Glassdoor', 'Other'])
+    + select('gender', 'Please select your gender.', ['Male', 'Female', 'Not declared']),
+    { bank: b });
+  assert.equal(r.status, 'ready', `${r.reason} ${JSON.stringify(r.review)}`);
+  assert.deepEqual(seen.sent, { auth: 'Yes', sponsor: 'No', arr: 'Remote', state: 'California', country: 'United States of America',
+    code: 'United States of America (+1)', heard: 'Indeed/Glassdoor', gender: 'Not declared' });
+  assert.deepEqual(r.review, []);
+  assert.equal(seen.submitted, false);
+});
+
+// ---- The rule itself (resolveChoice), with the mappings that must keep working.
+const pick = (options, answer, question = '', choice = {}) => { const c = resolveChoice(options, answer, { question }, choice); return c.ok ? c.label : null; };
+
+test('the rule: the same words or an approved equal form, and only one such option', () => {
+  assert.equal(pick(['Yes (requires sponsorship)', 'No'], 'Yes (does not require sponsorship)', AUTH_Q), null);
+  assert.equal(pick(['Yes (requires sponsorship)', 'Yes (does not require sponsorship)', 'No'], 'Yes (does not require sponsorship)', AUTH_Q), 'Yes (does not require sponsorship)');
+  assert.equal(pick(['Yes (requires sponsorship)', 'Yes (does not require sponsorship)', 'No'], 'Yes', AUTH_Q), null, 'a bare Yes does not say which');
+  assert.equal(pick(['Remote after relocation', 'Hybrid'], 'Remote', 'Work arrangement'), null);
+  assert.equal(pick(['Remote after relocation', 'Remote'], 'remote', 'Work arrangement'), 'Remote');
+  assert.equal(pick(['YES', 'NO'], 'No', 'Do you require sponsorship?'), 'NO');
+  assert.equal(pick(['Yes, I am willing to travel as needed', 'No, I am not willing to travel'], 'Yes', 'Are you willing to travel?'), null, 'the option says more than Yes');
+  assert.equal(pick(['7+ years building enterprise applications', '4-6 years'], '7+', 'Years of .NET'), null);
+  // Exact words win over an equal form; two options only an equal form reaches are a tie.
+  assert.equal(pick(['Prefer not to say', 'Not declared', 'Male'], 'Not declared', 'Gender'), 'Not declared');
+  assert.equal(pick(['Prefer not to say', 'Not declared', 'Male'], 'Decline to self-identify', 'Gender'), null);
+  assert.match(resolveChoice(['Prefer not to say', 'Not declared'], 'Decline to self-identify', { question: 'Gender' }).reason, /2 choices say/);
+  assert.equal(pick(['Male', 'Female', 'I do not wish to answer'], 'Decline To Self Identify', 'Gender'), 'I do not wish to answer');
+  assert.equal(resolveChoice([], 'Yes').ok, false);
+  assert.equal(resolveChoice(['Yes', 'No'], '').ok, false);
+});
+
+test('broad hints only name what was seen: they never choose', () => {
+  const hints = ['decline', 'prefer not', 'not wish', 'opt out'];
+  const c = resolveChoice(['Male', 'Female', 'Opt Out'], 'Decline To Self Identify', { question: 'Gender' }, { hints });
+  assert.equal(c.ok, false);
+  assert.deepEqual(c.near, ['Opt Out']);
+  assert.match(c.reason, /the nearest, "Opt Out", says something else/);
+  // With the hint or without it, the verdict is the same.
+  assert.equal(pick(['I decline to self-identify for protected veteran status', 'I am not a protected veteran'], "I don't wish to answer", 'Veteran status', { hints }), null);
+  assert.equal(pick(['Male', 'Female', 'Prefer not to say'], 'Decline To Self Identify', 'Gender', { hints: [] }), 'Prefer not to say');
+});
+
+test('countries and states: the supported aliases, as whole answers', () => {
+  assert.equal(pick(['Alabama', 'California', 'Colorado'], 'CA', 'State'), 'California');
+  assert.equal(pick(['AL', 'CA', 'CO'], 'California', 'State'), 'CA');
+  assert.equal(pick(['Canada', 'United States of America', 'United States Minor Outlying Islands'], 'United States', 'Country'), 'United States of America');
+  assert.equal(pick(['Canada', 'United States of America'], 'USA', 'Country'), 'United States of America');
+  assert.equal(pick(['American Samoa (+1)', 'United States of America (+1)', 'U.S. Virgin Islands (+1)'], 'United States', 'Country Phone Code'), 'United States of America (+1)');
+  assert.equal(pick(['United States+1', 'Canada+1'], 'United States of America (+1)', 'Phone number country'), 'United States+1');
+  assert.equal(pick(['New California Republic', 'Texas'], 'CA', 'State'), null, 'containing the name is not the state');
+  assert.equal(pick(['Remote (US)', 'Remote (Canada)'], 'Remote', 'Work location'), null, 'a country in an answer is part of it');
+});
+
+test('"How did you hear about us?": the saved source, then the listed job sources in order', () => {
+  const b = bank({}, { how_heard: 'Indeed' });
+  const a = bankAnswer({ question: 'How did you hear about us?', kind: 'select', options: [] }, b);
+  const heard = (options) => pick(options, a.answer, 'How did you hear about us?', a);
+  assert.equal(heard(['LinkedIn', 'Indeed', 'Other']), 'Indeed');
+  assert.equal(heard(['Employee Referral', 'Career Site', 'Other']), 'Career Site');
+  assert.equal(heard(['Employee Referral', 'Company Website', 'LinkedIn']), 'LinkedIn', 'the order of the sources decides, not the order of the list');
+  assert.equal(heard(['Employee Referral', 'Indeed/Glassdoor', 'Other']), 'Indeed/Glassdoor', 'an option listing sources says each of them');
+  assert.equal(heard(['Employee Referral', 'Indeed Hiring Event', 'Agency']), null, 'an option that only contains a source is another answer');
+  // That reading of a list is for sources only.
+  assert.equal(pick(['Remote/Hybrid', 'On-site'], 'Remote', 'Work arrangement'), null);
+});
+
+test('degrees: an abbreviation is its full name; a level alone never picks a degree type', () => {
+  const degree = (options, saved) => pick(options, saved, 'Degree', { alternates: degreeNames(saved) });
+  const typed = ['High School Diploma', 'Bachelor of Arts (B.A)', 'Bachelor of Science (B.S)', 'Master of Science (M.S)'];
+  assert.equal(degree(typed, 'B.S.'), 'Bachelor of Science (B.S)');
+  assert.equal(degree(typed, 'BS'), 'Bachelor of Science (B.S)');
+  assert.equal(degree(typed, 'Bachelor of Science'), 'Bachelor of Science (B.S)');
+  assert.equal(degree(['BA', 'BS', 'MS'], 'B.S.'), 'BS');
+  assert.equal(degree(['BA', 'BS', 'MS'], 'Bachelor of Science'), 'BS');
+  assert.equal(degree(['Bachelor of Science', 'Bachelor of Arts'], 'B.S.'), 'Bachelor of Science');
+  assert.equal(degree(typed, 'M.S.'), 'Master of Science (M.S)');
+  // "Bachelor's" does not say which bachelor's degree.
+  assert.equal(degree(typed, "Bachelor's"), null);
+  assert.equal(degree(['BA', 'BS', 'MS'], "Bachelor's"), null);
+  assert.equal(degree(typed, "Master's"), null);
+  // A list of levels takes the level, from either.
+  const levels = ['High School', "Bachelor's Degree", "Master's Degree"];
+  assert.equal(degree(levels, "Bachelor's"), "Bachelor's Degree");
+  assert.equal(degree(['Associates', 'Bachelors', 'Masters'], "Bachelor's"), 'Bachelors');
+  assert.equal(degree(levels, 'B.S.'), "Bachelor's Degree");
+  assert.equal(degree([...levels, 'Bachelor of Science'], 'B.S.'), 'Bachelor of Science', 'its own name first, the level only when that is all there is');
+  assert.deepEqual(degreeNames('Diploma in Welding'), []);
+});
+
+test('an AI repair is checked by the same rule, with the same other answers the fill had', () => {
+  const vet = (value, field, opts) => vetRepair({ action: 'select', target: field.id, value }, field, { target: field.id, ...opts });
+  const degree = { id: '1', kind: 'listbox', question: 'Degree', options: ['Bachelor of Arts (B.A)', 'Bachelor of Science (B.S)'] };
+  assert.equal(vet('Bachelor of Science (B.S)', degree, { original: 'B.S.', choice: { alternates: degreeNames('B.S.') } }).ok, true);
+  assert.match(vet('Bachelor of Science (B.S)', degree, { original: "Bachelor's", choice: { alternates: degreeNames("Bachelor's") } }).reason, /isn't your saved answer/);
+  assert.match(vet('Bachelor of Arts (B.A)', degree, { original: 'B.S.', choice: { alternates: degreeNames('B.S.') } }).reason, /isn't your saved answer/);
+  const heard = { id: '2', kind: 'select', question: 'How did you hear about us?', options: ['Employee Referral', 'Career Site', 'Other'] };
+  const a = bankAnswer(heard, bank({}, { how_heard: 'Indeed' }));
+  assert.equal(vet('Career Site', heard, { original: a.answer, choice: a }).ok, true);
+  assert.match(vet('Other', heard, { original: a.answer, choice: a }).reason, /isn't your saved answer/, 'the first listed source that is offered, not any of them');
+  assert.match(vet('Employee Referral', heard, { original: a.answer, choice: a }).reason, /isn't your saved answer/);
+  // A protected question never takes another way of answering, whatever comes with it.
+  const auth = { id: '3', kind: 'select', question: AUTH_Q, options: ['Yes (requires sponsorship)', 'No'] };
+  assert.equal(vet('Yes (requires sponsorship)', auth, { original: 'Yes (does not require sponsorship)', choice: { alternates: ['Yes (requires sponsorship)'] } }).ok, false);
+  assert.equal(resolveChoice(auth.options, 'Yes (does not require sponsorship)', auth, { alternates: ['Yes (requires sponsorship)'] }).ok, false);
+});
+
+// ---- Degree and Field of Study, from experience.json, on the mock Workday (its own server on a free local port).
+const resume = join(mkdtempSync(join(tmpdir(), 'sf-')), 'Testy_Resume.pdf');
+writeFileSync(resume, '%PDF-1.4 test');
+const DEGREES = ['High School Diploma', 'Bachelor of Arts (B.A)', 'Bachelor of Science (B.S)', 'Master of Science (M.S)'];
+const FIELDS = ['Computer and Information Science', 'Mathematics'];
+// My Experience only, stopped before Next (a dry run): what the page holds is read back from it.
+async function school(education, { degrees = DEGREES, fields = FIELDS, optionalDegree = false, shows = '' } = {}) {
+  const mock = await startMock();
+  const page = await browser.newPage();
+  try {
+    await page.route('**/step/1', (route) => route.fulfill({ contentType: 'text/html',
+      body: `<script>window.SF_DEGREES = ${JSON.stringify(degrees)}; window.SF_FIELDS = ${JSON.stringify(fields)}; window.SF_DEGREE_OPTIONAL = ${optionalDegree};</script>${stepPage(1)}`
+        // shows: Field of Study already holds a choice when its box appears (a saved draft of the application).
+        + (shows ? `<script>new MutationObserver(() => { const list = document.querySelector('[data-automation-id="formField-edu-1-field"] [data-automation-id="selectedItemList"]'); if (list && !list.dataset.preset) { list.dataset.preset = 1; list.innerHTML = '<li><div role="option" data-automation-id="selectedItem">${shows}</div></li>'; } }).observe(document.body, { childList: true, subtree: true })</script>` : '') }));
+    const experience = { jobs: [{ title: 'Engineer', company: 'Acme', from: '07/2023', current: true }], education: [education] };
+    const r = await fillApplication(page, { url: `${mock.base}/step/1`, bank: bank({}, { linkedin: 'https://linkedin.com/in/testy' }), resume, experience, dryRun: true });
+    const v = await page.evaluate(() => values());
+    return { r, rows: r.pages.flatMap((p) => p.fields), v, log: mock.log };
+  } finally { await page.close(); mock.server.close(); }
+}
+
+test('experience.json: "B.S." and a Field of Study the list has are chosen', async () => {
+  const { r, rows, v } = await school({ school: 'Test University', degree: 'B.S.', field: 'Mathematics' });
+  assert.equal(r.status, 'dry_run', r.reason + JSON.stringify(rows.filter((f) => f.status !== 'filled')));
+  assert.equal(v['edu-1-degree'], 'Bachelor of Science (B.S)');
+  assert.equal(v['edu-1-field'], 'Mathematics');
+  assert.deepEqual(r.review, []);
+});
+
+test('experience.json: a required Degree that "Bachelor\'s" does not settle is left unchosen and stops before Next', async () => {
+  const { r, rows, v, log } = await school({ school: 'Test University', degree: "Bachelor's", field: 'Mathematics' });
+  assert.equal(v['edu-1-degree'], '', 'no degree was chosen');
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /left for you to choose: Degree: no choice says your saved answer "Bachelor's"/);
+  assert.equal(log.steps.length, 0, 'Next was not pressed');
+  const row = rows.find((f) => /: Degree$/.test(f.question));
+  assert.deepEqual([row.status, row.saved, row.source, row.review], ['left', "Bachelor's", 'experience', true]);
+  assert.equal(v['edu-1-school'], 'Test University', 'the rest of the page was still filled');
+  assert.equal(v['edu-1-field'], 'Mathematics');
+  assert.deepEqual(r.review.map((x) => [x.question, x.saved, x.required]), [['Test University: Degree', "Bachelor's", true]]);
+});
+
+test('experience.json: "Computer Science" is not "Computer and Information Science": the site\'s own pick is taken back out and the field is listed for review', async () => {
+  const { r, rows, v } = await school({ school: 'Test University', degree: 'B.S.', field: 'Computer Science' });
+  assert.equal(v['edu-1-field'], '', 'Field of Study is blank again');
+  assert.equal(v['edu-1-degree'], 'Bachelor of Science (B.S)');
+  assert.equal(r.status, 'dry_run', `an optional blank does not stop the page: ${r.reason}`);
+  const row = rows.find((f) => /Field of Study$/.test(f.question));
+  assert.deepEqual([row.status, row.saved, row.required, row.review], ['left', 'Computer Science', false, true], JSON.stringify(row));
+  assert.match(row.reason, /Computer and Information Science/);
+  assert.deepEqual(r.review.map((x) => [x.question, x.saved, x.required]), [['Test University: Field of Study', 'Computer Science', false]]);
+});
+
+test('experience.json: an optional Degree left unchosen does not stop the page', async () => {
+  const { r, v } = await school({ school: 'Test University', degree: "Bachelor's", field: 'Mathematics' }, { optionalDegree: true });
+  assert.equal(v['edu-1-degree'], '');
+  assert.equal(r.status, 'dry_run', r.reason);
+  assert.deepEqual(r.review.map((x) => [x.question, x.required]), [['Test University: Degree', false]]);
+});
+
+test('experience.json: a Field of Study the page already shows is kept; it counts as filled only when it is the saved one', async () => {
+  const other = await school({ school: 'Test University', degree: 'B.S.', field: 'Computer Science' }, { shows: 'Computer and Information Science' });
+  assert.equal(other.v['edu-1-field'], 'Computer and Information Science', 'left as the page had it');
+  const row = other.rows.find((f) => /Field of Study$/.test(f.question));
+  assert.deepEqual([row.status, row.saved, row.review], ['left', 'Computer Science', true], JSON.stringify(row));
+  assert.match(row.reason, /already shows "Computer and Information Science", which is not your saved "Computer Science"/);
+  assert.equal(other.r.status, 'dry_run', other.r.reason);
+  const same = await school({ school: 'Test University', degree: 'B.S.', field: 'Mathematics' }, { shows: 'Mathematics' });
+  assert.equal(same.rows.find((f) => /Field of Study$/.test(f.question)).status, 'filled');
+  assert.deepEqual(same.r.review, []);
+});

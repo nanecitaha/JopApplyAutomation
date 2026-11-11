@@ -41,8 +41,10 @@ const date = (id, label, r = false) => `<div data-automation-id="formField-${id}
   <div id="${id}" name="${id}" role="group" data-automation-id="dateInputWrapper" aria-required="${r}">${['Month', 'Day', 'Year'].map((p) => `<input role="spinbutton" aria-label="${p}" data-automation-id="dateSection${p}-input" aria-required="${r}" size="4" value="">`).join('/')}</div></fieldset></div>`;
 const check = (id, label, r = false) => `<div data-automation-id="formField-${id}"><input id="${id}" type="checkbox" name="${id}" aria-required="${r}"><label for="${id}">${label}${req(r)}</label></div>`;
 // multi: like Workday's Skills, each pick is added to the list, and Enter takes the only match by itself.
-const multiselect = (id, label, options, r = false, multi = false) => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
-  <div data-automation-id="multiSelectContainer"><div data-automation-id="multiselectInputContainer"><input id="${id}" placeholder="Search" aria-required="${r}" autocomplete="off" data-uxi-widget-type="selectinput" ${multi ? 'data-multi="true" ' : ''}value="">
+// loose: like Workday's Field of Study, the search finds near wordings too (by the first word typed), and Enter takes
+// the only result by itself, whether or not it is what was typed.
+const multiselect = (id, label, options, r = false, multi = false, loose = false) => `<div data-automation-id="formField-${id}"><label for="${id}"><span>${label}${req(r)}</span></label>
+  <div data-automation-id="multiSelectContainer"><div data-automation-id="multiselectInputContainer"><input id="${id}" placeholder="Search" aria-required="${r}" autocomplete="off" data-uxi-widget-type="selectinput" ${multi ? 'data-multi="true" ' : ''}${loose ? 'data-loose="true" ' : ''}value="">
   <div data-automation-id="promptAriaInstruction" class="hidden">0 items selected</div></div><ul data-automation-id="selectedItemList" role="listbox" aria-label="items selected"></ul></div>
   <div data-automation-id="activeListContainer" role="listbox" class="popup hidden" data-for="${id}">${options.map((o) => typeof o === 'string'
     ? `<div role="option" data-automation-id="menuItem"><div data-automation-id="promptLeafNode">${o}</div></div>`
@@ -89,13 +91,15 @@ const PAGES = [
 const monthYear = (id, label, r = false) => `<div data-automation-id="formField-${id}"><fieldset><legend><label id="${id}-l"><span>${label}${req(r)}</span></label></legend>
   <div id="${id}" name="${id}" role="group" data-automation-id="dateInputWrapper" aria-required="${r}">${['Month', 'Year'].map((p) => `<input role="spinbutton" aria-label="${p}" data-automation-id="dateSection${p}-input" aria-required="${r}" size="4" value="">`).join('/')}</div></fieldset></div>`;
 const workBlock = (k) => `<div role="group" aria-labelledby="work-${k}-h"><h4 id="work-${k}-h">Work Experience ${k}</h4>${text(`work-${k}-title`, 'Job Title', true)}${text(`work-${k}-company`, 'Company', true)}${text(`work-${k}-location`, 'Location')}${check(`work-${k}-current`, 'I currently work here')}${monthYear(`work-${k}-from`, 'From', true)}${monthYear(`work-${k}-to`, 'To')}${area(`work-${k}-desc`, 'Role Description')}</div>`;
-const eduBlock = (k) => `<div role="group" aria-labelledby="edu-${k}-h"><h4 id="edu-${k}-h">Education ${k}</h4>${text(`edu-${k}-school`, 'School or University', true)}${dropdown(`edu-${k}-degree`, 'Degree', ['High School', "Bachelor's Degree", "Master's Degree"], true)}${text(`edu-${k}-field`, 'Field of Study')}</div>`;
+// A test can set the Degree list (window.SF_DEGREES) and make Field of Study a search list of its own (window.SF_FIELDS),
+// as on Workday sites that offer "Bachelor of Science (B.S)" and "Computer and Information Science".
+const eduBlock = (k) => `<div role="group" aria-labelledby="edu-${k}-h"><h4 id="edu-${k}-h">Education ${k}</h4>${text(`edu-${k}-school`, 'School or University', true)}${dropdown(`edu-${k}-degree`, 'Degree', globalThis.SF_DEGREES || ['High School', "Bachelor's Degree", "Master's Degree"], !globalThis.SF_DEGREE_OPTIONAL)}${globalThis.SF_FIELDS ? multiselect(`edu-${k}-field`, 'Field of Study', globalThis.SF_FIELDS, false, false, true) : text(`edu-${k}-field`, 'Field of Study')}</div>`;
 
 const script = (n, base = '') => `<script>
 const $ = (s, r = document) => r.querySelector(s);
 const workBlock = ${workBlock.toString()};
 const eduBlock = ${eduBlock.toString()};
-const text = ${text.toString()}, area = ${area.toString()}, check = ${check.toString()}, monthYear = ${monthYear.toString()}, dropdown = ${dropdown.toString()}, req = ${req.toString()};
+const text = ${text.toString()}, area = ${area.toString()}, check = ${check.toString()}, monthYear = ${monthYear.toString()}, dropdown = ${dropdown.toString()}, multiselect = ${multiselect.toString()}, req = ${req.toString()};
 function addWork() { const w = $('#work'); w.insertAdjacentHTML('beforeend', workBlock(w.children.length + 1)); bind(w.lastElementChild); $('[aria-label="Add Work Experience"]').textContent = 'Add Another'; }
 function addEdu() { const e = $('#edu'); e.insertAdjacentHTML('beforeend', eduBlock(e.children.length + 1)); bind(e.lastElementChild); $('[aria-label="Add Education"]').textContent = 'Add Another'; }
 // Like Workday: changing "I currently work here" redraws the whole job box. Every field becomes a new element (so
@@ -121,6 +125,7 @@ function bindCurrent(root) {
 document.addEventListener('DOMContentLoaded', () => bindCurrent(document));
 function bind(root) {
   bindCurrent(root);
+  bindSearch(root);
   root.querySelectorAll('button[aria-haspopup=listbox]').forEach((b) => {
     const pop = $('ul[data-for="' + b.id + '"]');
     b.onclick = () => pop.classList.toggle('hidden');
@@ -137,16 +142,19 @@ document.querySelectorAll('button[aria-haspopup=listbox]').forEach((b) => {
   b.onclick = () => pop.classList.toggle('hidden');
   pop.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => { const v = o.textContent === 'Select One' ? '' : o.textContent; b.textContent = o.textContent; b.dataset.value = v; pop.classList.add('hidden'); });
 });
-document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((inp) => {
+function bindSearch(root) { root.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((inp) => {
   const pop = $('[data-automation-id=activeListContainer][data-for="' + inp.id + '"]');
   const chosen = inp.closest('[data-automation-id=multiSelectContainer]').querySelector('[data-automation-id=selectedItemList]');
-  const filter = () => pop.querySelectorAll('[role=option]').forEach((o) => o.style.display = !inp.value || o.textContent.toLowerCase().includes(inp.value.toLowerCase()) ? '' : 'none');
+  const found = (o) => { const t = o.textContent.toLowerCase(), v = inp.value.toLowerCase(); return !v || t.includes(v) || (inp.dataset.loose && t.includes(v.split(' ')[0])); };
+  const filter = () => pop.querySelectorAll('[role=option]').forEach((o) => o.style.display = found(o) ? '' : 'none');
   inp.onclick = () => { pop.classList.remove('hidden'); filter(); };
   inp.oninput = () => { pop.classList.remove('hidden'); filter(); };
   inp.onkeydown = (e) => { if (e.key === 'Enter') { pop.classList.remove('hidden'); filter();
     const shown = [...pop.querySelectorAll('[role=option]')].filter((o) => o.style.display !== 'none');
     // Like Workday's Skills: Enter takes the top (highlighted) result, right or wrong.
-    if (inp.dataset.multi && shown.length) pick(shown[0]); } };
+    if (inp.dataset.multi && shown.length) pick(shown[0]);
+    // Like Workday's Field of Study: Enter takes the only result by itself.
+    if (inp.dataset.loose && shown.length === 1) pick(shown[0]); } };
   // A category (Workday's promptParentNode) swaps the list for its own entries.
   const pick = (o) => {
     if (o.dataset.children) {
@@ -159,7 +167,8 @@ document.querySelectorAll('[data-uxi-widget-type=selectinput]').forEach((inp) =>
     inp.value = ''; pop.classList.add('hidden');
   };
   pop.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => pick(o));
-});
+}); }
+bindSearch(document);
 document.querySelectorAll('[data-automation-id=dateInputWrapper]').forEach((w) => {
   const parts = [...w.querySelectorAll('input')];
   parts.forEach((p, i) => p.oninput = () => { if (p.value.length >= (i === 2 ? 4 : 2) && parts[i + 1]) parts[i + 1].focus(); });

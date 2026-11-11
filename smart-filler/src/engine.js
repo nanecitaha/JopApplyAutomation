@@ -3,9 +3,9 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, fieldEvidence, isOptOut, isProtected, savedOption, vetRepair } from './recovery.js';
+import { ACTION_FOR, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
-import { acceptOption, bankAnswer, choiceOf, isConsent } from './answers.js';
+import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const NEXT = /^(next|continue|save (and|&) continue|save and next)$/i;
@@ -98,23 +98,28 @@ let tracer = () => {};
 // refind: how the caller finds this field again (a job box knows its own heading), when it has a better way.
 // Every fill that failed, kept until a later fill of the same field checks out: Next and Submit look at this list,
 // not only at the page, because a failed upload or a field lost in a redraw can look fine on the page.
-// key -> { question, kind, required, locate: how to find the field now, reason }
+// key -> { question, kind, required, locate: how to find the field now, reason, code, choice, saved }
+// code 'no_match': a choice the filler never made, because no offered option says the saved answer (resolveChoice). The
+// field was left as it was. Required, it stops Next like any failure; optional and empty, it is only reported.
 const unresolved = new Map();
 // Fields a repair fixed on this page: in-page id -> { value: the verified value, signal: the flag the repair was
 // answering } (see waiting in blockersOf).
 const repaired = new Map();
-async function put(page, field, answer, hints = [], alts = [], { refind = null, key = null } = {}) {
+// choice: for a choice field, what else may be chosen for this question (resolveChoice: alternates, hints, listed).
+async function put(page, field, answer, choice = {}, { refind = null, key = null } = {}) {
   tracer(field.question);
   const k = key || `${field.kind}|${field.question}`;
   const locate = refind || (() => current(page, field));
-  const fail = (reason) => { unresolved.set(k, { question: field.question, kind: field.kind, required: !!field.required, locate, reason }); return false; };
+  const fail = (reason, code = '') => { unresolved.set(k, { question: field.question, kind: field.kind, required: !!field.required, locate, reason, code, choice, saved: String(answer) }); return false; };
   let target = field;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const expect = await operate(page, target, answer, hints, alts).catch(() => false);
+    const expect = await operate(page, target, answer, choice).catch(() => false);
+    // No option says the answer: nothing was chosen, and trying again would find the same options.
+    if (expect && expect.unresolved) return fail(expect.unresolved, 'no_match');
     if (!expect) return fail('the answer could not be put in');
     await sleep(attempt ? 700 : 120);
     const now = await locate().catch(() => null);
-    if (now && holds(field.kind, now.value, answer, { hints, alts, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
+    if (now && holds(field.kind, now.value, answer, { hints: choice.hints, alts: choice.alternates, listed: choice.listed, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
       unresolved.delete(k);
       return true;
     }
@@ -123,6 +128,12 @@ async function put(page, field, answer, hints = [], alts = [], { refind = null, 
   }
   return fail('the page did not keep the answer');
 }
+
+// Why the last put of this field chose nothing, when that is the reason it failed (see 'no_match' above).
+const unchosen = (key) => { const u = unresolved.get(key); return u && u.code === 'no_match' ? u : null; };
+// The report row for such a field: left as it was, with the saved answer and the reason, for the review list.
+const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved.slice(0, 80), source, status: 'left', reason: `Not chosen: ${u.reason}.`, required: field.required, review: true,
+  kind: field.kind, options: (field.options || []).slice(0, 30) });
 
 // Error text on the page, sorted by owner. A field owns an alert its aria-describedby points at, and any alert inside its
 // own Workday form field box. What no field owns is a page error (a banner). Runs inside the page.
@@ -157,6 +168,7 @@ function errorsOnPage(ids) {
 // Every reason the page can't be sent on, one list for recovery, Next and Submit. Each entry has a stable code:
 //   required_empty  a required field with nothing in it
 //   not_kept        a fill the page didn't keep, and the field shows something (or is required)
+//   no_match        a choice left unmade because no offered option says the saved answer, and the field is required (or shows something)
 //   not_found       a failed field that can't be found again after a redraw
 //   upload_failed   the resume never showed as uploaded
 //   invalid         the page marks the field invalid (aria-invalid)
@@ -186,7 +198,7 @@ async function blockersOf(page, state = null) {
     const now = await u.locate().catch(() => null);
     if (u.kind === 'file') { list.push({ code: 'upload_failed', id: now?.id, question: u.question, kind: 'file', shows: '', why: u.reason }); if (now) seen.add(now.id); continue; }
     if (!now) { list.push({ code: 'not_found', question: u.question, kind: u.kind, shows: '', why: u.reason }); continue; }
-    if (u.required || now.value) add('not_kept', { ...now, question: u.question }, u.reason);
+    if (u.required || now.value) add(u.code || 'not_kept', { ...now, question: u.question }, u.reason);
   }
   for (const f of state.fields) {
     if (seen.has(f.id)) continue;
@@ -218,6 +230,7 @@ function describe(label, list) {
   const of = (...codes) => list.filter((b) => codes.includes(b.code));
   if (of('unreadable').length) parts.push('the page could not be read');
   if (of('required_empty').length) parts.push(`required field(s) left for you: ${of('required_empty').map(q).join('; ')}`);
+  if (of('no_match').length) parts.push(`left for you to choose: ${of('no_match').map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
   const bad = of('not_kept', 'not_found', 'upload_failed');
   if (bad.length) parts.push(`these didn't take the answer given: ${bad.map((b) => `${q(b)}${b.shows ? ` (shows "${b.shows.slice(0, 40)}")` : ''}: ${b.why}`).join('; ')}`);
   const flagged = of('invalid', 'field_error');
@@ -244,7 +257,7 @@ const squash1 = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
 
 // Whether a field's value (as the page reader reads it) is what was put in.
 // expect: what the fill did, when it knows: { picked: [option labels clicked] } or { checked: true/false }.
-export function holds(kind, value, answer, { hints = [], alts = [], expect = null, question = '', type = '', maxLength = 0 } = {}) {
+export function holds(kind, value, answer, { hints = [], alts = [], listed = false, expect = null, question = '', type = '', maxLength = 0 } = {}) {
   const v = squash1(value);
   const want = squash1(answer);
   const digits = (x) => x.replace(/\D/g, '');
@@ -284,15 +297,18 @@ export function holds(kind, value, answer, { hints = [], alts = [], expect = nul
       const shown = String(value).split(/\s*;\s*/).map(squash1).filter(Boolean);
       // Every option the fill clicked is what the field now shows.
       if (expect?.picked?.length) return expect.picked.every((p) => shown.includes(squash1(p)));
-      return shown.some((part) => choiceOf([part], answer, hints, alts) === 0);
+      return shown.some((part) => String(answer).split(/\s*;\s*/).some((a) => resolveChoice([part], a, { question }, { hints, alternates: alts, listed }).ok));
     }
     default:
       return true;
   }
 }
 
-async function operate(page, field, answer, hints = [], alts = []) {
+// Choice fields return { picked: [labels] }, or { unresolved: why } when no offered option says the answer
+// (resolveChoice): then nothing is chosen and the field is left as it was.
+async function operate(page, field, answer, choice = {}) {
   const el = at(page, field.id);
+  const choose = (options, said) => resolveChoice(options, said, field, choice);
   switch (field.kind) {
     case 'text':
     case 'textarea':
@@ -301,10 +317,10 @@ async function operate(page, field, answer, hints = [], alts = []) {
       await el.blur().catch(() => {});
       return {};
     case 'select': {
-      const i = choiceOf(field.options, answer, hints, alts);
-      if (i < 0) return false;
-      await el.selectOption({ label: field.options[i] });
-      return { picked: [field.options[i]] };
+      const c = choose(field.options, answer);
+      if (!c.ok) return { unresolved: c.reason };
+      await el.selectOption({ label: c.label });
+      return { picked: [c.label] };
     }
     case 'checkbox': {
       // Yes ticks it; anything else leaves it unticked (a box ticked by itself is unticked).
@@ -336,58 +352,77 @@ async function operate(page, field, answer, hints = [], alts = []) {
     }
     case 'radio':
     case 'checkgroup': {
+      // Every part of the answer is settled before any box is ticked: a group is never left half filled. An answer
+      // that is one of the options as it stands (a label with a ";" in it) is that option, not a list of parts.
+      const parts = choose(field.options, answer).ok ? [String(answer)] : String(answer).split(/\s*;\s*/).filter(Boolean);
       const picked = [];
-      for (const part of String(answer).split(/\s*;\s*/)) {
-        const i = choiceOf(field.options, part, hints, alts);
-        if (i < 0) return false;
-        if (!await tick(page, field.ids[i], field.options[i])) return false;
-        picked.push(field.options[i]);
-        if (field.kind === 'radio') break;
+      for (const part of field.kind === 'radio' ? parts.slice(0, 1) : parts) {
+        const c = choose(field.options, part);
+        if (!c.ok) return { unresolved: c.reason };
+        picked.push(c.label);
       }
-      return { picked };
+      for (const label of picked) if (!await tick(page, field.ids[field.options.indexOf(label)], label)) return false;
+      return picked.length ? { picked } : false;
     }
     case 'listbox': {
       const options = await openOptions(page, field);
-      const i = choiceOf(options.map((o) => o.label), answer, hints, alts);
-      if (i < 0) { await closePopup(page); return false; }
-      await at(page, options[i].id).click();
+      const c = choose(options.map((o) => o.label), answer);
+      if (!c.ok) { await closePopup(page); return { unresolved: c.reason }; }
+      await at(page, options.find((o) => o.label === c.label).id).click();
       await sleep(300);
-      return { picked: [options[i].label] };
+      return { picked: [c.label] };
     }
     case 'multiselect': {
-      // Type to search, like a person would; if that finds nothing that fits, look through the whole list.
-      for (const typed of [String(answer).split(/\s*;\s*/)[0], '']) {
-        await el.click();
-        await el.fill(typed);
-        if (typed) await el.press('Enter');
-        await sleep(600);
-        // Workday picks the only search match on Enter by itself: it has to be the answer.
-        const auto = typed ? (await chosenIn(page, field)).split(/\s*;\s*/).filter(Boolean) : [];
-        if (auto.length) { await closePopup(page); return auto.some((x) => choiceOf([x], answer, hints, alts) === 0) ? { picked: auto } : false; }
-        let options = [];
-        for (let i = 0; i < 15 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
-        let i = choiceOf(options.map((o) => o.label), answer, hints, alts);
-        if (i < 0) continue;
-        await at(page, options[i].id).click();
-        await sleep(400);
-        // A category ("Job Sites") opens its own list: choose again inside it.
-        const inner = await page.evaluate(readOpenOptions);
-        if (options[i].parent && inner.length) {
-          i = choiceOf(inner.map((o) => o.label), answer, hints, alts);
-          // Inside a category that fits ("Job Sites"), any entry is true when alternatives were given.
-          if (i < 0 && alts.length) i = 0;
-          if (i < 0) { await closePopup(page); return false; }
-          await at(page, inner[i].id).click();
+      const said = String(answer).split(/\s*;\s*/)[0];
+      const had = (await chosenIn(page, field).catch(() => '')).split(/\s*;\s*/).filter(Boolean);
+      let why = '';
+      // Type to search, like a person would; if that finds nothing that says the answer, look through the whole list.
+      for (const typed of [said, '']) {
+        try {
+          await el.click();
+          await el.fill(typed);
+          if (typed) await el.press('Enter');
+          await sleep(600);
+          // Workday picks the only search match on Enter by itself: it has to say the answer. One that doesn't
+          // ("Computer and Information Science" for "Computer Science") is taken back out, so the field is as it was.
+          const auto = typed ? (await chosenIn(page, field)).split(/\s*;\s*/).filter((x) => x && !had.includes(x)) : [];
+          if (auto.length) {
+            await closePopup(page);
+            const c = choose(auto, said);
+            if (c.ok) return { picked: [c.label] };
+            why = `the site's own search picked "${auto.join('; ').slice(0, 60)}", which is not your saved answer "${said.slice(0, 40)}"; it was taken back out`;
+            await removePills(page, field, auto);
+            continue;
+          }
+          let options = [];
+          for (let i = 0; i < 15 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
+          const c = choose(options.map((o) => o.label), said);
+          if (!c.ok) { if (!why || c.near.length) why = c.reason; continue; }
+          const top = options.find((o) => o.label === c.label);
+          await at(page, top.id).click();
           await sleep(400);
+          // A category ("Job Sites") opens its own list: choose again inside it, by the same rule. The category only
+          // says where to look; an entry is chosen only when it says the answer.
+          const inner = await page.evaluate(readOpenOptions);
+          if (top.parent && inner.length) {
+            const d = choose(inner.map((o) => o.label), said);
+            if (!d.ok) { why = `inside "${top.label.slice(0, 40)}", ${d.reason}`; break; }
+            await at(page, inner.find((o) => o.label === d.label).id).click();
+            await sleep(400);
+            await closePopup(page);
+            return { picked: [d.label] };
+          }
           await closePopup(page);
-          return { picked: [inner[i].label] };
+          return { picked: [c.label] };
+        } catch (e) {
+          // After a pick was taken back out the search box can be slow to return: what was found so far stands.
+          if (!why) throw e;
+          break;
         }
-        await closePopup(page);
-        return { picked: [options[i].label] };
       }
       await el.fill('').catch(() => {});
       await closePopup(page);
-      return false;
+      return { unresolved: why || `no choice says your saved answer "${said.slice(0, 40)}"` };
     }
     default:
       return false;
@@ -465,7 +500,11 @@ async function fillPage(page, state, ctx) {
       // "How did you hear": once a list made us pick something other than the saved answer (no Indeed, so LinkedIn),
       // give that same answer everywhere else in this application.
       if (alternates && ctx.heard) { answer = ctx.heard; alternates = [ctx.heard, ...alternates]; }
-      const ok = await put(page, field, answer, a.hints, alternates).catch(() => false);
+      const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed }).catch(() => false);
+      // No option says the saved answer: the field is as it was, and the row says why. Required, it stops Next (the
+      // blocker list has it); optional, it stays blank and is listed for review.
+      const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
+      if (none) { done.push(leftUnchosen(field.question, field, a.source, none)); continue; }
       // Record what the page actually shows, which for a list can be an alternate.
       const shown = ok && ['listbox', 'multiselect', 'select'].includes(field.kind) ? await shownValue(page, field).catch(() => '') : '';
       if (alternates && shown && !ctx.heard) ctx.heard = shown;
@@ -491,7 +530,8 @@ async function fillPage(page, state, ctx) {
       const a = answers[field.id];
       if (!a || a.status !== 'answered') { done.push({ question: field.question, status: 'unknown', reason: a ? a.reason : 'No AI answer.', required: field.required, kind: field.kind, options: field.options || [] }); continue; }
       const ok = await put(page, field, a.answer).catch(() => false);
-      done.push({ question: field.question, answer: a.answer, source: 'ai', status: ok ? 'filled' : 'failed', required: field.required });
+      const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
+      done.push(none ? leftUnchosen(field.question, field, 'ai', none) : { question: field.question, answer: a.answer, source: 'ai', status: ok ? 'filled' : 'failed', required: field.required });
     }
   } else {
     for (const field of forAi) done.push({ question: field.question, status: 'unknown', reason: ctx.ai ? '' : 'The AI is off.', required: field.required });
@@ -614,9 +654,6 @@ const SCHOOL_PARTS = [
   ['gpa', /gpa|grade average|overall result/i], ['from', /^from|first year|start/i], ['to', /^to$|^to\b|last year|end|graduat/i],
 ];
 const ENTRY_PARTS = [...WORK_PARTS, ...SCHOOL_PARTS].filter(([part]) => part !== 'location');
-const DEGREE_NAMES = { bachelor: ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's", 'Bachelor of Science', 'Bachelors', 'BS', 'B.S.', 'Undergraduate'],
-  master: ["Master's Degree", 'Masters Degree', "Master's", 'Master of Science', 'Masters', 'MS', 'M.S.'] };
-
 // The headings sites use for the two sections ("Add a Job" on Buildertrend).
 const WORK_TITLES = ['Work Experience', 'Add a Job', 'Employment History', 'Employment', 'Experience', 'Jobs', 'Work History'];
 const SCHOOL_TITLES = ['Education', 'Add Education', 'Schools', 'Education History'];
@@ -691,18 +728,28 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
         done.push({ question: `${name}: ${field.question}`, status: 'left', reason: 'Not in experience.json.', required: field.required });
         continue;
       }
-      const alts = part === 'degree' ? DEGREE_NAMES[/master/i.test(answer) ? 'master' : 'bachelor'] : [];
+      // A degree's other names ("B.S." is "Bachelor of Science"); every other choice here takes the saved words.
+      const choice = part === 'degree' ? { alternates: degreeNames(answer) } : {};
       // A search list (Field of Study) that already shows a choice keeps it: Workday hides its search box once one is
-      // picked, and typing again would add a second one. The site's nearest wording ("Computer and Information
-      // Science" for "Computer Science") counts as filled.
+      // picked, and typing again would add a second one. It counts as filled only when it says the saved value; a
+      // nearby wording ("Computer and Information Science" for "Computer Science") is left as it is and listed for
+      // review.
       if (field.kind === 'multiselect' && field.value) {
-        done.push({ question: `${name}: ${field.question}`, answer: String(field.value).slice(0, 80), source: 'experience', status: 'filled', reason: 'Already chosen on the page.', required: field.required });
+        const same = resolveChoice(String(field.value).split(/\s*;\s*/), answer, field, choice).ok;
+        done.push(same ? { question: `${name}: ${field.question}`, answer: String(field.value).slice(0, 80), source: 'experience', status: 'filled', reason: 'Already chosen on the page.', required: field.required }
+          : { question: `${name}: ${field.question}`, saved: String(answer).slice(0, 80), source: 'experience', status: 'left', required: field.required, review: true,
+            reason: `The page already shows "${String(field.value).slice(0, 60)}", which is not your saved "${String(answer).slice(0, 40)}"; it was left as it is.` });
         continue;
       }
       if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
       // Checked in this box: "From" is in every job box, so only the box's own heading says which one it is.
       const refind = async () => (await find()).find((x) => x.part === part && x.question === field.question) || null;
-      const ok = await put(page, field, answer, [], alts, { refind, key: `${label}|${part}|${field.question}` }).catch(() => false);
+      const key = `${label}|${part}|${field.question}`;
+      const ok = await put(page, field, answer, choice, { refind, key }).catch(() => false);
+      // A list with no option that says the saved value (a Degree list of "Bachelor of Science", "Bachelor of Arts"
+      // for a saved "Bachelor's"): nothing is chosen. A required one stops Next through the blocker list.
+      const none = ok ? null : unchosen(key);
+      if (none) { done.push(leftUnchosen(`${name}: ${field.question}`, field, 'experience', none)); continue; }
       done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : (parts === SCHOOL_PARTS && !field.required ? 'left' : 'failed'), ...(ok ? {} : { reason: 'Could not fill the saved experience value; review this field.' }), required: field.required });
     }
   }
@@ -852,7 +899,7 @@ async function identityOf(field) {
   for (const [key, u] of unresolved) {
     if (u.kind !== field.kind) continue;
     const now = await u.locate().catch(() => null);
-    if (now && now.id === field.id) return { key, refind: u.locate };
+    if (now && now.id === field.id) return { key, refind: u.locate, code: u.code || '', choice: u.choice || {} };
   }
   return {};
 }
@@ -867,19 +914,25 @@ async function recoverFields(page, state, ctx, filled) {
   // fill left empty doesn't block, but is still worth repairing (a salary box that refused the saved range).
   const { list } = await blockersOf(page, state);
   const ids = new Set(stopsNext(list).map((b) => b.id).filter(Boolean));
+  // Not a failed fill: an optional choice left blank because no option said the saved answer. It blocks nothing and
+  // there is nothing to repair; it is in the run's review list.
   const candidates = [];
-  for (const f of state.fields) if (ids.has(f.id) || (await identityOf(f)).key) candidates.push(f);
+  for (const f of state.fields) { const known = await identityOf(f); if (ids.has(f.id) || (known.key && known.code !== 'no_match')) candidates.push(f); }
   // The recovery report: every field recovery looked at, with the blocker that brought it here, by its job or school
   // box when it's in one.
   placeFields(state.fields, await boxLabels(page).catch(() => ({})));
+  const skip = (field, why) => { const e = journal(ctx, field); if (!e.attempts.length) { e.eligible = false; e.ineligible = why; } else e.stopped = why; };
+  const open = [];
   for (const f of candidates) {
     const e = journal(ctx, f);
     const b = list.find((x) => x.id === f.id);
     e.blocker = b ? { code: b.code, why: b.why } : e.blocker || { code: 'not_kept', why: 'an earlier fill did not stay' };
+    // A repair goes through the same rule as the fill (vetRepair calls resolveChoice), so it could only be refused.
+    if (b?.code === 'no_match') skip(f, 'no offered choice says your saved answer, and the AI may not choose another');
+    else open.push(f);
   }
-  const skip = (field, why) => { const e = journal(ctx, field); if (!e.attempts.length) { e.eligible = false; e.ineligible = why; } else e.stopped = why; };
-  if (!ctx.repair) { for (const f of candidates) skip(f, 'AI repair is off for this run'); return record; }
-  for (const [i, field] of candidates.entries()) {
+  if (!ctx.repair) { for (const f of open) skip(f, 'AI repair is off for this run'); return record; }
+  for (const [i, field] of open.entries()) {
     if (i >= 6) { skip(field, 'more than six fields needed repair on this page'); continue; }
     if (M_SENSITIVE(field.question)) { skip(field, 'a private ID field is never sent to the AI'); continue; }
     if (!ACTION_FOR[field.kind]) { skip(field, `a ${field.kind} field is never repaired`); continue; }
@@ -908,7 +961,10 @@ async function recoverFields(page, state, ctx, filled) {
       const now = await current(page, field).catch(() => null);
       if (now && (now.kind === 'listbox' || now.kind === 'multiselect')) now.options = await optionsOf(page, now);
       const guard = now && isProtected({ ...now, options: now.options || field.options }) ? protectedChoice(now, ctx.bank) : null;
-      const verdict = vetRepair(action, now, { target: field.id, original, guard });
+      // The same other answers the normal fill had for this question (a failed fill remembers its own; else the bank's).
+      const known = now ? await identityOf(now) : {};
+      const choice = known.key ? known.choice : saved && !saved.skip ? { hints: saved.hints, alternates: saved.alternates, listed: saved.listed } : {};
+      const verdict = vetRepair(action, now, { target: field.id, original, guard, choice });
       // What the AI sent is kept only once it passed the checks (then it is a page option or the saved answer,
       // reshaped). A refused reply leaves its action kind and the reason, never its content.
       const attempt = { action: ['fill', 'select', 'check', 'set', 'stop'].includes(action?.action) ? action.action : 'other' };
@@ -926,7 +982,7 @@ async function recoverFields(page, state, ctx, filled) {
       record.attempted++;
       // The flag this repair answers, read before it: only that same flag can be a leftover afterwards.
       const signal = signalOf(list.find((b) => b.id === field.id));
-      const ok = await put(page, now, verdict.value, [], [], await identityOf(now)).catch(() => false);
+      const ok = await put(page, now, verdict.value, {}, await identityOf(now)).catch(() => false);
       filled.push({ question: field.question, answer: verdict.value, source: 'ai-repair', action: verdict.action, status: ok ? 'filled' : 'failed', required: field.required });
       attempt.verified = !!ok;
       if (!ok) attempt.reason = unresolved.get((await identityOf(now)).key)?.reason || 'the page did not keep it';
@@ -971,6 +1027,7 @@ function todo(b, e) {
   const base = {
     required_empty: `Fill in ${q}: it's required and nothing is in it.`,
     not_kept: `Check ${q}: the page didn't keep the answer${b.shows ? ` and shows "${b.shows.slice(0, 40)}"` : ''}. Set it by hand.`,
+    no_match: `Choose ${q} yourself: ${String(b.why).slice(0, 200)}. To have it filled next time, save the site's own wording as your answer.`,
     not_found: `Find ${q} on the page and check it: it was redrawn and couldn't be found again.`,
     upload_failed: `Upload your resume in ${q || 'the resume box'} by hand: the site never showed it as uploaded.`,
     invalid: `Fix ${q}: the site says "${String(b.why).slice(0, 100)}".`,
@@ -1021,7 +1078,9 @@ function protectedChoice(field, bank) {
   }
   if (!ACTION_FOR[field.kind] || ACTION_FOR[field.kind] === 'fill') return answer ? { label: answer } : { reason: 'no saved answer for this question; review it' };
   const options = field.options || [];
-  const one = savedOption(options, answer, field);
+  // The same rule as the normal fill (resolveChoice). A group of boxes keeps its own, stricter one: exactly one box
+  // that says the saved answer (savedOption).
+  const one = field.kind === 'checkgroup' ? savedOption(options, answer, field) : (resolveChoice(options, answer, field).label || null);
   if (one) return { label: one };
   if (!answer || field.kind === 'checkgroup') {
     const yes = options.filter((o) => { const b = bankAnswer({ question: o, kind: 'checkbox', options: [] }, bank); return b && !b.skip && b.kind === 'exact' && YES.test(String(b.answer).trim()); });
@@ -1098,7 +1157,11 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   const pages = [];
   // blockers: what still stood in the way the last time the page was checked (codes in blockersOf), for the report.
   // recovery / needsYou: the recovery report (see recoveryReport).
-  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status) });
+  // review: every choice left as it was because no offered option said the saved answer (see resolveChoice), with the
+  // saved answer and why. A required one also stopped the run (it is in blockers and needsYou); an optional one was
+  // left blank for you to look at on Review. Each needs a more specific saved answer to be filled next time.
+  const reviewOf = () => pages.flatMap((p) => p.fields.filter((f) => f.review).map((f) => ({ page: p.step, question: f.question, saved: f.saved, required: !!f.required, reason: f.reason })));
+  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf() });
   let stuck = 0;
   let signIns = 0;
   let reloads = 0;

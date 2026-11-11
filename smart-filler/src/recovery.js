@@ -57,7 +57,16 @@ const plain = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '
 // a country in parentheses changes the answer, so it stays.
 const IDENTITY = /\b(race|racial|ethnic|hispanic|latin[oax]|gender|sex|veteran|disabilit|disabled)/i;
 const DISPLAY = /\s*\((united states of america|usa|us)\)\s*$/i;
-const shown = (option, field) => (IDENTITY.test(`${field?.question || ''}`) || IDENTITY.test(option) ? String(option).replace(DISPLAY, '') : String(option));
+// A dial code after a country name ("United States of America (+1)", "Canada+1") is how phone lists label a country:
+// only where the question is about a country or a phone, and never when the code is all there is.
+const DIAL_Q = /\b(country|phone|mobile|telephone|dial(ing)?|calling)\b/i;
+const DIAL = /\s*\(?\+\d{1,4}\)?\s*$/;
+const shown = (option, field) => {
+  let s = String(option);
+  if (IDENTITY.test(`${field?.question || ''}`) || IDENTITY.test(s)) s = s.replace(DISPLAY, '');
+  if (DIAL_Q.test(`${field?.question || ''}`) && s.replace(DIAL, '').trim()) s = s.replace(DIAL, '');
+  return s;
+};
 
 export const isOptOut = (s, field = null) => OPT_OUTS.has(plain(shown(s, field)));
 
@@ -86,6 +95,47 @@ export function savedOption(options, answer, field = null) {
   if (!answer) return null;
   const hits = options.filter((o) => sameAnswer(o, answer, field));
   return hits.length === 1 ? hits[0] : null;
+}
+
+// ---- Choosing an option: one rule, for the normal fill and for AI repairs alike ---------------------------------------
+// A site takes any option without complaint, so a wrong choice is never caught later: it has to be right before the
+// click. An option is chosen only when it says the answer:
+//   1. the same words (case, punctuation and a site's display label aside), or
+//   2. an approved equal form of the whole answer (sameAnswer: Yes/Y, US/United States of America, CA/California, one
+//      complete opt-out phrase for another),
+// and it is the only option that does. Exact words come first, so "Not declared" picks "Not declared" even where
+// "Prefer not to say" is offered too; two options that only an equal form reaches are a tie, and nothing is chosen.
+// A question can come with its own other answers, tried in order after the saved one:
+//   alternates  explicit, for this question: the job sources that are all true for "How did you hear about us?", the
+//               names of one degree ("B.S.", "Bachelor of Science")
+//   listed      for those source lists only: an option that lists several answers ("Indeed/Glassdoor") says each one
+// Protected questions (PROTECTED: identity, legal status, consent) take the saved answer itself and nothing else.
+// What never chooses: words in common, an option that starts with or contains the answer, a bare Yes for an option that
+// says more ("Yes" is not "Yes (requires sponsorship)"), or a broad hint. Hints and look-alikes only name what was seen,
+// in the reason.
+// Returns { ok: true, label, via: 'saved' | 'alternate' } or { ok: false, reason, near: [look-alike options] }.
+const exactly = (option, answer, field) => plain(shown(option, field)) === plain(shown(answer, field));
+const listsIt = (option, answer, field) => { const parts = String(option).split(/\s*(?:\/|,|;|&|\bor\b|\band\b)\s*/i).filter((x) => x.trim()); return parts.length > 1 && parts.some((part) => exactly(part, answer, field)); };
+const within = (a, b) => !!a && !!b && ` ${a} `.includes(` ${b} `);
+export function resolveChoice(options, answer, field = null, { alternates = [], hints = [], listed = false } = {}) {
+  const offered = [...new Set((options || []).map((o) => String(o)).filter((o) => o.trim()))];
+  const said = String(answer ?? '').trim();
+  const no = (reason, near = []) => ({ ok: false, reason, near });
+  if (!said) return no('there is no saved answer to choose');
+  if (!offered.length) return no('the field offered no choices');
+  const q = { ...(field || {}), options: offered };
+  const guarded = isProtected(q);
+  const forms = guarded ? [said] : [...new Set([said, ...(alternates || []).map((x) => String(x).trim()).filter(Boolean)])];
+  for (const form of forms) {
+    for (const says of [exactly, sameAnswer, ...(listed && !guarded ? [listsIt] : [])]) {
+      const hits = offered.filter((o) => says(o, form, q));
+      if (hits.length === 1) return { ok: true, label: hits[0], via: form === said ? 'saved' : 'alternate' };
+      if (hits.length > 1) return no(`${hits.length} choices say "${form.slice(0, 40)}" (${hits.slice(0, 3).map((h) => `"${h.slice(0, 40)}"`).join(', ')}), and only one can be yours`, hits.slice(0, 3));
+    }
+  }
+  const a = plain(said);
+  const near = offered.filter((o) => { const p = plain(o); return within(p, a) || within(a, p) || (hints || []).some((h) => within(p, plain(h))); }).slice(0, 3);
+  return no(`no choice says your saved answer "${said.slice(0, 40)}"${near.length ? ` (the nearest, ${near.map((n) => `"${n.slice(0, 50)}"`).join(', ')}, ${near.length > 1 ? 'say' : 'says'} something else)` : ''}`, near);
 }
 
 // Numbers as written, thousands separators joined, with a sign only when it is one ("-5", not the dash in "100-120").
@@ -170,8 +220,9 @@ export function preserves(original, value, field = null) {
 //   target  the field id the AI was asked about
 //   original the saved answer (or the answer the AI already gave through its own checks) to adapt
 //   guard   for a protected question: { label } the one choice the saved answer allows, or { reason } why there is none
+//   choice  what the normal fill was given for this question (resolveChoice: alternates, hints, listed)
 // Returns { ok: true, action, value } or { ok: false, reason }.
-export function vetRepair(action, field, { target, original = '', guard = null } = {}) {
+export function vetRepair(action, field, { target, original = '', guard = null, choice = {} } = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!action || typeof action !== 'object') return no('no action came back');
   // Reasons never quote what the AI sent (it can be anything): only the page's own options and the saved answer.
@@ -204,10 +255,11 @@ export function vetRepair(action, field, { target, original = '', guard = null }
       if (labels.length !== 1 || labels[0] !== guard.label) return no(`only your saved answer ("${guard.label.slice(0, 60)}") can be chosen here`);
       return { ok: true, action: act, value: labels.join('; ') };
     }
-    // An option being on the page only says it can be chosen. It must also say the saved answer: the same words or an
-    // approved equal form (sameAnswer), and for a single choice the only option that does.
+    // An option being on the page only says it can be chosen. It must also be the one the normal fill would choose for
+    // the saved answer (resolveChoice): the AI can find the way to pick it, never another answer.
     if (!many) {
-      if (savedOption(offered, original, field) !== labels[0]) return no(`"${labels[0].slice(0, 60)}" isn't your saved answer ("${String(original).slice(0, 40)}")`);
+      const mine = resolveChoice(offered, original, field, choice);
+      if (!mine.ok || mine.label !== labels[0]) return no(`"${labels[0].slice(0, 60)}" isn't your saved answer ("${String(original).slice(0, 40)}")`);
     } else {
       const parts = [original, ...String(original).split(/\s*[;,]\s*|\s+and\s+/)].filter(Boolean);
       const stray = labels.find((l) => !parts.some((part) => sameAnswer(l, part, field)));

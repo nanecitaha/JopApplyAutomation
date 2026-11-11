@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { resolveChoice } from './recovery.js';
 
 // The same matching rules as the extension filler, so an answer means the same thing in both.
 const require = createRequire(import.meta.url);
@@ -33,12 +34,15 @@ export function bankAnswer(field, entries) {
   if (SOURCE_Q.test(q)) {
     const saved = Object.values(entries).find((e) => e.id === 'how_heard')?.answer || M.matchQuestion(q, entries, THRESHOLD)?.entry.answer || '';
     const alternates = [...new Set([saved, ...SOURCES].filter(Boolean))];
-    return { answer: alternates[0], alternates, source: 'bank', kind: 'exact', matched: 'How did you hear about us?' };
+    // listed: in a list of sources, an option naming several ("Indeed/Glassdoor") says each of them.
+    return { answer: alternates[0], alternates, listed: true, source: 'bank', kind: 'exact', matched: 'How did you hear about us?' };
   }
   let m = M.matchQuestion(q, entries, THRESHOLD, { options });
-  // A non-exact match whose answer isn't one of the choices is most likely a different question.
+  // A non-exact match whose answer is nothing like any of the choices is most likely a different question. This loose
+  // look (words in common, a hint) only says whether it is the same question; which option is chosen, if any, is
+  // decided by resolveChoice.
   if (m && m.kind !== 'exact' && CHOICE.has(field.kind) && options.length && m.entry.answer &&
-    !String(m.entry.answer).split(/\s*;\s*/).every((part) => M.bestOption(options, part, m.entry.hints) >= 0)) m = null;
+    !String(m.entry.answer).split(/\s*;\s*/).every((part) => M.bestOption(options, part, m.entry.hints) >= 0 || resolveChoice(options, part, field).ok)) m = null;
   // Some fields look like a better-known one but must never take its answer: a phone extension isn't the phone number.
   if (m && m.kind !== 'exact' && EXACT_ONLY.test(q)) m = null;
   // A date field takes only a whole date. A saved date piece ("Start Date - Date Day" = 31) never fills one.
@@ -74,21 +78,35 @@ export function serverApi(base) {
   };
 }
 
-// Other ways to say an answer, for choice lists: the bank says "CA", the dropdown says "California".
-const STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware',
-  DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas',
-  KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi',
-  MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York',
-  NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina',
-  SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia',
-  WI: 'Wisconsin', WY: 'Wyoming' };
-export function choiceOf(options, answer, hints = [], alternates = []) {
-  for (const a of [answer, ...alternates]) {
-    let i = M.bestOption(options, a, hints);
-    if (i < 0 && STATES[String(a).trim().toUpperCase()]) i = M.bestOption(options, STATES[String(a).trim().toUpperCase()], hints);
-    if (i >= 0) return i;
+// The names of one degree, for a school's Degree list: the saved name first, then its other spellings, then the plain
+// level it belongs to (a list that only has levels: "Bachelor's Degree"). A level alone ("Bachelor's") gets only the
+// level's names: it doesn't say which bachelor's degree, so it never picks "Bachelor of Science".
+const DEGREES = [
+  ['associate', 'Associate of Arts', 'A.A.'], ['associate', 'Associate of Science', 'A.S.'], ['associate', 'Associate of Applied Science', 'A.A.S.'],
+  ['bachelor', 'Bachelor of Science', 'B.S.', 'B.Sc.'], ['bachelor', 'Bachelor of Arts', 'B.A.'], ['bachelor', 'Bachelor of Engineering', 'B.Eng.', 'B.E.'],
+  ['bachelor', 'Bachelor of Business Administration', 'B.B.A.'], ['bachelor', 'Bachelor of Fine Arts', 'B.F.A.'], ['bachelor', 'Bachelor of Technology', 'B.Tech.'],
+  ['master', 'Master of Science', 'M.S.', 'M.Sc.'], ['master', 'Master of Arts', 'M.A.'], ['master', 'Master of Business Administration', 'M.B.A.'],
+  ['master', 'Master of Engineering', 'M.Eng.'], ['master', 'Master of Fine Arts', 'M.F.A.'],
+  ['doctorate', 'Doctor of Philosophy', 'Ph.D.'], ['doctorate', 'Juris Doctor', 'J.D.'], ['doctorate', 'Doctor of Medicine', 'M.D.'],
+];
+const LEVELS = {
+  associate: ["Associate's Degree", "Associate's", 'Associates Degree', 'Associates', 'Associate Degree', 'Associate'],
+  bachelor: ["Bachelor's Degree", "Bachelor's", 'Bachelors Degree', 'Bachelors', 'Bachelor Degree', 'Bachelor'],
+  master: ["Master's Degree", "Master's", 'Masters Degree', 'Masters', 'Master Degree', 'Master'],
+  doctorate: ['Doctorate', 'Doctorate Degree', 'Doctoral Degree', 'Doctoral'],
+};
+const degreeKey = (s) => String(s || '').toLowerCase().replace(/[.\u2018\u2019']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+export function degreeNames(saved) {
+  const key = degreeKey(saved);
+  if (!key) return [];
+  for (const [level, full, ...short] of DEGREES) {
+    // Each name as sites write it: in full, short with and without dots, and both together.
+    const names = [full, ...short.flatMap((x) => [x, x.replace(/\./g, '')])];
+    const both = short.flatMap((x) => [`${full} (${x})`, `${full} (${x.replace(/\./g, '')})`]);
+    if ([...names, ...both].some((n) => degreeKey(n) === key)) return [...names, ...both, ...LEVELS[level]];
   }
-  return -1;
+  for (const names of Object.values(LEVELS)) if (names.some((n) => degreeKey(n) === key)) return names;
+  return [];
 }
 
 const SOURCE_Q = /how did you (first )?(hear|find|learn|come across)|where did you (hear|find|see|learn)|how were you (referred|introduced)|(referral|recruiting|candidate|job|application) source|^source$|hear about (us|this)/i;

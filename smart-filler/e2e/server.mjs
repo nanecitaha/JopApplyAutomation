@@ -102,8 +102,10 @@ try {
   check(s.resumeSource === 'backup', 'with no template the backup resume was used, and the run says so', s.resumeSource);
   const step2 = mock.log.steps[2] || {};
   check(/\.NET/.test(Object.values(step2).join(' ')), 'a question the bank lacked was answered by the AI');
-  const live = new DatabaseSync(resolve(ROOT, 'data/jobs.db'), { readOnly: true });
-  check(!live.prepare("SELECT 1 FROM accounts WHERE email = 'testy@example.com'").get(), 'the live database was not touched');
+  // A checkout with no data folder of its own (a fresh worktree) has no live database beside it to check.
+  const livePath = resolve(ROOT, 'data/jobs.db');
+  if (existsSync(livePath)) check(!new DatabaseSync(livePath, { readOnly: true }).prepare("SELECT 1 FROM accounts WHERE email = 'testy@example.com'").get(), 'the live database was not touched');
+  else check(true, 'no live database beside this checkout, so none could be touched');
 } catch (e) {
   check(false, 'the test ran', e.stack);
 } finally {
