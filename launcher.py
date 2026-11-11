@@ -7,6 +7,7 @@ Double-click "Job Apply.command" to use it. For developers:
 Standard library only, so it runs before anything is installed.
 """
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -16,12 +17,16 @@ import subprocess
 import sys
 import time
 import webbrowser
+from urllib.parse import urlparse
 
 from server.platform_tools import find_libreoffice
 
 WINDOWS = sys.platform == 'win32'
 if WINDOWS:
+    import msvcrt
     import windows_process
+else:
+    import fcntl
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 VENV_PYTHON = os.path.join(ROOT, 'server', 'venv', *
@@ -53,6 +58,38 @@ def pid_alive(pid):
     except PermissionError:
         return True
     return True
+
+
+def process_started(pid):
+    """When the system started the process. A process number gets reused, but the new process has a different start,
+    so the number and the start together name one process. None if it's gone or can't be read."""
+    if WINDOWS:
+        return windows_process.process_started(pid)
+    try:
+        out = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True, timeout=5,
+                             env={**os.environ, 'LC_ALL': 'C'}).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out or None
+
+
+@contextlib.contextmanager
+def exclusive(path):
+    """One process at a time. The system holds this file lock, so it is let go even if the process holding it dies."""
+    with open(path, 'a+b') as f:
+        if WINDOWS:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # waits up to 10 seconds; it is only ever held for a moment
+        else:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if WINDOWS:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def port_in_use(port):
@@ -188,27 +225,49 @@ def stop_all(services, sleep=time.sleep, grace=STOP_GRACE_SECONDS):
 
 
 class Lock:
-    """Only one copy at a time. A lock left by a crash, whose process is gone, doesn't count."""
+    """Only one copy at a time. The lock names its launcher by process number and start time, so a lock left by a
+    crash doesn't count, even after another program has been given the same number."""
 
     def __init__(self, path):
         self.path = path
 
-    def holder(self):
+    def read(self):
         try:
             with open(self.path, encoding='utf-8') as f:
                 data = json.load(f)
         except (OSError, ValueError):
             return None
-        return data if pid_alive(data.get('pid', -1)) else None
+        return data if isinstance(data, dict) else None
 
-    def take(self, **extra):
-        write_json(self.path, {'pid': os.getpid(), **extra})
+    def holder(self):
+        data = self.read()
+        if not data:
+            return None
+        pid, started = data.get('pid'), data.get('started')
+        if not isinstance(pid, int) or started is None or not pid_alive(pid) or process_started(pid) != started:
+            return None
+        return data
+
+    def acquire(self, **extra):
+        """Returns None when the lock is now ours, or the record of the launcher that is running.
+        The check and the write happen under a file lock, so of several launchers started together only one gets it.
+        A stale lock is only overwritten; whatever process has its old number now is left alone."""
+        with exclusive(f'{self.path}.guard'):
+            holder = self.holder()
+            if holder:
+                return holder
+            write_json(self.path, {'pid': os.getpid(), 'started': process_started(os.getpid()), **extra})
+        return None
 
     def release(self):
-        try:
-            os.remove(self.path)
-        except FileNotFoundError:
-            pass
+        """Removes the lock only if it is this process's."""
+        with exclusive(f'{self.path}.guard'):
+            if (self.read() or {}).get('pid') != os.getpid():
+                return
+            try:
+                os.remove(self.path)
+            except FileNotFoundError:
+                pass
 
 
 def tell(message, dialog):
@@ -359,6 +418,26 @@ def stop_running(lock):
     return 1
 
 
+def prepare(args, status_path, dialog):
+    """Everything before the servers start. Returns False, having said why, if they can't be started."""
+    problem = node_problem()
+    if problem:
+        tell(problem, dialog)
+        return False
+    try:
+        first_run_setup()
+    except (OSError, subprocess.SubprocessError) as e:
+        tell(f'Setup could not finish: {e}. Check your internet connection and try again.', dialog)
+        return False
+
+    stop_leftovers(status_path)
+    for name, port in (('The server', args.server_port), ('The dashboard', args.dashboard_port)):
+        if port_in_use(port):
+            tell(f'{name} needs port {port}, but {who_uses_port(port)} is using it. Close that program, then open Job Apply again.', dialog)
+            return False
+    return True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Start, watch and close Job Apply.')
     parser.add_argument('--stop', action='store_true', help='close the running app')
@@ -380,34 +459,31 @@ def main(argv=None):
     if args.stop:
         return stop_running(lock)
 
-    holder = lock.holder()
+    # Taken before setup: a first run installs for minutes, and a second launch then must not install alongside it.
+    holder = lock.acquire(url=dashboard_url)
     if holder:
-        print('Job Apply is already running. Opening it.')
-        if not args.no_browser:
-            webbrowser.open(holder.get('url', dashboard_url))
+        url = holder.get('url', dashboard_url)
+        if port_in_use(urlparse(url).port or args.dashboard_port):
+            print('Job Apply is already running. Opening it.')
+            if not args.no_browser:
+                webbrowser.open(url)
+        else:
+            print('Job Apply is already starting in its other window. The dashboard opens from there when it is ready.')
         return 0
 
-    problem = node_problem()
-    if problem:
-        tell(problem, dialog)
-        return 1
+    ready = False
     try:
-        first_run_setup()
-    except (OSError, subprocess.SubprocessError) as e:
-        tell(f'Setup could not finish: {e}. Check your internet connection and try again.', dialog)
+        try:
+            os.remove(close_request)
+        except FileNotFoundError:
+            pass
+        ready = prepare(args, status_path, dialog)
+    finally:
+        if not ready:
+            lock.release()
+    if not ready:
         return 1
 
-    stop_leftovers(status_path)
-    for name, port in (('The server', args.server_port), ('The dashboard', args.dashboard_port)):
-        if port_in_use(port):
-            tell(f'{name} needs port {port}, but {who_uses_port(port)} is using it. Close that program, then open Job Apply again.', dialog)
-            return 1
-
-    lock.take(url=dashboard_url)
-    try:
-        os.remove(close_request)
-    except FileNotFoundError:
-        pass
     logs = os.path.join(data_dir, 'logs')
     services = [
         Service('Server', [VENV_PYTHON, os.path.join(ROOT, 'server', 'server.py')], os.path.join(logs, 'server.log'), port=args.server_port,

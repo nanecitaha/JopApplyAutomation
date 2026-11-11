@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -17,6 +18,12 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
 child = subprocess.Popen([sys.executable, "-c", "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"])
 print(child.pid, flush=True)
 time.sleep(60)
+''']
+# Another launcher: tries for the lock, says whether it got it, and stays running until its input is closed.
+OTHER_LAUNCHER = [sys.executable, '-c', '''
+import sys, launcher
+print("won" if launcher.Lock(sys.argv[1]).acquire(url="http://first") is None else "held", flush=True)
+sys.stdin.read()
 ''']
 
 
@@ -92,17 +99,104 @@ class Services(Base):
 
 
 class Locks(Base):
+    def setUp(self):
+        super().setUp()
+        self.lock = launcher.Lock(os.path.join(self.dir, 'app.lock'))
+        self.others = []
+
+    def tearDown(self):
+        for other in self.others:
+            other.kill()
+            other.communicate()
+        super().tearDown()
+
+    def other_launcher(self):
+        other = subprocess.Popen(OTHER_LAUNCHER + [self.lock.path], cwd=launcher.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.others.append(other)
+        return other
+
+    def stranger_with_a_stale_lock(self):
+        """A lock left by a launcher that is gone, whose number now belongs to some unrelated, running program."""
+        stranger = self.service()
+        stranger.start()
+        launcher.write_json(self.lock.path, {'pid': stranger.process.pid, 'started': 'when the old launcher began', 'url': 'http://old'})
+        return stranger
+
     def test_only_a_live_holder_counts(self):
-        lock = launcher.Lock(os.path.join(self.dir, 'app.lock'))
-        self.assertIsNone(lock.holder())
-        lock.take(url='http://x')
-        self.assertEqual(lock.holder()['url'], 'http://x')
+        self.assertIsNone(self.lock.holder())
+        self.assertIsNone(self.lock.acquire(url='http://x'))
+        self.assertEqual(self.lock.holder()['url'], 'http://x')
         gone = subprocess.Popen([sys.executable, '-c', 'pass'])
         gone.wait()
-        launcher.write_json(lock.path, {'pid': gone.pid})
-        self.assertIsNone(lock.holder())
-        lock.release()
-        lock.release()
+        launcher.write_json(self.lock.path, {'pid': gone.pid, 'started': 'x'})
+        self.assertIsNone(self.lock.holder())
+        self.lock.release()
+        self.lock.release()
+
+    def test_a_stale_lock_whose_number_was_reused_is_reclaimed_and_the_stranger_is_left_running(self):
+        stranger = self.stranger_with_a_stale_lock()
+        self.assertTrue(launcher.pid_alive(stranger.process.pid))
+        self.assertIsNone(self.lock.holder())
+        with mock.patch.object(launcher.os, 'kill', wraps=os.kill) as kill:
+            self.assertEqual(launcher.stop_running(self.lock), 0)  # "not running", rather than waiting on the stranger
+            self.assertIsNone(self.lock.acquire(url='http://new'))
+        self.assertEqual([c for c in kill.call_args_list if c.args[1] != 0], [])  # signal 0 only asks whether it's alive
+        self.assertTrue(stranger.running())
+        self.assertEqual((self.lock.holder()['pid'], self.lock.holder()['url']), (os.getpid(), 'http://new'))
+
+    def test_a_live_number_alone_is_not_a_holder(self):
+        # As written before locks recorded a start time: nothing ties the number to a launcher.
+        launcher.write_json(self.lock.path, {'pid': os.getpid(), 'url': 'http://old'})
+        self.assertIsNone(self.lock.holder())
+
+    def test_a_running_launcher_keeps_its_lock(self):
+        first = self.other_launcher()
+        self.assertEqual(first.stdout.readline().strip(), 'won')
+        self.assertEqual(self.lock.holder()['pid'], first.pid)
+        held = self.lock.acquire(url='http://second')
+        self.assertEqual((held['pid'], held['url']), (first.pid, 'http://first'))
+        self.lock.release()  # not ours, so it stays
+        self.assertEqual(self.lock.holder()['pid'], first.pid)
+        with mock.patch.object(launcher, 'first_run_setup') as setup:
+            self.assertEqual(launcher.main(['--no-browser', '--data-dir', self.dir]), 0)
+        setup.assert_not_called()
+        first.communicate()  # it exits; its lock is now stale
+        self.assertIsNone(self.lock.holder())
+        self.assertIsNone(self.lock.acquire(url='http://second'))
+
+    def test_of_several_launchers_reclaiming_a_stale_lock_at_once_one_gets_it(self):
+        stranger = self.stranger_with_a_stale_lock()
+        launchers = [self.other_launcher() for _ in range(5)]
+        answers = [l.stdout.readline().strip() for l in launchers]
+        self.assertEqual(sorted(answers), ['held'] * 4 + ['won'])
+        self.assertEqual(self.lock.holder()['pid'], launchers[answers.index('won')].pid)
+        self.assertTrue(stranger.running())
+
+    def test_a_second_launch_during_first_run_setup_does_not_set_up_too(self):
+        in_setup, finish = threading.Event(), threading.Event()
+        calls, results = [], []
+
+        def slow_setup():
+            calls.append(1)
+            in_setup.set()
+            finish.wait(10)
+            raise OSError('stopped by the test')  # ends the first launch before it starts any servers
+
+        args = ['--no-browser', '--data-dir', self.dir]
+        with mock.patch.object(launcher, 'node_problem', return_value=None), \
+             mock.patch.object(launcher, 'first_run_setup', side_effect=slow_setup):
+            first = threading.Thread(target=lambda: results.append(launcher.main(args)))
+            first.start()
+            try:
+                self.assertTrue(in_setup.wait(10))
+                self.assertEqual(self.lock.holder()['pid'], os.getpid())  # held while setup is still running
+                self.assertEqual(launcher.main(args), 0)
+                self.assertEqual(len(calls), 1)
+            finally:
+                finish.set()
+                first.join(10)
+        self.assertEqual(results, [1])
+        self.assertIsNone(self.lock.holder())  # a launch that failed in setup gives the lock back
 
 
 class Leftovers(Base):

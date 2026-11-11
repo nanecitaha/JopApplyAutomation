@@ -19,8 +19,10 @@ wait = bind('WaitForSingleObject', win.DWORD, win.HANDLE, win.DWORD)
 create_job = bind('CreateJobObjectW', win.HANDLE, ct.c_void_p, win.LPCWSTR)
 set_job_info = bind('SetInformationJobObject', win.BOOL, win.HANDLE, ct.c_int, ct.c_void_p, win.DWORD)
 assign = bind('AssignProcessToJobObject', win.BOOL, win.HANDLE, win.HANDLE)
+process_times = bind('GetProcessTimes', win.BOOL, win.HANDLE, *[ct.POINTER(win.FILETIME)] * 4)
 
 SYNCHRONIZE = 0x00100000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_TERMINATE = 0x0001
 PROCESS_SET_QUOTA = 0x0100
 ERROR_ACCESS_DENIED = 5
@@ -51,6 +53,23 @@ def pid_alive(pid):
         return ct.get_last_error() == ERROR_ACCESS_DENIED
     try:
         return wait(handle, 0) == WAIT_TIMEOUT
+    finally:
+        close_handle(handle)
+
+
+def process_started(pid):
+    """When Windows created the process. A later process that is given the same number has a different time.
+    None if the process is gone or can't be read, which then never matches a recorded time."""
+    if not isinstance(pid, int) or not 0 < pid <= 0xffffffff:
+        return None
+    handle = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        created, exited, in_kernel, in_user = win.FILETIME(), win.FILETIME(), win.FILETIME(), win.FILETIME()
+        if not process_times(handle, ct.byref(created), ct.byref(exited), ct.byref(in_kernel), ct.byref(in_user)):
+            return None
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
     finally:
         close_handle(handle)
 
