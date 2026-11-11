@@ -69,3 +69,38 @@ test('College Board salary (saved page): the site\'s "too large" error belongs t
     assert.equal(evidence.constraints['aria-invalid'], 'true');
   } finally { await page.close(); }
 });
+
+const DISABILITY_OPTIONS = ['Yes, I have a disability, or have had one in the past',
+  'No, I do not have a disability and have not had one in the past', 'I do not want to answer'];
+
+test('Slate disability (saved page): one required group with its legend as the question, not three questions', async () => {
+  // The run stopped with "required field(s) left for you: Yes, I have a disability…": each box was read as its own field.
+  const page = await browser.newPage();
+  try {
+    await page.setContent(fixture('slate-disability.html'));
+    const { fields } = await page.evaluate(readPage);
+    assert.equal(fields.length, 1, JSON.stringify(fields.map((f) => [f.kind, f.question])));
+    const [g] = fields;
+    assert.equal(g.kind, 'checkgroup');
+    assert.equal(g.question, 'Please check one of the boxes below:');
+    assert.equal(g.required, true);
+    assert.deepEqual(g.options, DISABILITY_OPTIONS);
+  } finally { await page.close(); }
+});
+
+test('Slate disability (saved page): the box saved as Yes is ticked, and only that one', async () => {
+  // Saved box by box, the way the extension saves Workday's disability boxes. The test answer is the decline box,
+  // not the owner's.
+  const bank = M.seedBank().entries;
+  const decline = 'I do not want to answer';
+  bank.t_decline_box = { id: 't_decline_box', q: decline, aliases: [M.normalize(decline)], notAliases: [], answer: 'Yes', hints: [], verify: false, options: [], uses: 1 };
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: fixture('slate-disability.html') }));
+    const r = await fillApplication(page, { url: 'http://test.local/form', bank, dryRun: true });
+    const ticked = await page.evaluate(() => [...document.querySelectorAll('input[type=checkbox]:checked')]
+      .map((i) => document.querySelector(`label[for="${i.id}"]`).textContent));
+    assert.deepEqual(ticked, ['I do not want to answer'], JSON.stringify(r.pages));
+    assert.equal(r.status, 'dry_run', r.reason);
+  } finally { await page.close(); }
+});
