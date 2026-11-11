@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import launcher
 
@@ -82,7 +83,7 @@ class Services(Base):
         with open(s.log_path, encoding='utf-8') as f:
             child = int(f.read().strip().splitlines()[-1])
         self.assertTrue(launcher.pid_alive(child))
-        self.assertEqual(launcher.stop_all([s], grace=0.5), ['Test'])
+        self.assertEqual(launcher.stop_all([s], grace=0.5), [] if launcher.WINDOWS else ['Test'])
         self.assertFalse(s.group_alive())
         deadline = time.time() + 3
         while launcher.pid_alive(child) and time.time() < deadline:
@@ -115,6 +116,7 @@ class Leftovers(Base):
         self.assertTrue(stranger.running())
         self.assertEqual(launcher.stop_leftovers(os.path.join(self.dir, 'missing.json')), 0)
 
+    @unittest.skipIf(launcher.WINDOWS, 'Windows jobs close when the launcher exits')
     def test_a_leftover_server_is_recognized_by_its_command(self):
         script = os.path.join(launcher.ROOT, 'server', 'server.py')
         # The path appears in the command line, but python -c never runs the real server.
@@ -130,13 +132,34 @@ class Leftovers(Base):
 
 
 class Checks(Base):
+    def test_windows_stop_uses_the_dashboard_close_request(self):
+        lock = launcher.Lock(os.path.join(self.dir, 'app.lock'))
+        with mock.patch.object(launcher, 'WINDOWS', True), \
+             mock.patch.object(lock, 'holder', return_value={'pid': 123}), \
+             mock.patch.object(launcher, 'pid_alive', return_value=False), \
+             mock.patch.object(launcher.os, 'kill') as kill:
+            self.assertEqual(launcher.stop_running(lock), 0)
+        kill.assert_not_called()
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, 'app-close-request')))
+
+    def test_windows_finds_libreoffice_in_program_files(self):
+        from server import platform_tools
+        executable = os.path.join(self.dir, 'LibreOffice', 'program', 'soffice.exe')
+        os.makedirs(os.path.dirname(executable))
+        with open(executable, 'w'):
+            pass
+        with mock.patch.object(platform_tools.sys, 'platform', 'win32'), \
+             mock.patch.dict(os.environ, {'ProgramW6432': self.dir}, clear=True):
+            self.assertEqual(platform_tools.find_libreoffice(), executable)
+
     def test_port_checks(self):
         import socket
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             s.listen()
             self.assertTrue(launcher.port_in_use(s.getsockname()[1]))
-            self.assertIn(str(os.getpid()), launcher.who_uses_port(s.getsockname()[1]))
+            if not launcher.WINDOWS:
+                self.assertIn(str(os.getpid()), launcher.who_uses_port(s.getsockname()[1]))
         self.assertEqual(launcher.wait_for_ports([], timeout=0), [])
 
 

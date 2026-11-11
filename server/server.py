@@ -12,6 +12,7 @@ from docx.shared import Pt, RGBColor
 
 import ai
 import store
+from platform_tools import find_libreoffice
 from resume_location import job_location
 
 app = Flask(__name__)
@@ -140,6 +141,9 @@ def fill_location(doc, value):
             replace_keeping_style(paragraph, LOCATION_PLACEHOLDER, value)
 
 def copy_to_clipboard(text):
+    if os.name == 'nt':
+        subprocess.run(['clip.exe'], input=text.encode('utf-16'), check=False)
+        return
     process = subprocess.Popen('pbcopy', env={'LANG': 'en_US.UTF-8'}, stdin=subprocess.PIPE)
     process.communicate(text.encode('utf-8'))
 
@@ -178,8 +182,10 @@ def generate_doc():
     doc.save(temp_docx_path)
 
     # 5. Convert to PDF using LibreOffice (Headless Mode)
-    libreoffice_path = '/Applications/LibreOffice.app/Contents/MacOS/soffice'
+    libreoffice_path = find_libreoffice()
     try:
+        if not libreoffice_path:
+            raise FileNotFoundError('LibreOffice was not found.')
         subprocess.run([
             libreoffice_path, 
             '--headless', 
