@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 import { M, bankAnswer } from '../src/answers.js';
 import { readPage } from '../src/page.js';
 import { fillApplication } from '../src/engine.js';
+import { fieldEvidence } from '../src/recovery.js';
 
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
@@ -47,5 +48,24 @@ test('Alkami ethnicity (saved page): the filler ticks "I do not wish to answer" 
       .map((i) => document.querySelector(`label[for="${i.id}"]`).textContent));
     assert.deepEqual(ticked, ['I do not wish to answer. (United States of America)']);
     assert.equal(r.status, 'dry_run', r.reason);
+  } finally { await page.close(); }
+});
+
+test('College Board salary (saved page): the site\'s "too large" error belongs to the salary field', async () => {
+  // Whether a repaired value then survives to Review is the interactive test in verify.test.js.
+  const page = await browser.newPage();
+  try {
+    await page.setContent(fixture('collegeboard-salary.html'));
+    const { fields } = await page.evaluate(readPage);
+    assert.equal(fields.length, 1, JSON.stringify(fields.map((f) => [f.kind, f.question])));
+    const [salary] = fields;
+    assert.equal(salary.kind, 'text');
+    assert.equal(salary.question, 'What are your salary expectations?');
+    assert.equal(salary.required, false);
+    assert.equal(salary.value, '123456789012');
+    assert.equal(salary.invalid, true, 'the page marks it invalid, so repair picks it');
+    const evidence = await page.locator(`[data-sf="${salary.id}"]`).evaluate(fieldEvidence);
+    assert.match(evidence.error, /The number entered is too large/);
+    assert.equal(evidence.constraints['aria-invalid'], 'true');
   } finally { await page.close(); }
 });
