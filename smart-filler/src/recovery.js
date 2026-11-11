@@ -94,10 +94,16 @@ const tokens = (s) => {
   return [...t.matchAll(/([+-])?(\d+(?:\.\d+)?)/g)].map((m) => `${m[1] && (m.index === 0 || /[\s(:=]/.test(t[m.index - 1])) ? m[1] : ''}${m[2]}`);
 };
 const PHONE_Q = /\b(phone|mobile|cell|telephone|tel)\b/i;
+// The signs written in an answer, in order: a + or - that starts a number, right against it or its currency symbol
+// ("-$100", "$-100", "-5"). Never a dash between two numbers ("100-120", "101,000 - 120,000"): the text before it ends
+// in a number. A phone number's +1 is a country code: the phone rule handles it.
+const SIGNS = /([+-])(?=(?:\$|us\$|€|£|c\$)?\d)|(?:\$|us\$|€|£|c\$)([+-])(?=\d)/gi;
+const signs = (s) => { const t = String(s); return [...t.matchAll(SIGNS)].filter((m) => !/[\d.,]\s*k?\s*$/i.test(t.slice(0, m.index))).map((m) => m[1] || m[2]).join(''); };
 
 // Pay: the only fields where a saved range can become one number. The whole answer must be an amount or a range of
 // amounts, with at most a currency and a pay period; "Around 100-120k depending on benefits" is not one.
-const PAY_Q = /\b(salary|salaries|compensation|pay|wage|wages|hourly rate|pay rate|rate of pay|base|earnings|income|ote)\b/i;
+// A compensation phrase, not just a word that can mean pay ("base" is also a military base, "pay" also "pay a fee").
+const PAY_Q = /\b(salary|salaries|compensation|wages?|base (salary|pay)|pay (rate|range|expectations?|requirements?)|rate of pay|hourly rate|(desired|expected|target|current|annual|hourly|starting) pay|earnings|ote|on target earnings)\b/i;
 const CUR = String.raw`(\$|us\$|usd|€|eur|£|gbp|cad|c\$)`;
 const NUM = String.raw`(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(k)?`;
 const PERIOD = String.raw`(per\s+(?:year|annum|hour|month|week|day)|an?\s+(?:year|hour|month|week|day)|\/\s*(?:yr|year|hr|hour|mo|month|wk|week|day)|annually|yearly|hourly|monthly|weekly|daily)`;
@@ -132,6 +138,8 @@ function pay(s) {
 //    two numbers never join into one ("12 34" is not "1234"), and a ZIP's "12345-6789" is not a range.
 export function preserves(original, value, field = null) {
   if (!original || !value) return false;
+  const phoneField = field && (field.type === 'tel' || PHONE_Q.test(field.question || ''));
+  if (!phoneField && signs(original) !== signs(value)) return false;
   const saved = field && PAY_Q.test(field.question || '') ? pay(original) : null;
   if (saved) {
     const now = pay(value);
@@ -142,7 +150,6 @@ export function preserves(original, value, field = null) {
     if (now.range) return now.lo === saved.lo && now.hi === saved.hi;
     return now.lo >= saved.lo && now.lo <= saved.hi;
   }
-  const phoneField = field && (field.type === 'tel' || PHONE_Q.test(field.question || ''));
   if (phoneField && /^[\d\s()+.\-]+$/.test(original) && /^[\d\s()+.\-]+$/.test(value)) {
     const od = original.replace(/\D/g, ''), vd = value.replace(/\D/g, '');
     if (od.length >= 7 && (od === vd || od === `1${vd}` || vd === `1${od}`)) return true;

@@ -241,3 +241,19 @@ test('a protected question through the repair path: "I decline sponsorship" is r
   assert.equal(seen.value, 'Yes', 'left as the page had it');
   assert.equal(r.status, 'needs_human', r.reason);
 });
+
+// ---- Regressions from Codex's review of 5be5c96.
+
+test('a sign is kept on every path: "-$100" never becomes "100", "$-100" never "$100"', () => {
+  assert.equal(vet({ action: 'fill', value: '100' }, text, { original: '-$100' }).ok, false);
+  assert.equal(vet({ action: 'fill', value: '$100' }, text, { original: '$-100' }).ok, false);
+  assert.equal(vet({ action: 'fill', value: '-5' }, { id: '40', kind: 'text', question: 'Offset' }, { original: '5' }).ok, false);
+  assert.equal(vet({ action: 'fill', value: '$-100' }, text, { original: '-$100' }).ok, true, 'the same signed amount, written another way');
+});
+
+test('a range needs a compensation phrase: "Military base ZIP code" is not pay', () => {
+  const zip = { id: '41', kind: 'text', question: 'Military base ZIP code' };
+  assert.equal(vet({ action: 'fill', value: '10000' }, zip, { original: '12345-6789' }).ok, false);
+  assert.equal(vet({ action: 'fill', value: '15' }, { id: '42', kind: 'text', question: 'Do you agree to pay the fee?' }, { original: '10-20' }).ok, false);
+  assert.equal(vet({ action: 'fill', value: '110000' }, { id: '43', kind: 'text', question: 'Base pay' }, { original: '100k-120k' }).ok, true);
+});
