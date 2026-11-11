@@ -110,12 +110,12 @@ async function put(page, field, answer, choice = {}, { refind = null, key = null
   tracer(field.question);
   const k = key || `${field.kind}|${field.question}`;
   const locate = refind || (() => current(page, field));
-  const fail = (reason, code = '') => { unresolved.set(k, { question: field.question, kind: field.kind, required: !!field.required, locate, reason, code, choice, saved: String(answer) }); return false; };
+  const fail = (reason, code = '', seen = []) => { unresolved.set(k, { question: field.question, kind: field.kind, required: !!field.required, locate, reason, code, choice, saved: String(answer), seen }); return false; };
   let target = field;
   for (let attempt = 0; attempt < 2; attempt++) {
     const expect = await operate(page, target, answer, choice).catch(() => false);
     // No option says the answer: nothing was chosen, and trying again would find the same options.
-    if (expect && expect.unresolved) return fail(expect.unresolved, 'no_match');
+    if (expect && expect.unresolved) return fail(expect.unresolved, 'no_match', expect.seen || []);
     if (!expect) return fail('the answer could not be put in');
     await sleep(attempt ? 700 : 120);
     const now = await locate().catch(() => null);
@@ -134,6 +134,50 @@ const unchosen = (key) => { const u = unresolved.get(key); return u && u.code ==
 // The report row for such a field: left as it was, with the saved answer and the reason, for the review list.
 const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved.slice(0, 80), source, status: 'left', reason: `Not chosen: ${u.reason}.`, required: field.required, review: true,
   kind: field.kind, options: (field.options || []).slice(0, 30) });
+
+// When no option says the saved answer, the AI is asked to choose one, so the field isn't left for the person (the
+// owner's decision: an answered application over a blank one, on every question). Two tries, in order:
+//   1. the repair model, given the saved answer and the options: the option that means the same;
+//   2. the answer model, which knows the resume and the bank: the option it works out from those.
+// Only a label that is one of the options offered is ever used; anything else chooses nothing. Every such pick is in
+// the report (source 'ai-choice', with the saved answer, and in aiChoices). With the AI off, the field is left as before.
+const AI_PICKS = 12; // per run
+async function aiPick(ctx, field, u, options) {
+  if (!options.length || M_SENSITIVE(field.question) || (ctx.picks || 0) >= AI_PICKS) return null;
+  ctx.picks = (ctx.picks || 0) + 1;
+  const offered = (label) => { const x = String(label ?? '').trim(); return options.find((o) => o === x) || options.find((o) => o.trim().toLowerCase() === x.toLowerCase()) || null; };
+  const kind = field.kind === 'multiselect' ? 'listbox' : field.kind;
+  if (ctx.repair) {
+    try {
+      ctx.log(`Asking the AI to choose: ${field.question.slice(0, 60)}`);
+      const r = await ctx.repair({ target: field.id, action: 'select', question: field.question.slice(0, 400), kind, value: '', original: u.saved.slice(0, 2000), options: options.slice(0, 60),
+        error: 'No offered option has the same words as the saved answer. Choose the one offered option that means the same.', constraints: {}, history: [] });
+      const label = r && ['select', 'set'].includes(r.action) && String(r.target) === String(field.id) ? offered(r.value) : null;
+      if (label) return { label, how: 'the option that means the same as your saved answer' };
+    } catch { /* the next try */ }
+  }
+  if (ctx.ai) {
+    try {
+      const a = (await ctx.ai([{ id: field.id, question: field.question, kind, options: options.slice(0, 60), section: field.section }]))[field.id];
+      const label = a && a.status === 'answered' ? offered(a.answer) : null;
+      if (label) return { label, how: 'worked out from your resume and saved answers' };
+    } catch { /* nothing chosen */ }
+  }
+  return null;
+}
+// The report row for a choice no option matched: the AI's pick when it made one and the page kept it, else the field
+// left as it was (leftUnchosen).
+async function pickOrLeave(page, ctx, field, key, question, source, refind = null) {
+  const u = unchosen(key);
+  const options = u.seen?.length ? u.seen : (field.options || []);
+  const pick = ['select', 'listbox', 'radio', 'multiselect'].includes(field.kind) ? await aiPick(ctx, field, u, options) : null;
+  if (!pick) return leftUnchosen(question, field, source, u);
+  const now = (await (refind ? refind() : current(page, field)).catch(() => null)) || field;
+  const ok = await put(page, { ...now, options: now.options || field.options }, pick.label, {}, { refind, key }).catch(() => false);
+  if (!ok && unchosen(key)) return leftUnchosen(question, field, source, u);
+  return { question, answer: pick.label, saved: u.saved.slice(0, 80), source: 'ai-choice', status: ok ? 'filled' : 'failed', required: field.required,
+    reason: `No choice said your saved answer "${u.saved.slice(0, 40)}"; the AI chose this one (${pick.how}).` };
+}
 
 // Error text on the page, sorted by owner. A field owns an alert its aria-describedby points at, and any alert inside its
 // own Workday form field box. What no field owns is a page error (a banner). Runs inside the page.
@@ -379,6 +423,8 @@ async function operate(page, field, answer, choice = {}) {
       const said = String(answer).split(/\s*;\s*/)[0];
       const had = (await chosenIn(page, field).catch(() => '')).split(/\s*;\s*/).filter(Boolean);
       let why = '';
+      // Every option the search showed, for the AI to choose among when none says the answer (aiPick).
+      const seen = new Set();
       // Type to search, like a person would; if that finds nothing that says the answer, look through the whole list.
       for (const typed of [said, '']) {
         try {
@@ -389,6 +435,7 @@ async function operate(page, field, answer, choice = {}) {
           // Workday picks the only search match on Enter by itself: it has to say the answer. One that doesn't
           // ("Computer and Information Science" for "Computer Science") is taken back out, so the field is as it was.
           const auto = typed ? (await chosenIn(page, field)).split(/\s*;\s*/).filter((x) => x && !had.includes(x)) : [];
+          auto.forEach((x) => seen.add(x));
           if (auto.length) {
             await closePopup(page);
             const c = choose(auto, said);
@@ -399,6 +446,7 @@ async function operate(page, field, answer, choice = {}) {
           }
           let options = [];
           for (let i = 0; i < 15 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
+          options.filter((o) => !o.parent).forEach((o) => seen.add(o.label));
           const c = choose(options.map((o) => o.label), said);
           if (!c.ok) { if (!why || c.near.length) why = c.reason; continue; }
           const top = options.find((o) => o.label === c.label);
@@ -425,7 +473,7 @@ async function operate(page, field, answer, choice = {}) {
       }
       await el.fill('').catch(() => {});
       await closePopup(page);
-      return { unresolved: why || `no choice says your saved answer "${said.slice(0, 40)}"` };
+      return { unresolved: why || `no choice says your saved answer "${said.slice(0, 40)}"`, seen: [...seen].slice(0, 60) };
     }
     default:
       return false;
@@ -535,7 +583,7 @@ async function fillPage(page, state, ctx) {
       // No option says the saved answer: the field is as it was, and the row says why. Required, it stops Next (the
       // blocker list has it); optional, it stays blank and is listed for review.
       const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
-      if (none) { done.push(leftUnchosen(field.question, field, a.source, none)); continue; }
+      if (none) { done.push(await pickOrLeave(page, ctx, field, `${field.kind}|${field.question}`, field.question, a.source)); continue; }
       // Record what the page actually shows, which for a list can be an alternate.
       const shown = ok && ['listbox', 'multiselect', 'select'].includes(field.kind) ? await shownValue(page, field).catch(() => '') : '';
       if (alternates && shown && !ctx.heard) ctx.heard = shown;
@@ -780,7 +828,7 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
       // A list with no option that says the saved value (a Degree list of "Bachelor of Science", "Bachelor of Arts"
       // for a saved "Bachelor's"): nothing is chosen. A required one stops Next through the blocker list.
       const none = ok ? null : unchosen(key);
-      if (none) { done.push(leftUnchosen(`${name}: ${field.question}`, field, 'experience', none)); continue; }
+      if (none) { done.push(await pickOrLeave(page, ctx, field, key, `${name}: ${field.question}`, 'experience', refind)); continue; }
       done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : (parts === SCHOOL_PARTS && !field.required ? 'left' : 'failed'), ...(ok ? {} : { reason: 'Could not fill the saved experience value; review this field.' }), required: field.required });
     }
   }
@@ -958,9 +1006,9 @@ async function recoverFields(page, state, ctx, filled) {
     const e = journal(ctx, f);
     const b = list.find((x) => x.id === f.id);
     e.blocker = b ? { code: b.code, why: b.why } : e.blocker || { code: 'not_kept', why: 'an earlier fill did not stay' };
-    // A repair goes through the same rule as the fill (vetRepair calls resolveChoice), so it could only be refused.
+    // The AI was already asked to choose one when the fill found none (aiPick), if it is on.
     if (b?.code === 'conflict') skip(f, 'the page already holds another answer than your saved one; only you may change it');
-    else if (b?.code === 'no_match') skip(f, 'no offered choice says your saved answer, and the AI may not choose another');
+    else if (b?.code === 'no_match') skip(f, ctx.repair || ctx.ai ? 'no offered choice says your saved answer, and the AI did not settle on one' : 'no offered choice says your saved answer, and the AI is off for this run');
     else open.push(f);
   }
   if (!ctx.repair) { for (const f of open) skip(f, 'AI repair is off for this run'); return record; }
@@ -1194,7 +1242,9 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   // saved answer and why. A required one also stopped the run (it is in blockers and needsYou); an optional one was
   // left blank for you to look at on Review. Each needs a more specific saved answer to be filled next time.
   const reviewOf = () => pages.flatMap((p) => p.fields.filter((f) => f.review).map((f) => ({ page: p.step, question: f.question, saved: f.saved, required: !!f.required, reason: f.reason })));
-  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf() });
+  // aiChoices: every option the AI chose because none said the saved answer (aiPick).
+  const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => f.source === 'ai-choice' && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer })));
+  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices() });
   let stuck = 0;
   let signIns = 0;
   let reloads = 0;

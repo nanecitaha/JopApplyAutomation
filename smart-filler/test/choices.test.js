@@ -69,11 +69,13 @@ test('normal fill: a saved "Remote" never selects "Remote after relocation"', as
   }
 });
 
-test('a required choice left unmade is reported with its reason, and the AI repair is not asked to choose another', async () => {
+test('a required choice left unmade is reported with its reason when the AI is asked and finds none to choose', async () => {
   const asked = [];
   const { r, rows, seen } = await run(select('auth', AUTH_Q, ['Yes (requires sponsorship)', 'No']),
-    { bank: bank({}, { work_auth: 'Yes (does not require sponsorship)' }), repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'Yes (requires sponsorship)' }; } });
-  assert.equal(asked.length, 0, 'the repair runs under the same rule, so it is not asked');
+    { bank: bank({}, { work_auth: 'Yes (does not require sponsorship)' }), repair: async (p) => { asked.push(p); return { action: 'stop', target: p.target, value: '', reason: 'none means the same' }; },
+      ai: async (qs) => Object.fromEntries(qs.map((q) => [q.id, { status: 'unknown', reason: 'not known' }])) });
+  assert.equal(asked.length, 1, 'the AI was asked once to choose, and not again as a repair');
+  assert.deepEqual([asked[0].original, asked[0].options], ['Yes (does not require sponsorship)', ['Yes (requires sponsorship)', 'No']]);
   assert.equal(seen.changes, 0);
   assert.equal(seen.next, false);
   assert.equal(r.status, 'needs_human');
@@ -83,7 +85,8 @@ test('a required choice left unmade is reported with its reason, and the AI repa
   assert.deepEqual(r.blockers.map((b) => b.code), ['no_match']);
   assert.match(r.needsYou[0].todo, /Choose "Are you legally authorized[^"]*" yourself: no choice says your saved answer/);
   assert.deepEqual(r.review.map((v) => [v.question, v.saved, v.required]), [[AUTH_Q, 'Yes (does not require sponsorship)', true]]);
-  assert.match(r.recovery[0].ineligible, /the AI may not choose another/);
+  assert.match(r.recovery[0].ineligible, /the AI did not settle on one/);
+  assert.deepEqual(r.aiChoices, []);
 });
 
 test('an optional choice left unmade stays blank and is listed for review; the run goes on', async () => {
@@ -347,4 +350,58 @@ test('a radio group takes the whole saved answer: "Yes; No" selects nothing', as
   assert.equal(seen.changes, 0, 'nothing was selected');
   assert.equal(r.status, 'needs_human', r.reason);
   assert.deepEqual(rows.filter((f) => f.review).map((f) => [f.question, f.saved]), [[q, 'Yes; No']]);
+});
+
+// ---- The owner's decision after review: when no option says the saved answer, the AI chooses one rather than leave
+// the field for the person, on every question. Only an offered option is ever used.
+
+test('no option says the saved answer: the AI picks the one that means the same, and the run goes on', async () => {
+  const q = 'Are you willing to travel?';
+  const asked = [];
+  const { r, rows, seen } = await run(select('travel', q, ['Yes, I am willing to travel as needed', 'No, I am not willing to travel']),
+    { bank: bank({ [q]: 'Yes' }), repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'Yes, I am willing to travel as needed', reason: 'same answer' }; } });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.deepEqual(seen.sent, { travel: 'Yes, I am willing to travel as needed' });
+  assert.equal(asked.length, 1);
+  const row = rows.find((f) => f.question === q);
+  assert.deepEqual([row.status, row.source, row.saved, row.answer], ['filled', 'ai-choice', 'Yes', 'Yes, I am willing to travel as needed']);
+  assert.deepEqual(r.aiChoices, [{ page: 'Apply', question: q, saved: 'Yes', chose: 'Yes, I am willing to travel as needed' }]);
+  assert.deepEqual(r.review, []);
+  assert.equal(seen.submitted, false);
+});
+
+test('the AI pick: the answer model is the second try; a label that is not offered chooses nothing', async () => {
+  const q = 'Are you willing to travel?';
+  const page = select('travel', q, ['Yes, I am willing to travel as needed', 'No, I am not willing to travel']);
+  const second = await run(page, { bank: bank({ [q]: 'Yes' }), repair: async (p) => ({ action: 'stop', target: p.target, value: '', reason: '' }),
+    ai: async (qs) => Object.fromEntries(qs.map((x) => [x.id, { status: 'answered', answer: 'Yes, I am willing to travel as needed' }])) });
+  assert.equal(second.r.status, 'ready', second.r.reason);
+  assert.match(second.rows.find((f) => f.question === q).reason, /worked out from your resume/);
+  const invented = await run(page, { bank: bank({ [q]: 'Yes' }), repair: async (p) => ({ action: 'select', target: p.target, value: 'Yes, always', reason: '' }),
+    ai: async (qs) => Object.fromEntries(qs.map((x) => [x.id, { status: 'answered', answer: 'Sometimes' }])) });
+  assert.equal(invented.seen.changes, 0, 'nothing was selected');
+  assert.equal(invented.seen.next, false);
+  assert.equal(invented.r.status, 'needs_human');
+  const other = await run(page, { bank: bank({ [q]: 'Yes' }), repair: async () => ({ action: 'select', target: 'some-other-field', value: 'Yes, I am willing to travel as needed', reason: '' }) });
+  assert.equal(other.seen.changes, 0, 'a reply about another field chooses nothing');
+});
+
+test('the AI pick on experience.json: a Degree and a Field of Study the site words its own way', async () => {
+  const mock = await startMock();
+  const page = await browser.newPage();
+  try {
+    await page.route('**/step/1', (route) => route.fulfill({ contentType: 'text/html',
+      body: `<script>window.SF_DEGREES = ${JSON.stringify(DEGREES)}; window.SF_FIELDS = ${JSON.stringify(FIELDS)};</script>${stepPage(1)}` }));
+    const experience = { jobs: [{ title: 'Engineer', company: 'Acme', from: '07/2023', current: true }], education: [{ school: 'Test University', degree: "Bachelor's", field: 'Computer Science' }] };
+    const packets = [];
+    const want = { Degree: 'Bachelor of Science (B.S)', 'Field of Study': 'Computer and Information Science' };
+    const r = await fillApplication(page, { url: `${mock.base}/step/1`, bank: bank({}, { linkedin: 'https://linkedin.com/in/testy' }), resume, experience, dryRun: true,
+      repair: async (p) => { packets.push(p); return { action: 'select', target: p.target, value: want[p.question], reason: '' }; } });
+    const v = await page.evaluate(() => values());
+    assert.equal(r.status, 'dry_run', r.reason);
+    assert.equal(v['edu-1-degree'], 'Bachelor of Science (B.S)');
+    assert.equal(v['edu-1-field'], 'Computer and Information Science');
+    assert.deepEqual(packets.find((p) => p.question === 'Field of Study').options, ['Computer and Information Science', 'Mathematics'], 'the options the search and the whole list showed');
+    assert.deepEqual(r.aiChoices.map((c) => [c.question, c.saved, c.chose]), [['Test University: Degree', "Bachelor's", 'Bachelor of Science (B.S)'], ['Test University: Field of Study', 'Computer Science', 'Computer and Information Science']]);
+  } finally { await page.close(); mock.server.close(); }
 });
