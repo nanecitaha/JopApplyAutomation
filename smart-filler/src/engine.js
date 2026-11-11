@@ -887,7 +887,9 @@ async function recoverFields(page, state, ctx, filled) {
     const previous = [...filled].reverse().find(x => x.question.endsWith(field.question) && x.answer);
     const saved = bankAnswer(field, ctx.bank);
     const original = saved?.answer || previous?.answer || '';
-    const key = `${ctx.step}:${field.question}`;
+    // Repair history and counts belong to the field itself (its box, kind, label and position), not to its label: two
+    // "Reference" boxes that both need "2" are two repairs, and one's history doesn't block the other.
+    const key = `${ctx.step}:${field.entry || ''}|${field.kind}|${field.question}|${field.position || 1}`;
     const count = ctx.repairs.get(key) || 0;
     if (count >= 2 || ctx.repairCalls >= 8) { skip(field, count >= 2 ? 'it was already repaired twice' : 'the run used all eight repairs'); continue; }
     const story = journal(ctx, field);
@@ -929,9 +931,10 @@ async function recoverFields(page, state, ctx, filled) {
       attempt.verified = !!ok;
       if (!ok) attempt.reason = unresolved.get((await identityOf(now)).key)?.reason || 'the page did not keep it';
       if (ok) { record.resolved++; const after = await current(page, now).catch(() => null); if (after) repaired.set(after.id, { value: String(after.value || ''), signal }); } else record.failed++;
-    } catch (e) {
-      ctx.log(`Repair unavailable: ${e.message}`);
-      story.attempts.push({ action: '', verdict: 'unavailable', reason: String(e.message || e).replace(/<[^>]*>/g, '').slice(0, 120), verified: false });
+    } catch {
+      // What the AI service says when it fails is its own text: neither the log nor the report repeats it.
+      ctx.log(`Repair unavailable: ${field.question.slice(0, 60)}: the AI service did not answer`);
+      story.attempts.push({ action: '', verdict: 'unavailable', reason: 'the AI service did not answer', verified: false });
     }
   }
   return record;

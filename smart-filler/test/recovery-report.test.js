@@ -152,3 +152,29 @@ test('a refused AI reply leaves no trace of its content in the recovery report, 
   assert.equal(entry(r2, 'Veteran status').attempts[0].action, 'other');
   assert.ok(!/hunter2|<input/.test(JSON.stringify(r2)));
 });
+
+// ---- Regressions from Codex's review of 9b560b2.
+
+test('two same-label fields that need the same repair are both repaired: history is per field', async () => {
+  const fields = [1, 2].map((n) => `<div data-automation-id="formField-r${n}"><label for=r${n}>Reference</label>
+    <input id=r${n} value="x2" aria-invalid=true aria-describedby=r${n}-err><p id=r${n}-err data-automation-id=inputAlert>Numbers only.</p></div>
+    <script>document.getElementById('r${n}').addEventListener('input', (e) => { if (/^\\d+$/.test(e.target.value)) { e.target.removeAttribute('aria-invalid'); document.getElementById('r${n}-err').remove(); } });</script>`).join('');
+  let calls = 0;
+  const r = await run(fields, { bank: bank({ Reference: '2' }), repair: async (p) => { calls++; return { action: 'fill', target: p.target, value: '2', reason: 'digits' }; } });
+  assert.equal(calls, 2);
+  assert.equal(r.status, 'ready', r.reason);
+  const refs = r.recovery.filter((e) => e.question === 'Reference');
+  assert.deepEqual(refs.map((e) => [e.position, e.status, e.attempts.map((a) => a.verdict).join()]), [[1, 'resolved', 'accepted'], [2, 'resolved', 'accepted']]);
+});
+
+test('an AI service error: a fixed message in the log and the report, never the service\'s own text', async () => {
+  const log = [];
+  const r = await run(`<div data-automation-id="formField-amt"><label for=amt>Amount</label>
+    <input id=amt value="12x" aria-invalid=true><p data-automation-id=inputAlert>Enter numbers only.</p></div>`,
+  { bank: bank({ Amount: '12' }), log: (t) => log.push(t), repair: async () => { throw new Error('MARKER-7731 upstream said: key sk-test-123 rejected'); } });
+  const e = entry(r, 'Amount');
+  assert.deepEqual([e.attempts[0].verdict, e.attempts[0].reason], ['unavailable', 'the AI service did not answer']);
+  const everything = JSON.stringify(r) + log.join('\n');
+  assert.ok(!/MARKER-7731|sk-test|upstream/.test(everything), everything.slice(0, 1500));
+  assert.ok(log.some((t) => /Repair unavailable: Amount: the AI service did not answer/.test(t)), log.join('\n'));
+});
