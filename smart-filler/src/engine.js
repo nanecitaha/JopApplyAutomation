@@ -177,7 +177,9 @@ async function blockersOf(page, state = null) {
   const errs = await page.evaluate(errorsOnPage, state.fields.map((f) => f.id)).catch(() => ({ fields: {}, page: '' }));
   const list = [];
   const seen = new Set();
-  const add = (code, f, why) => { seen.add(f.id); list.push({ code, id: f.id, question: f.question || '', kind: f.kind || '', shows: String(f.value || '').slice(0, 80), why }); };
+  // entry: the numbered job or school box the field is in ("Work Experience 2"), so repeated fields stay apart.
+  const boxes = await boxLabels(page).catch(() => ({}));
+  const add = (code, f, why) => { seen.add(f.id); list.push({ code, id: f.id, entry: boxes[f.id] || '', question: f.question || '', kind: f.kind || '', shows: String(f.value || '').slice(0, 80), why }); };
   for (const u of unresolved.values()) {
     const now = await u.locate().catch(() => null);
     if (u.kind === 'file') { list.push({ code: 'upload_failed', id: now?.id, question: u.question, kind: 'file', shows: '', why: u.reason }); if (now) seen.add(now.id); continue; }
@@ -857,7 +859,6 @@ async function identityOf(field) {
 // blocker check as always (see guardedNext), so one repair that worked can't carry another that didn't.
 async function recoverFields(page, state, ctx, filled) {
   const record = { attempted: 0, resolved: 0, failed: 0 };
-  if (!ctx.repair) return record;
   // What gets repaired is what blocks the page: the same list Next and Submit check (blockersOf). A failed fill is on it
   // by its own identity (one job entry's failure isn't another's); a verified fill or repair takes it off, so it stays
   // out of later rounds. Page errors no field owns aren't fields, so there's nothing to repair for them. A failed optional
@@ -866,15 +867,30 @@ async function recoverFields(page, state, ctx, filled) {
   const ids = new Set(stopsNext(list).map((b) => b.id).filter(Boolean));
   const candidates = [];
   for (const f of state.fields) if (ids.has(f.id) || (await identityOf(f)).key) candidates.push(f);
-  for (const field of candidates.slice(0, 6)) {
-    if (M_SENSITIVE(field.question) || !ACTION_FOR[field.kind]) continue;
+  // The recovery report: every field recovery looked at, with the blocker that brought it here, by its job or school
+  // box when it's in one.
+  const boxes = await boxLabels(page).catch(() => ({}));
+  for (const f of candidates) f.entry = boxes[f.id] || '';
+  for (const f of candidates) {
+    const e = journal(ctx, f);
+    const b = list.find((x) => x.id === f.id);
+    e.blocker = b ? { code: b.code, why: b.why } : e.blocker || { code: 'not_kept', why: 'an earlier fill did not stay' };
+  }
+  const skip = (field, why) => { const e = journal(ctx, field); if (!e.attempts.length) { e.eligible = false; e.ineligible = why; } else e.stopped = why; };
+  if (!ctx.repair) { for (const f of candidates) skip(f, 'AI repair is off for this run'); return record; }
+  for (const [i, field] of candidates.entries()) {
+    if (i >= 6) { skip(field, 'more than six fields needed repair on this page'); continue; }
+    if (M_SENSITIVE(field.question)) { skip(field, 'a private ID field is never sent to the AI'); continue; }
+    if (!ACTION_FOR[field.kind]) { skip(field, `a ${field.kind} field is never repaired`); continue; }
     const evidence = await at(page, field.id).evaluate(fieldEvidence).catch(() => ({ error: '', constraints: {} }));
     const previous = [...filled].reverse().find(x => x.question.endsWith(field.question) && x.answer);
     const saved = bankAnswer(field, ctx.bank);
     const original = saved?.answer || previous?.answer || '';
     const key = `${ctx.step}:${field.question}`;
     const count = ctx.repairs.get(key) || 0;
-    if (count >= 2 || ctx.repairCalls >= 8) continue;
+    if (count >= 2 || ctx.repairCalls >= 8) { skip(field, count >= 2 ? 'it was already repaired twice' : 'the run used all eight repairs'); continue; }
+    const story = journal(ctx, field);
+    story.eligible = true; story.ineligible = '';
     ctx.repairs.set(key, count + 1); ctx.repairCalls++;
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
     const packet = { target: field.id, action: ACTION_FOR[field.kind], question: field.question.slice(0, 400), kind: field.kind,
@@ -890,23 +906,90 @@ async function recoverFields(page, state, ctx, filled) {
       if (now && (now.kind === 'listbox' || now.kind === 'multiselect')) now.options = await optionsOf(page, now);
       const guard = now && isProtected({ ...now, options: now.options || field.options }) ? protectedChoice(now, ctx.bank) : null;
       const verdict = vetRepair(action, now, { target: field.id, original, guard });
+      const attempt = { action: typeof action?.action === 'string' ? action.action.slice(0, 10) : '', value: typeof action?.value === 'string' ? action.value.slice(0, 80) : '' };
+      story.attempts.push(attempt);
       if (!verdict.ok) {
+        Object.assign(attempt, { verdict: 'refused', reason: verdict.reason, verified: false });
         ctx.log(`Repair refused: ${field.question.slice(0, 60)}: ${verdict.reason}`);
         filled.push({ question: field.question, answer: typeof action?.value === 'string' ? action.value.slice(0, 80) : undefined, source: 'ai-repair', status: 'refused', reason: verdict.reason, required: field.required });
         record.refused = (record.refused || 0) + 1;
         continue;
       }
-      if ((packet.history || []).some(h => h.value === verdict.value)) continue;
+      if ((packet.history || []).some(h => h.value === verdict.value)) { Object.assign(attempt, { verdict: 'skipped', reason: 'the AI proposed a value already tried', verified: false }); continue; }
+      Object.assign(attempt, { action: verdict.action, value: verdict.value.slice(0, 80), verdict: 'accepted' });
       ctx.repairHistory.set(key, [...packet.history, { value: verdict.value, error: packet.error }]);
       record.attempted++;
       // The flag this repair answers, read before it: only that same flag can be a leftover afterwards.
       const signal = signalOf(list.find((b) => b.id === field.id));
       const ok = await put(page, now, verdict.value, [], [], await identityOf(now)).catch(() => false);
       filled.push({ question: field.question, answer: verdict.value, source: 'ai-repair', action: verdict.action, status: ok ? 'filled' : 'failed', required: field.required });
+      attempt.verified = !!ok;
+      if (!ok) attempt.reason = unresolved.get((await identityOf(now)).key)?.reason || 'the page did not keep it';
       if (ok) { record.resolved++; const after = await current(page, now).catch(() => null); if (after) repaired.set(after.id, { value: String(after.value || ''), signal }); } else record.failed++;
-    } catch (e) { ctx.log(`Repair unavailable: ${e.message}`); }
+    } catch (e) {
+      ctx.log(`Repair unavailable: ${e.message}`);
+      story.attempts.push({ action: '', value: '', verdict: 'unavailable', reason: String(e.message || e).slice(0, 120), verified: false });
+    }
   }
   return record;
+}
+
+// ---- The recovery report (step 5) ----------------------------------------------------------------------------------
+// One entry per field recovery looked at, or that still blocks at the end: which page, which job or school entry (its
+// section, so two "Job Title" boxes are two entries), its blocker code, whether the AI could be asked and why not, each
+// attempt (the action proposed, accepted or refused and why, and whether the page kept it), and how it ended. Never in
+// it: what was sent to the AI, credentials, or page HTML.
+function journal(ctx, f, page = ctx.pageLabel || '') {
+  const k = `${page}|${f.entry || ''}|${f.kind || ''}|${f.question || ''}`;
+  let e = ctx.recovery.get(k);
+  if (!e) { e = { page, entry: f.entry || '', question: f.question || '', kind: f.kind || '', blocker: null, eligible: null, ineligible: '', attempts: [] }; ctx.recovery.set(k, e); }
+  if (f.id) e.id = f.id;
+  return e;
+}
+
+// What the person has to do about one blocker, in plain words.
+function todo(b, e) {
+  const q = b.question ? `"${b.question.slice(0, 60)}"${b.entry ? ` (${b.entry})` : ''}` : '';
+  const base = {
+    required_empty: `Fill in ${q}: it's required and nothing is in it.`,
+    not_kept: `Check ${q}: the page didn't keep the answer${b.shows ? ` and shows "${b.shows.slice(0, 40)}"` : ''}. Set it by hand.`,
+    not_found: `Find ${q} on the page and check it: it was redrawn and couldn't be found again.`,
+    upload_failed: `Upload your resume in ${q || 'the resume box'} by hand: the site never showed it as uploaded.`,
+    invalid: `Fix ${q}: the site says "${String(b.why).slice(0, 100)}".`,
+    field_error: `Fix ${q}: the site says "${String(b.why).slice(0, 100)}".`,
+    page_error: `Read the message on the page: "${String(b.why).slice(0, 120)}".`,
+    unreadable: 'Look at the page: the filler could not read it.',
+  }[b.code] || `Check ${q}.`;
+  const last = e?.attempts?.[e.attempts.length - 1];
+  const more = !e ? '' : e.eligible === false ? ` (Not sent to the AI: ${e.ineligible}.)`
+    : last?.verdict === 'refused' ? ` (The AI's fix was refused: ${last.reason}.)`
+      : last?.verdict === 'accepted' && !last.verified ? ` (The AI's fix "${last.value.slice(0, 40)}" didn't stay.)`
+        : last?.verdict === 'unavailable' ? ' (The AI could not be reached.)' : '';
+  return base + more;
+}
+
+// The report's recovery part, at the end of the run. A field still on the last blocker list needs the person (when
+// the run stops for them) or is context (a page message at Review in manual mode); one that left the list is resolved
+// when a repair of it was verified, otherwise cleared (the page or a later fill fixed it). Attempts are kept either way.
+function recoveryReport(ctx, status) {
+  const final = ctx.blockers || [];
+  const on = (e) => final.find((b) => (b.id && b.id === e.id) || (b.question === e.question && (b.kind === e.kind || !b.kind) && (b.entry || '') === e.entry));
+  for (const b of final) {
+    const e = [...ctx.recovery.values()].find((x) => x.page === (ctx.pageLabel || '') && on(x) === b) || journal(ctx, b);
+    if (!e.blocker) e.blocker = { code: b.code, why: b.why };
+    if (e.eligible === null) {
+      e.eligible = false;
+      e.ineligible = { page_error: 'a page message no field owns: there is no field to repair', not_found: 'the field is gone from the page',
+        upload_failed: 'uploads are never repaired', unreadable: 'the page could not be read' }[b.code] || 'recovery did not reach it';
+    }
+  }
+  const recovery = [...ctx.recovery.values()].map(({ id, ...e }) => {
+    const b = e.page === (ctx.pageLabel || '') ? on({ id, ...e }) : null;
+    const state = b ? (status === 'needs_human' ? 'needs_you' : 'context') : e.attempts.some((a) => a.verified) ? 'resolved' : 'cleared';
+    return { ...e, status: state, ...(state === 'needs_you' ? { todo: todo(b, { ...e }) } : {}) };
+  });
+  const needsYou = recovery.filter((e) => e.status === 'needs_you').map((e) => ({ page: e.page, entry: e.entry, question: e.question, todo: e.todo }));
+  return { recovery, needsYou };
 }
 // For a protected question (recovery.js PROTECTED): the one choice the owner's saved answer allows, or why there is none.
 // The saved answer for the question itself, or (Workday's boxes, saved one by one) the one box saved as Yes.
@@ -991,12 +1074,13 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
-  const ctx = { bank, ai, log, resume, experience, repair, repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, experience, repair, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), entryIds: new Set(), step: 0 };
   let stepLabel = '';
   tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
   const pages = [];
   // blockers: what still stood in the way the last time the page was checked (codes in blockersOf), for the report.
-  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []) });
+  // recovery / needsYou: the recovery report (see recoveryReport).
+  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status) });
   let stuck = 0;
   let signIns = 0;
   let reloads = 0;
@@ -1086,8 +1170,9 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     const label = state.step.name || `page ${turn + 1}`;
     // Failures belong to their page: a new page starts with an empty list (the same page again keeps it).
     const pageKey = `${state.step.n}:${state.step.name}:${state.url}`;
-    if (pageKey !== ctx.pageKey) { unresolved.clear(); repaired.clear(); ctx.pageKey = pageKey; }
+    if (pageKey !== ctx.pageKey) { unresolved.clear(); repaired.clear(); ctx.blockers = []; ctx.pageKey = pageKey; }
     stepLabel = label;
+    ctx.pageLabel = label;
     if (jobCheck) {
       const skip = await jobCheck(state.fields.map((f) => f.question)).catch(() => null);
       if (skip) return result('skipped', skip);

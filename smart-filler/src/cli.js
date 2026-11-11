@@ -160,6 +160,15 @@ async function fill() {
     for (const f of p.fields) console.log(`  ${f.status.padEnd(8)} ${(f.source || '').padEnd(6)} ${f.question.slice(0, 70)}${f.answer ? ` = ${String(f.answer).slice(0, 50)}` : ''}${f.reason ? `  (${f.reason})` : ''}${f.status === 'unknown' && f.options?.length ? `\n           choices: ${f.options.join(' | ')}` : ''}`);
   }
   console.log(`\n${r.status}: ${r.reason}`);
+  // The recovery report, short: what the AI repaired, and what is left for you.
+  for (const e of r.recovery || []) {
+    const tries = e.attempts.map((a) => `${a.action || '?'} "${a.value}" ${a.verdict}${a.verdict === 'accepted' ? (a.verified ? ', kept' : ', not kept') : ''}`).join('; ');
+    console.log(`  recovery ${e.status.padEnd(9)} ${e.page}${e.entry ? ` / ${e.entry}` : ''}: ${e.question.slice(0, 60)} [${e.blocker?.code || '?'}]${tries ? ` — ${tries}` : e.eligible === false ? ` — not sent to the AI: ${e.ineligible}` : ''}`);
+  }
+  if (r.needsYou?.length) {
+    console.log('\nWhat you need to do:');
+    for (const n of r.needsYou) console.log(`  - ${n.page}: ${n.todo}`);
+  }
   const dir = reportsDir;
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${siteKeyOf(url)}.json`);
@@ -170,7 +179,7 @@ async function fill() {
     console.log(`Screenshot: ${file.replace(/\.json$/, '.png')}`);
     writeFileSync(file.replace(/\.json$/, '.html'), await page.content().catch(() => ''));
   }
-  const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step) };
+  const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step), needsYou: r.needsYou || [] };
   if (!values.headless && r.status !== 'submitted') {
     console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
     progress({ state: 'waiting', ...final, message: r.status === 'ready' ? 'Filled to Review. Check it and click Submit in the filler window, or close the window to leave it.' : `Needs you: ${r.reason}` });
