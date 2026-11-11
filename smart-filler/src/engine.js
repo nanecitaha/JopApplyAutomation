@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, vetRepair } from './recovery.js';
+import { ACTION_FOR, fieldEvidence, isOptOut, isProtected, protectedPickAllowed, resolveChoice, savedOption, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
 
@@ -135,10 +135,14 @@ const unchosen = (key) => { const u = unresolved.get(key); return u && u.code ==
 const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved.slice(0, 80), source, status: 'left', reason: `Not chosen: ${u.reason}.`, required: field.required, review: true,
   kind: field.kind, options: (field.options || []).slice(0, 30) });
 
-// When no option says the saved answer, the AI is asked to choose one, so the field isn't left for the person (the
-// owner's decision: an answered application over a blank one, on every question). Two tries, in order:
+// When no option says the saved answer, the AI is asked to choose one, so the field isn't left for the person. Two
+// tries, in order:
 //   1. the repair model, given the saved answer and the options: the option that means the same;
 //   2. the answer model, which knows the resume and the bank: the option it works out from those.
+// The AI can interpret an answer; it can't override a known fact. On a protected question (identity, legal status,
+// consent) there is a saved answer, so only the first try runs, and its pick is used only when it is plainly the
+// same answer (protectedPickAllowed): never the opposite Yes/No, never one of two "Yes…" options. Otherwise the
+// field is left and a required one stops the run.
 // Only a label that is one of the options offered is ever used; anything else chooses nothing. Every such pick is in
 // the report (source 'ai-choice', with the saved answer, and in aiChoices). With the AI off, the field is left as before.
 const AI_PICKS = 12; // per run
@@ -147,16 +151,21 @@ async function aiPick(ctx, field, u, options) {
   ctx.picks = (ctx.picks || 0) + 1;
   const offered = (label) => { const x = String(label ?? '').trim(); return options.find((o) => o === x) || options.find((o) => o.trim().toLowerCase() === x.toLowerCase()) || null; };
   const kind = field.kind === 'multiselect' ? 'listbox' : field.kind;
+  const guarded = isProtected({ question: field.question, options });
   if (ctx.repair) {
     try {
       ctx.log(`Asking the AI to choose: ${field.question.slice(0, 60)}`);
       const r = await ctx.repair({ target: field.id, action: 'select', question: field.question.slice(0, 400), kind, value: '', original: u.saved.slice(0, 2000), options: options.slice(0, 60),
         error: 'No offered option has the same words as the saved answer. Choose the one offered option that means the same.', constraints: {}, history: [] });
       const label = r && ['select', 'set'].includes(r.action) && String(r.target) === String(field.id) ? offered(r.value) : null;
+      if (label && guarded && !protectedPickAllowed(label, u.saved, options, u.choice?.hints)) {
+        ctx.log(`AI choice refused: ${field.question.slice(0, 60)}: it is not plainly your saved answer`);
+        return null;
+      }
       if (label) return { label, how: 'the option that means the same as your saved answer' };
     } catch { /* the next try */ }
   }
-  if (ctx.ai) {
+  if (ctx.ai && !guarded) {
     try {
       const a = (await ctx.ai([{ id: field.id, question: field.question, kind, options: options.slice(0, 60), section: field.section }]))[field.id];
       const label = a && a.status === 'answered' ? offered(a.answer) : null;
@@ -296,6 +305,12 @@ async function current(page, field) {
   if (same) return same;
   const alike = state.fields.filter((f) => f.kind === field.kind && f.question === field.question);
   return alike.length === 1 ? alike[0] : null;
+}
+
+// The field with this page-reader mark and kind, or null: for fields whose label others share.
+async function byId(page, field) {
+  const state = await look(page).catch(() => null);
+  return state ? state.fields.find((f) => f.id === field.id && f.kind === field.kind) || null : null;
 }
 
 const PHONE_Q = /\b(phone|mobile|cell|telephone|tel)\b/i;
@@ -524,11 +539,12 @@ async function fillPage(page, state, ctx) {
   for (const field of state.fields) {
     // A protected choice the page already holds (a saved draft, a site preset) is checked against the saved answer.
     // One that says something else is kept as it is, and stops the run for you: it is never changed and never passed.
-    if (field.value && !ctx.entryIds.has(`${state.step.n}:${field.id}`) && !ctx.checked.has(`${state.step.n}:${field.kind}|${field.question}`)) {
-      ctx.checked.add(`${state.step.n}:${field.kind}|${field.question}`);
+    // By the field itself, not its label: two questions with the same wording are both checked.
+    if (field.value && !ctx.entryIds.has(`${state.step.n}:${field.id}`) && !ctx.checked.has(`${state.step.n}:${field.id}`)) {
+      ctx.checked.add(`${state.step.n}:${field.id}`);
       const clash = await prefilledConflict(page, field, ctx.bank).catch(() => null);
       if (clash) {
-        unresolved.set(`${field.kind}|${field.question}`, { question: field.question, kind: field.kind, required: !!field.required, locate: () => current(page, field), reason: clash.reason, code: 'conflict', choice: {}, saved: clash.saved });
+        unresolved.set(`${field.kind}|${field.question}|${field.id}`, { question: field.question, kind: field.kind, required: !!field.required, locate: () => byId(page, field), reason: clash.reason, code: 'conflict', choice: {}, saved: clash.saved });
         done.push({ question: field.question, saved: clash.saved.slice(0, 80), source: 'bank', status: 'left', reason: `Not changed: ${clash.reason}.`, required: field.required, review: true, kind: field.kind });
       }
     }

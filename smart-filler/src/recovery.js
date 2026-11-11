@@ -52,9 +52,11 @@ const OPT_OUTS = new Set([
 
 // Words as an answer: case and punctuation don't matter; every word, qualifier and number does.
 // Symbols that are part of an answer stay: "C++" is not "C#" or "C", "7+" is not "7", "<5" is not "5", "50%" is not
-// "50", and a minus that starts a number is its sign. A space before such a symbol is only formatting ("7 +").
+// "50", and a minus that starts a number is its sign, with or without a space after it ("- 5" is minus five). A dash
+// after a word or a number is a dash ("5 - 7", "non-5"). A space before such a symbol is only formatting ("7 +").
 const plain = (s) => String(s || '').toLowerCase().replace(/[\u2212\uFE63\uFF0D]/g, '-')
-  .replace(/(^|[^\p{L}\p{N}])-(?=\d)/gu, '$1\u0001').replace(/[^\p{L}\p{N}+#<>=%\u0001]+/gu, ' ').replace(/\u0001/g, '-')
+  .replace(/-\s*(?=\d)/g, (m, at, all) => (/[\p{L}\p{N}]\s*$/u.test(all.slice(0, at)) ? ' ' : '\u0001'))
+  .replace(/[^\p{L}\p{N}+#<>=%\u0001]+/gu, ' ').replace(/\u0001/g, '-')
   .replace(/\s+(?=[+#%])/g, '').trim();
 // Endings that are only how a site labels its options, never part of the answer, and only on questions where that's
 // so: Workday's "(United States of America)" after EEO identity answers. On a location or work-authorization question
@@ -140,6 +142,25 @@ export function resolveChoice(options, answer, field = null, { alternates = [], 
   const a = plain(said);
   const near = offered.filter((o) => { const p = plain(o); return within(p, a) || within(a, p) || (hints || []).some((h) => within(p, plain(h))); }).slice(0, 3);
   return no(`no choice says your saved answer "${said.slice(0, 40)}"${near.length ? ` (the nearest, ${near.map((n) => `"${n.slice(0, 50)}"`).join(', ')}, ${near.length > 1 ? 'say' : 'says'} something else)` : ''}`, near);
+}
+
+// May the AI's pick be used on a protected question (aiPick in engine.js)? The AI can find how the site words the
+// saved answer; it can never choose another answer. Code can't judge meaning, so only two cases pass, and in both the
+// option is the only one of its kind on offer:
+//   - the saved answer is a bare Yes or No, and the pick is the only option that starts with that same word
+//     ("Yes" for "Yes. If presented with an offer, I understand…"; never "No…", and never one of two "Yes…" options);
+//   - the saved answer is a complete opt-out, and the pick is the only option carrying one of the entry's hints, which
+//     the owner approved as their decline wordings ("opt out", "decline").
+// Anything else (a saved "Yes (does not require sponsorship)" against "Yes (requires sponsorship)") is refused.
+export function protectedPickAllowed(label, saved, options, hints = []) {
+  const first = (x) => (plain(x).split(' ')[0] || '');
+  const yn = canon(saved);
+  if (yn === 'yes' || yn === 'no') return first(label) === yn && options.filter((o) => first(o) === yn).length === 1;
+  if (isOptOut(saved)) {
+    const has = (o) => (hints || []).some((h) => plain(h) && within(plain(o), plain(h)));
+    return has(label) && options.filter(has).length === 1;
+  }
+  return false;
 }
 
 // Numbers as written, thousands separators joined, with a sign only when it is one ("-5", not the dash in "100-120").

@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M, bankAnswer, degreeNames } from '../src/answers.js';
 import { fillApplication } from '../src/engine.js';
-import { resolveChoice, vetRepair } from '../src/recovery.js';
+import { protectedPickAllowed, resolveChoice, vetRepair } from '../src/recovery.js';
 import { stepPage, startMock } from '../mock/mock-workday.js';
 
 let browser;
@@ -404,4 +404,78 @@ test('the AI pick on experience.json: a Degree and a Field of Study the site wor
     assert.deepEqual(packets.find((p) => p.question === 'Field of Study').options, ['Computer and Information Science', 'Mathematics'], 'the options the search and the whole list showed');
     assert.deepEqual(r.aiChoices.map((c) => [c.question, c.saved, c.chose]), [['Test University: Degree', "Bachelor's", 'Bachelor of Science (B.S)'], ['Test University: Field of Study', 'Computer Science', 'Computer and Information Science']]);
   } finally { await page.close(); mock.server.close(); }
+});
+
+// ---- After the review of 04494be: the AI can interpret an answer, it can't override a known fact.
+
+test('the AI returns the opposite sponsorship answer and the site offers it: the filler still refuses it', async () => {
+  const SPONSOR_Q = 'Will you now or in the future require sponsorship for employment visa status?';
+  const options = ['Yes, I will require sponsorship', 'No, I will not require sponsorship'];
+  const log = [];
+  const asked = [];
+  const opposite = await run(select('sponsor', SPONSOR_Q, options), { bank: bank({}, { sponsorship: 'No' }), log: (t) => log.push(t),
+    repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'Yes, I will require sponsorship', reason: 'closest' }; },
+    ai: async (qs) => Object.fromEntries(qs.map((q) => [q.id, { status: 'answered', answer: 'Yes, I will require sponsorship' }])) });
+  assert.equal(asked.length, 1);
+  assert.equal(opposite.seen.changes, 0, 'nothing was selected');
+  assert.equal(opposite.seen.next, false, `Next was clicked, sending ${JSON.stringify(opposite.seen.sent)}`);
+  assert.equal(opposite.r.status, 'needs_human', opposite.r.reason);
+  assert.deepEqual(opposite.r.aiChoices, []);
+  assert.ok(log.some((t) => /AI choice refused/.test(t)), log.join('\n'));
+  // The same answer in the site's words is taken.
+  const same = await run(select('sponsor', SPONSOR_Q, options), { bank: bank({}, { sponsorship: 'No' }),
+    repair: async (p) => ({ action: 'select', target: p.target, value: 'No, I will not require sponsorship', reason: 'same' }) });
+  assert.equal(same.r.status, 'ready', same.r.reason);
+  assert.deepEqual(same.seen.sent, { sponsor: 'No, I will not require sponsorship' });
+  // The bug this branch began with, through the AI: a qualified saved answer is never traded for another.
+  const qualified = await run(select('auth', AUTH_Q, ['Yes (requires sponsorship)', 'No']), { bank: bank({}, { work_auth: 'Yes (does not require sponsorship)' }),
+    repair: async (p) => ({ action: 'select', target: p.target, value: 'Yes (requires sponsorship)', reason: 'closest' }) });
+  assert.equal(qualified.seen.changes, 0);
+  assert.equal(qualified.seen.next, false);
+});
+
+test('protected questions: which AI picks are plainly the saved answer', () => {
+  const ok = protectedPickAllowed;
+  assert.equal(ok('Yes. If presented with an offer, I understand that documentation is required', 'Yes', ['Yes. If presented with an offer, I understand that documentation is required', 'No']), true);
+  assert.equal(ok('No', 'Yes', ['Yes, I am', 'No']), false, 'the opposite');
+  assert.equal(ok('Yes (requires sponsorship)', 'Yes', ['Yes (requires sponsorship)', 'Yes (does not require sponsorship)', 'No']), false, 'two Yes options: a bare Yes does not say which');
+  assert.equal(ok('Yes (requires sponsorship)', 'Yes (does not require sponsorship)', ['Yes (requires sponsorship)', 'No']), false, 'a qualified answer is only itself');
+  assert.equal(ok('Not applicable', 'No', ['Yes', 'Not applicable']), false, 'starts with other words');
+  const hints = ['decline', 'prefer not', 'opt out'];
+  assert.equal(ok('Opt Out', 'Decline To Self Identify', ['Male', 'Female', 'Opt Out'], hints), true);
+  assert.equal(ok('I decline to self-identify for protected veteran status', "I don't wish to answer", ['I am a protected veteran', 'I am not a protected veteran', 'I decline to self-identify for protected veteran status'], hints), true);
+  assert.equal(ok('Male', 'Decline To Self Identify', ['Male', 'Female', 'Opt Out'], hints), false);
+  assert.equal(ok('Opt Out', 'Decline To Self Identify', ['Male', 'Female', 'Opt Out'], []), false, 'no approved decline wording');
+  assert.equal(ok('Opt Out', 'Decline To Self Identify', ['Opt Out', 'I decline', 'Male'], hints), false, 'two decline options');
+  assert.equal(ok('Male', 'Female', ['Male', 'Female'], hints), false);
+});
+
+test('an EEO question: the AI may pick the one decline option your hints name, never an identity', async () => {
+  const b = bank({}, { gender: 'Decline To Self Identify' });
+  b.gender.hints = ['decline', 'prefer not', 'opt out'];
+  const fields = select('gender', 'Gender', ['Male', 'Female', 'Opt Out']);
+  const good = await run(fields, { bank: b, repair: async (p) => ({ action: 'select', target: p.target, value: 'Opt Out', reason: '' }) });
+  assert.equal(good.r.status, 'ready', good.r.reason);
+  assert.deepEqual(good.seen.sent, { gender: 'Opt Out' });
+  const bad = await run(fields, { bank: b, repair: async (p) => ({ action: 'select', target: p.target, value: 'Male', reason: '' }),
+    ai: async (qs) => Object.fromEntries(qs.map((q) => [q.id, { status: 'answered', answer: 'Male' }])) });
+  assert.equal(bad.seen.changes, 0);
+  assert.equal(bad.seen.next, false);
+});
+
+test('two questions with the same wording are both checked: a wrong answer already in the second stops the run', async () => {
+  const SPONSOR_Q = 'Will you now or in the future require sponsorship for employment visa status?';
+  const { r, seen } = await run(select('s1', SPONSOR_Q, ['Yes', 'No']) + select('s2', SPONSOR_Q, ['Yes', 'No'])
+    + `<script>document.getElementById('s1').value = 'No'; document.getElementById('s2').value = 'Yes';</script>`, { bank: bank({}, { sponsorship: 'No' }) });
+  assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+  assert.deepEqual(seen.now, { s1: 'No', s2: 'Yes' }, 'both kept as they were');
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.deepEqual(r.blockers.map((b) => [b.code, b.shows]), [['conflict', 'Yes']]);
+});
+
+test('a minus with a space after it is still a minus: "- 5" is not "5"', () => {
+  assert.equal(pick(['5', '10'], '- 5', 'Offset'), null);
+  assert.equal(pick(['5', '-5'], '- 5', 'Offset'), '-5');
+  assert.equal(pick(['5', '10'], '− 5', 'Offset'), null, 'the Unicode minus too');
+  assert.equal(pick(['5-7 years', '57 years'], '5 - 7 years', 'Experience'), '5-7 years', 'a dash between numbers is still a range');
 });
