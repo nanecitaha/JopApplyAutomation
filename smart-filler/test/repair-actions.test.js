@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { M } from '../src/answers.js';
 import { fillApplication } from '../src/engine.js';
-import { isProtected, preserves, sameAnswer, savedOption, vetRepair } from '../src/recovery.js';
+import { isOptOut, isProtected, preserves, sameAnswer, savedOption, vetRepair } from '../src/recovery.js';
 
 const text = { id: '7', kind: 'text', question: 'What are your salary expectations?', value: '101000120000' };
 const office = { id: '8', kind: 'select', question: 'Preferred office', options: ['Austin', 'Boston'], value: '' };
@@ -20,14 +20,14 @@ test('fill: formatting, the same digits, or a number inside the saved range are 
   assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: '$101,000-$120,000' }).ok, true);
   assert.equal(vet({ action: 'fill', value: '5555550123' }, phone, { original: '+1 (555) 555-0123' }).ok, true);
   assert.equal(vet({ action: 'fill', value: 'TESTY' }, text, { original: 'Testy' }).ok, true);
-  assert.equal(preserves('100k-120k', '115000'), true);
+  assert.equal(preserves('100k-120k', '115000', text), true);
 });
 
 test('fill: a value that changes the saved answer is refused', () => {
   assert.match(vet({ action: 'fill', value: '95000' }, text, { original: '$101,000-$120,000' }).reason, /changes your saved answer/);
   assert.equal(vet({ action: 'fill', value: '123' }, text, { original: '1234' }).ok, false, 'a dropped digit');
   assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: '' }).ok, false, 'no saved answer to adapt');
-  assert.equal(preserves('100k-120k', '50'), false, 'a number in other units');
+  assert.equal(preserves('100k-120k', '50', text), false, 'a number outside the range');
 });
 
 test('the action must fit the field, name the field asked about, and be one of fill, select, check', () => {
@@ -54,7 +54,7 @@ test('select and check: only options the page offers now', () => {
 test('protected questions: only the option the saved answer maps to, exactly or as an approved decline', () => {
   const eth = { id: '3', kind: 'select', question: 'Ethnicity', options: ['Asian', 'White', 'I do not wish to answer. (United States of America)'] };
   assert.equal(isProtected(eth), true);
-  const label = savedOption(eth.options, 'Decline to self-identify');
+  const label = savedOption(eth.options, 'Decline to self-identify', eth);
   assert.equal(label, 'I do not wish to answer. (United States of America)');
   assert.equal(vet({ action: 'select', value: label }, eth, { guard: { label } }).ok, true);
   assert.match(vet({ action: 'select', value: 'White' }, eth, { guard: { label } }).reason, /only your saved answer/);
@@ -189,4 +189,55 @@ test('phone digits are only normalized on a phone field with one saved number', 
   assert.equal(vet({ action: 'fill', value: '5555550123' }, phone, { original: '+1 (555) 555-0123' }).ok, true);
   assert.equal(vet({ action: 'fill', value: '5555550123' }, text, { original: '+1 (555) 555-0123' }).ok, false, 'not a phone field');
   assert.equal(vet({ action: 'fill', value: '5555550123' }, phone, { original: '555-0123 or 555-0199' }).ok, false, 'two numbers saved');
+});
+
+// ---- Regressions from Codex's review of 86d335d.
+
+test('a range becomes one number only on a pay field, only when the whole answer is a range, keeping its units', () => {
+  const zip = { id: '30', kind: 'text', question: 'ZIP code' };
+  assert.equal(vet({ action: 'fill', value: '10000' }, zip, { original: '12345-6789' }).ok, false, 'a ZIP is not a range');
+  assert.equal(vet({ action: 'fill', value: '6' }, { id: '31', kind: 'text', question: 'Years of experience' }, { original: '5-7' }).ok, false, 'not a pay field');
+  const range = '$101,000–$120,000';
+  assert.equal(vet({ action: 'fill', value: '101000–120000 per month' }, text, { original: range }).ok, false, 'a pay period added');
+  assert.equal(vet({ action: 'fill', value: '€110000' }, text, { original: range }).ok, false, 'another currency');
+  assert.equal(vet({ action: 'fill', value: '-110000' }, text, { original: range }).ok, false, 'a sign');
+  assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: 'Around 100-120k depending on benefits' }).ok, false, 'the whole answer must be a range');
+  const hourly = { id: '32', kind: 'text', question: 'Desired hourly pay rate' };
+  assert.equal(vet({ action: 'fill', value: '45' }, hourly, { original: '$40-$50 per hour' }).ok, false, 'the pay period dropped');
+  assert.equal(vet({ action: 'fill', value: '$125,000' }, text, { original: '125000' }).ok, false, 'a currency added');
+  // Still allowed:
+  assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: range }).ok, true);
+  assert.equal(vet({ action: 'fill', value: '$110,000' }, text, { original: range }).ok, true);
+  assert.equal(vet({ action: 'fill', value: '45/hr' }, hourly, { original: '$40-$50 per hour' }).ok, true);
+  assert.equal(vet({ action: 'fill', value: '12345 6789' }, zip, { original: '12345-6789' }).ok, true, 'formatting only');
+  assert.equal(preserves('5', '-5', { question: 'Offset' }), false, 'a sign changes a number');
+});
+
+test('an opt-out is a complete opt-out phrase, never an answer that contains "decline"', () => {
+  assert.equal(isOptOut('I decline sponsorship'), false);
+  assert.equal(sameAnswer('I decline sponsorship', 'I prefer not to answer'), false);
+  assert.equal(savedOption(['Yes', 'No', 'I decline sponsorship'], 'Decline to self-identify'), null);
+  assert.equal(savedOption(['Yes', 'No', 'I decline sponsorship', 'I prefer not to answer'], 'Prefer not to say'), 'I prefer not to answer');
+  assert.equal(sameAnswer("I don't wish to answer", 'I do not wish to answer.'), true);
+  assert.equal(savedOption(['Asian (United States of America)', 'I do not wish to answer. (United States of America)'], 'Decline to self-identify', { question: 'Ethnicity' }),
+    'I do not wish to answer. (United States of America)');
+});
+
+test('a protected question through the repair path: "I decline sponsorship" is refused for a saved opt-out', async () => {
+  const SPONSOR = `<div data-automation-id="formField-sponsor"><label for=sp>Will you now or in the future require visa sponsorship?</label>
+    <select id=sp><option value="">Select One</option><option>Yes</option><option>No</option><option>I decline sponsorship</option>
+    <option>I prefer not to answer</option></select><p data-automation-id=inputAlert>Please choose again.</p></div>
+    <script>document.getElementById('sp').value = 'Yes';</script>`;
+  const b = bank();
+  b.sponsorship.answer = 'Prefer not to say';
+  const asked = [];
+  const { r, rows, seen } = await run(SPONSOR, { bank: b,
+    repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'I decline sponsorship', reason: 'declines' }; } });
+  assert.equal(asked.length, 1, 'the repair was asked');
+  const fix = rows.find((f) => f.source === 'ai-repair');
+  assert.equal(fix?.status, 'refused', JSON.stringify(rows));
+  assert.match(fix.reason, /only your saved answer \("I prefer not to answer"\)/);
+  assert.equal(seen.changes, 0);
+  assert.equal(seen.value, 'Yes', 'left as the page had it');
+  assert.equal(r.status, 'needs_human', r.reason);
 });

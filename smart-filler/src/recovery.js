@@ -35,8 +35,20 @@ export const isProtected = (field) => PROTECTED.test(`${field.question || ''} ${
 
 const RYES = /^(yes|y|true|on|checked)$/i;
 const RNO = /^(no|n|false|off|unchecked)$/i;
-// "I prefer not to answer", "Decline to self-identify", "I do not wish to answer" … are one answer.
-export const DECLINE = /\b(decline|prefer not|not wish|don.?t wish|do not wish|choose not|rather not|not to (answer|disclose|say|self))/i;
+// Complete opt-out answers, compared as whole answers (after case, punctuation and an identity question's display
+// label). "I decline sponsorship" contains "decline" but is an answer, not an opt-out, so it isn't here.
+const OPT_OUTS = new Set([
+  'decline', 'decline to answer', 'decline to state', 'decline to self identify', 'decline to identify', 'decline to disclose',
+  'i decline to answer', 'i decline to state', 'i decline to self identify', 'i decline to identify', 'i decline to disclose',
+  'prefer not to answer', 'prefer not to say', 'prefer not to disclose', 'prefer not to self identify', 'prefer not to respond',
+  'i prefer not to answer', 'i prefer not to say', 'i prefer not to disclose', 'i prefer not to self identify', 'i prefer not to respond',
+  'i do not wish to answer', 'i don t wish to answer', 'i do not want to answer', 'i don t want to answer',
+  'i do not wish to self identify', 'i don t wish to self identify', 'i do not wish to disclose', 'i don t wish to disclose',
+  'i do not wish to identify', 'i do not wish to provide this information', 'i do not wish to respond',
+  'i choose not to answer', 'i choose not to disclose', 'i choose not to self identify', 'i choose not to identify',
+  'choose not to answer', 'choose not to disclose', 'choose not to self identify',
+  'i would rather not say', 'i would rather not answer', 'rather not say', 'no answer', 'not disclosed', 'not declared',
+]);
 
 // Words as an answer: case and punctuation don't matter; every word, qualifier and number does.
 const plain = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -46,6 +58,8 @@ const plain = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '
 const IDENTITY = /\b(race|racial|ethnic|hispanic|latin[oax]|gender|sex|veteran|disabilit|disabled)/i;
 const DISPLAY = /\s*\((united states of america|usa|us)\)\s*$/i;
 const shown = (option, field) => (IDENTITY.test(`${field?.question || ''}`) || IDENTITY.test(option) ? String(option).replace(DISPLAY, '') : String(option));
+
+export const isOptOut = (s, field = null) => OPT_OUTS.has(plain(shown(s, field)));
 
 // Approved equal forms: whole answers that mean the same, nothing partial.
 const US = new Set(['us', 'u s', 'usa', 'u s a', 'united states', 'united states of america']);
@@ -64,7 +78,7 @@ export function sameAnswer(option, answer, field = null) {
   if (!option || !answer) return false;
   const o = shown(option, field), a = shown(answer, field);
   if (canon(o) === canon(a)) return true;
-  return DECLINE.test(o) && DECLINE.test(a);
+  return isOptOut(o) && isOptOut(a);
 }
 
 // The one offered option the saved answer means (sameAnswer). null when none or several do.
@@ -74,32 +88,67 @@ export function savedOption(options, answer, field = null) {
   return hits.length === 1 ? hits[0] : null;
 }
 
-// Numbers as written, thousands separators joined: "$101,000 - $120,000" -> ["101000", "120000"]; "100k" -> "100000".
-const tokens = (s) => [...String(s).replace(/(\d),(?=\d{3}\b)/g, '$1').matchAll(/(\d+(?:\.\d+)?)\s*(k\b)?/gi)].map((m) => String(m[2] ? Number(m[1]) * 1000 : m[1]));
-const RANGE = /\d\s*k?\s*(-|–|—|\bto\b)\s*\$?\s*\d/i;
-const ONE_NUMBER = /^\s*\$?\s*\d[\d,]*(\.\d+)?\s*$/;
+// Numbers as written, thousands separators joined, with a sign only when it is one ("-5", not the dash in "100-120").
+const tokens = (s) => {
+  const t = String(s).replace(/(\d),(?=\d{3}\b)/g, '$1');
+  return [...t.matchAll(/([+-])?(\d+(?:\.\d+)?)/g)].map((m) => `${m[1] && (m.index === 0 || /[\s(:=]/.test(t[m.index - 1])) ? m[1] : ''}${m[2]}`);
+};
 const PHONE_Q = /\b(phone|mobile|cell|telephone|tel)\b/i;
 
+// Pay: the only fields where a saved range can become one number. The whole answer must be an amount or a range of
+// amounts, with at most a currency and a pay period; "Around 100-120k depending on benefits" is not one.
+const PAY_Q = /\b(salary|salaries|compensation|pay|wage|wages|hourly rate|pay rate|rate of pay|base|earnings|income|ote)\b/i;
+const CUR = String.raw`(\$|us\$|usd|€|eur|£|gbp|cad|c\$)`;
+const NUM = String.raw`(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*(k)?`;
+const PERIOD = String.raw`(per\s+(?:year|annum|hour|month|week|day)|an?\s+(?:year|hour|month|week|day)|\/\s*(?:yr|year|hr|hour|mo|month|wk|week|day)|annually|yearly|hourly|monthly|weekly|daily)`;
+const AMOUNT = new RegExp(String.raw`^\s*${CUR}?\s*${NUM}\s*${CUR}?\s*${PERIOD}?\s*$`, 'i');
+const SPAN = new RegExp(String.raw`^\s*${CUR}?\s*${NUM}\s*${CUR}?\s*(?:-|–|—|to)\s*${CUR}?\s*${NUM}\s*${CUR}?\s*${PERIOD}?\s*$`, 'i');
+const money = (cur) => ({ '$': 'usd', 'us$': 'usd', usd: 'usd', '€': 'eur', eur: 'eur', '£': 'gbp', gbp: 'gbp', cad: 'cad', 'c$': 'cad' }[String(cur || '').toLowerCase()] || '');
+const period = (p) => { const x = String(p || '').toLowerCase(); return /y(ea)?r|annum|annually/.test(x) ? 'year' : /h(ou)?r/.test(x) ? 'hour' : /mo(nth)?/.test(x) ? 'month' : /w(ee)?k/.test(x) ? 'week' : /da(y|ily)/.test(x) ? 'day' : ''; };
+const amount = (whole, frac, k) => Number(`${whole.replace(/,/g, '')}${frac ? `.${frac}` : ''}`) * (k ? 1000 : 1);
+// { lo, hi, cur, per } for a range of amounts, { lo, hi: lo, … } for one amount; null for anything else.
+function pay(s) {
+  let m = SPAN.exec(s);
+  if (m) {
+    const curs = [m[1], m[5], m[6], m[10]].map(money).filter(Boolean);
+    if (new Set(curs).size > 1) return null;
+    const a = amount(m[2], m[3], m[4]), b = amount(m[7], m[8], m[9]);
+    return { lo: Math.min(a, b), hi: Math.max(a, b), cur: curs[0] || '', per: period(m[11]), range: true };
+  }
+  m = AMOUNT.exec(s);
+  if (!m) return null;
+  const curs = [m[1], m[5]].map(money).filter(Boolean);
+  if (curs.length > 1 && curs[0] !== curs[1]) return null;
+  const n = amount(m[2], m[3], m[4]);
+  return { lo: n, hi: n, cur: curs[0] || '', per: period(m[6]), range: false };
+}
+
 // Does a new value say the same as the saved answer?
-//  - A saved range: only one number inside it, or the same range written another way (its two numbers kept apart).
+//  - A pay field whose saved answer is wholly an amount or a range: one amount inside the range, or the same range,
+//    in the same pay period (none added, none dropped, none changed) and no other currency (a digits-only box may drop
+//    the symbol). No sign: pay is never negative.
 //  - A phone field with one saved number: the same digits, with or without the US 1.
-//  - Anything else: only formatting (case, spaces, punctuation), with every number kept as the same number; two
-//    numbers never join into one ("12 34" is not "1234").
+//  - Anything else: only formatting (case, spaces, punctuation), with every number kept as the same signed number;
+//    two numbers never join into one ("12 34" is not "1234"), and a ZIP's "12345-6789" is not a range.
 export function preserves(original, value, field = null) {
   if (!original || !value) return false;
-  const on = tokens(original), vn = tokens(value);
-  if (RANGE.test(original) && on.length === 2) {
-    const [lo, hi] = on.map(Number).sort((a, b) => a - b);
-    if (ONE_NUMBER.test(value)) { const n = Number(String(value).replace(/[$,\s]/g, '')); return n >= lo && n <= hi; }
-    return RANGE.test(value) && vn.length === 2 && vn.map(Number).sort((a, b) => a - b).join('|') === `${lo}|${hi}`;
+  const saved = field && PAY_Q.test(field.question || '') ? pay(original) : null;
+  if (saved) {
+    const now = pay(value);
+    if (!now || /^\s*[+-]/.test(value)) return false;
+    if (now.per !== saved.per) return false;
+    if (now.cur && saved.cur && now.cur !== saved.cur) return false;
+    if (now.cur && !saved.cur) return false;
+    if (now.range) return now.lo === saved.lo && now.hi === saved.hi;
+    return now.lo >= saved.lo && now.lo <= saved.hi;
   }
   const phoneField = field && (field.type === 'tel' || PHONE_Q.test(field.question || ''));
   if (phoneField && /^[\d\s()+.\-]+$/.test(original) && /^[\d\s()+.\-]+$/.test(value)) {
     const od = original.replace(/\D/g, ''), vd = value.replace(/\D/g, '');
     if (od.length >= 7 && (od === vd || od === `1${vd}` || vd === `1${od}`)) return true;
   }
-  if (on.join('|') !== vn.join('|')) return false;
-  const words = (s) => String(s).replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/\d+(?:\.\d+)?/g, ' # ').toLowerCase().replace(/[^\p{L}#]+/gu, '');
+  if (tokens(original).join('|') !== tokens(value).join('|')) return false;
+  const words = (s) => String(s).replace(/(\d),(?=\d{3}\b)/g, '$1').replace(/[+-]?\d+(?:\.\d+)?/g, ' # ').toLowerCase().replace(/[^\p{L}#]+/gu, '');
   return words(original) === words(value);
 }
 

@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, fieldEvidence, isProtected, savedOption, vetRepair } from './recovery.js';
+import { ACTION_FOR, fieldEvidence, isOptOut, isProtected, savedOption, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { acceptOption, bankAnswer, choiceOf, isConsent } from './answers.js';
 
@@ -408,7 +408,6 @@ async function accept(page, field) {
   return (await put(page, field, answer).catch(() => false)) ? answer : '';
 }
 
-const DECLINE_ANSWER = /\b(decline|prefer not|not wish|don.?t wish|do not wish|choose not|not to (answer|disclose|say|self))/i;
 
 // Fills every empty field on the page it can. Returns what it did, field by field.
 async function fillPage(page, state, ctx) {
@@ -444,12 +443,17 @@ async function fillPage(page, state, ctx) {
         done.push({ question: field.question, answer: ticks.map(([i]) => field.options[i]).join('; '), source: 'bank', status: ok ? 'filled' : 'failed', required: field.required });
         continue;
       }
-      // A saved "decline to answer" (Race/ethnicity, Gender, Veteran) also ticks the box that declines, even when the
-      // site words the question its own way. Any other loosely matched answer never ticks boxes.
-      if (!(a && DECLINE_ANSWER.test(String(a.answer)))) {
+      // A saved opt-out ("Decline to self-identify": Race/ethnicity, Gender, Veteran) also ticks the box that opts out,
+      // even when the site words the question its own way, but only a box that is itself a complete opt-out, and only
+      // when exactly one is ("I decline sponsorship" is not one). Any other loosely matched answer never ticks boxes.
+      const optOut = a && isOptOut(String(a.answer)) ? savedOption(field.options, String(a.answer), field) : null;
+      if (!optOut) {
         done.push({ question: field.question, status: 'unknown', reason: 'Only exact bank answers tick boxes.', required: field.required, kind: field.kind, options: field.options });
         continue;
       }
+      const ok = await put(page, field, optOut).catch(() => false);
+      done.push({ question: field.question, answer: optOut, source: 'bank', status: ok ? 'filled' : 'failed', required: field.required });
+      continue;
     }
     if (a && field.kind === 'checkbox' && a.kind !== 'exact') { done.push({ question: field.question, status: 'unknown', reason: 'Only an exact bank answer ticks a box.', required: field.required }); continue; }
     if (a) {
