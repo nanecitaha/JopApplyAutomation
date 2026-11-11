@@ -144,23 +144,77 @@ export function resolveChoice(options, answer, field = null, { alternates = [], 
   return no(`no choice says your saved answer "${said.slice(0, 40)}"${near.length ? ` (the nearest, ${near.map((n) => `"${n.slice(0, 50)}"`).join(', ')}, ${near.length > 1 ? 'say' : 'says'} something else)` : ''}`, near);
 }
 
-// May the AI's pick be used on a protected question (aiPick in engine.js)? The AI can find how the site words the
-// saved answer; it can never choose another answer. Code can't judge meaning, so only two cases pass, and in both the
-// option is the only one of its kind on offer:
-//   - the saved answer is a bare Yes or No, and the pick is the only option that starts with that same word
-//     ("Yes" for "Yes. If presented with an offer, I understand…"; never "No…", and never one of two "Yes…" options);
-//   - the saved answer is a complete opt-out, and the pick is the only option carrying one of the entry's hints, which
-//     the owner approved as their decline wordings ("opt out", "decline").
-// Anything else (a saved "Yes (does not require sponsorship)" against "Yes (requires sponsorship)") is refused.
-export function protectedPickAllowed(label, saved, options, hints = []) {
-  const first = (x) => (plain(x).split(' ')[0] || '');
-  const yn = canon(saved);
-  if (yn === 'yes' || yn === 'no') return first(label) === yn && options.filter((o) => first(o) === yn).length === 1;
-  if (isOptOut(saved)) {
-    const has = (o) => (hints || []).some((h) => plain(h) && within(plain(o), plain(h)));
-    return has(label) && options.filter(has).length === 1;
+// ---- Work authorization and sponsorship: choosing from saved facts ----------------------------------------------------
+// Sites word these answers their own way and combine them ("Yes, and I will not need sponsorship"). When no option has
+// the saved answer's words, the AI is asked what each option claims (server: /ai/choose). It is not told the saved
+// answers and it does not choose. The check here does: an option is supported when every statement in it is a saved
+// fact with the saved value, and it is selected only when exactly one option is.
+export const STATUS_Q = /\b(sponsor|visa|work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|work permit)/i;
+// The facts and where they are saved (the answer bank's own entries). Only a plain Yes or No is a usable fact.
+export const STATUS_FACTS = [
+  { topic: 'work_authorized', bankId: 'work_auth', question: 'Is the applicant legally authorized to work in this country?' },
+  { topic: 'needs_sponsorship', bankId: 'sponsorship', question: 'Does the applicant need visa or employment sponsorship, now or in the future?' },
+];
+export function statusFacts(bank) {
+  const facts = {};
+  for (const f of STATUS_FACTS) { const v = canon(bank?.[f.bankId]?.answer); if (v === 'yes' || v === 'no') facts[f.topic] = v; }
+  return facts;
+}
+// Which protected topic a piece of text is about, by its own words. Used to catch a claim filed under another topic,
+// or called an acknowledgement.
+const MENTIONS = [
+  ['needs_sponsorship', /\b(sponsor\w*|visa\w*|h-?1b|immigration)\b/i],
+  ['work_authorized', /\b(authori[sz]\w*|eligible to work|right to work|work permit|permitted to work)\b/i],
+  ['other', /\b(citizen\w*|permanent resident\w*|green ?card|national of|asylee|refugee)\b/i],
+];
+const mentions = (text) => MENTIONS.filter(([, re]) => re.test(text)).map(([topic]) => topic);
+
+// reply    what the AI returned: { options: [{ label, claims: [{ quote, kind: fact|acknowledgement, topic, value, fact }] }] }
+// options  the labels the page offers now
+// facts    statusFacts(bank): { work_authorized: 'yes', needs_sponsorship: 'no' } (a fact not saved is absent)
+// Returns { ok: true, label } or { ok: false, reason, missing: [facts the person would have to give] }.
+export function vetChoiceClaims(reply, options, facts) {
+  const no = (reason, missing = []) => ({ ok: false, reason, missing });
+  const listed = reply && Array.isArray(reply.options) ? reply.options : null;
+  if (!listed) return no('the AI gave no reading of the options');
+  const supported = [], missing = [];
+  let contradicted = 0;
+  for (const option of options) {
+    const mine = listed.filter((o) => o && o.label === option);
+    if (mine.length !== 1 || !Array.isArray(mine[0].claims) || !mine[0].claims.length) return no(`the AI did not account for the option "${option.slice(0, 50)}"`);
+    // The quotes must be the option's own text, in order, each word once, with nothing but punctuation between them.
+    let at = 0;
+    for (const c of mine[0].claims) {
+      const quote = typeof c?.quote === 'string' ? c.quote : '';
+      const i = quote.trim() ? option.indexOf(quote, at) : -1;
+      if (i < 0 || /[\p{L}\p{N}]/u.test(option.slice(at, i))) return no(`the AI's reading of "${option.slice(0, 50)}" leaves part of it out`);
+      at = i + quote.length;
+    }
+    if (/[\p{L}\p{N}]/u.test(option.slice(at))) return no(`the AI's reading of "${option.slice(0, 50)}" leaves part of it out`);
+    let state = 'supported';
+    for (const c of mine[0].claims) {
+      const about = mentions(c.quote);
+      if (c.kind === 'acknowledgement') {
+        // Saying you understand something is not a fact about you, unless it is about your status after all.
+        if (about.length) return no(`"${option.slice(0, 50)}" makes a claim about your status that the AI read as a mere acknowledgement`);
+        continue;
+      }
+      if (c.kind !== 'fact') return no(`the AI's reading of "${option.slice(0, 50)}" is not one the filler knows`);
+      // A statement that mentions another protected topic than the one it was filed under hides a second claim.
+      if (about.some((t) => t !== c.topic)) return no(`"${option.slice(0, 50)}" joins two claims the AI read as one`);
+      if (!STATUS_FACTS.some((f) => f.topic === c.topic)) { if (state !== 'contradicted') state = 'missing'; missing.push(String(c.fact || c.quote).slice(0, 120)); continue; }
+      if (c.value !== 'yes' && c.value !== 'no') return no(`the AI's reading of "${option.slice(0, 50)}" has no yes or no`);
+      if (!facts[c.topic]) { if (state !== 'contradicted') state = 'missing'; missing.push(STATUS_FACTS.find((f) => f.topic === c.topic).question); continue; }
+      if (facts[c.topic] !== c.value) state = 'contradicted';
+    }
+    if (state === 'supported') supported.push(option);
+    if (state === 'contradicted') contradicted++;
   }
-  return false;
+  if (supported.length === 1) return { ok: true, label: supported[0] };
+  if (supported.length > 1) return no(`${supported.length} options fit your saved answers (${supported.slice(0, 3).map((x) => `"${x.slice(0, 40)}"`).join(', ')})`);
+  const need = [...new Set(missing)];
+  if (contradicted < options.length && need.length) return no(`an option needs a fact you have not saved: ${need.slice(0, 3).join('; ')}`, need);
+  return no('every option says something your saved answers do not');
 }
 
 // Numbers as written, thousands separators joined, with a sign only when it is one ("-5", not the dash in "100-120").

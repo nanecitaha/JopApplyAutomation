@@ -26,3 +26,29 @@ class RepairTests(unittest.TestCase):
         with patch.object(ai, 'call_model', return_value='{"action":"eval","value":"code"}'):
             with self.assertRaises(ai.AiUnavailable):
                 ai.repair_field(None, {'original': '100', 'question': 'Amount'})
+
+
+class ChoiceTests(unittest.TestCase):
+    PACKET = dict(question='Are you legally authorized to work in the United States?', options=['Yes, I am authorized', 'No'],
+                  facts=[dict(topic='work_authorized', question='Legally authorized to work?'), dict(topic='needs_sponsorship', question='Require sponsorship?')])
+
+    def test_claims_come_back_as_the_model_listed_them(self):
+        reply = dict(options=[dict(label='Yes, I am authorized', claims=[dict(quote='Yes, I am authorized', kind='fact', topic='work_authorized', value='yes', fact='')]),
+                              dict(label='No', claims=[dict(quote='No', kind='fact', topic='work_authorized', value='no', fact='')])])
+        with patch.object(ai, 'call_model', return_value=json.dumps(reply)) as call:
+            self.assertEqual(ai.choose_option(None, self.PACKET), reply)
+            self.assertEqual(call.call_args.args[1], 'choice_claims')
+            self.assertEqual(call.call_args.kwargs['schema'], ai.CHOICE_SCHEMA)
+            sent = json.loads(call.call_args.args[3])
+            self.assertEqual(sent['options'], self.PACKET['options'])
+            self.assertNotIn('answer', json.dumps(sent))  # the saved answers stay in the filler
+
+    def test_bad_requests_and_replies_are_refused(self):
+        with patch.object(ai, 'call_model') as call:
+            for packet in [None, {}, dict(self.PACKET, options=['Yes']), dict(self.PACKET, facts=[]), dict(self.PACKET, question='Passport number')]:
+                with self.assertRaises(ai.AiUnavailable):
+                    ai.choose_option(None, packet)
+            call.assert_not_called()
+        with patch.object(ai, 'call_model', return_value='{"options":[{"label":"Yes"}]}'):
+            with self.assertRaises(ai.AiUnavailable):
+                ai.choose_option(None, self.PACKET)

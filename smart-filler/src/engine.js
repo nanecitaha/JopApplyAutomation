@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, fieldEvidence, isOptOut, isProtected, protectedPickAllowed, resolveChoice, savedOption, vetRepair } from './recovery.js';
+import { ACTION_FOR, STATUS_FACTS, STATUS_Q, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
 
@@ -135,57 +135,72 @@ const unchosen = (key) => { const u = unresolved.get(key); return u && u.code ==
 const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved.slice(0, 80), source, status: 'left', reason: `Not chosen: ${u.reason}.`, required: field.required, review: true,
   kind: field.kind, options: (field.options || []).slice(0, 30) });
 
-// When no option says the saved answer, the AI is asked to choose one, so the field isn't left for the person. Two
-// tries, in order:
-//   1. the repair model, given the saved answer and the options: the option that means the same;
-//   2. the answer model, which knows the resume and the bank: the option it works out from those.
-// The AI can interpret an answer; it can't override a known fact. On a protected question (identity, legal status,
-// consent) there is a saved answer, so only the first try runs, and its pick is used only when it is plainly the
-// same answer (protectedPickAllowed): never the opposite Yes/No, never one of two "Yes…" options. Otherwise the
-// field is left and a required one stops the run.
-// Only a label that is one of the options offered is ever used; anything else chooses nothing. Every such pick is in
-// the report (source 'ai-choice', with the saved answer, and in aiChoices). With the AI off, the field is left as before.
+// When no option says the saved answer, the AI helps before the field is left for the person. It can interpret an
+// answer; it can't override a known fact. What it may do depends on the question:
+//   work authorization, sponsorship   the AI reads what each option claims (ctx.choose); the filler checks every claim
+//                                     against the saved facts and selects only when exactly one option is fully
+//                                     supported (vetChoiceClaims). A contradiction or a fact not saved stops.
+//   other protected questions         no AI: voluntary disclosures take the saved answer or a complete opt-out phrase
+//                                     (resolveChoice already decided), and consent has its own rule.
+//   ordinary questions                the repair model picks the option that means the same as the saved answer; failing
+//                                     that the answer model picks from the resume and the bank.
+// Only a label the page offers is ever used. Every pick is in the report (source 'ai-choice', aiChoices). With the AI
+// off, the field is left as before.
+// Returns { label, how, protected } or { why, missing } (nothing chosen).
 const AI_PICKS = 12; // per run
 async function aiPick(ctx, field, u, options) {
-  if (!options.length || M_SENSITIVE(field.question) || (ctx.picks || 0) >= AI_PICKS) return null;
-  ctx.picks = (ctx.picks || 0) + 1;
+  const none = (why = '', missing = []) => ({ why, missing });
+  if (!options.length || M_SENSITIVE(field.question) || (ctx.picks || 0) >= AI_PICKS) return none();
   const offered = (label) => { const x = String(label ?? '').trim(); return options.find((o) => o === x) || options.find((o) => o.trim().toLowerCase() === x.toLowerCase()) || null; };
   const kind = field.kind === 'multiselect' ? 'listbox' : field.kind;
-  const guarded = isProtected({ question: field.question, options });
+  if (isProtected({ question: field.question, options })) {
+    if (!STATUS_Q.test(field.question) || !ctx.choose) return none();
+    ctx.picks = (ctx.picks || 0) + 1;
+    try {
+      ctx.log(`Asking the AI what each option claims: ${field.question.slice(0, 60)}`);
+      // The AI gets the question, the options and which facts exist. Not the saved answers: it reads, the filler decides.
+      const reply = await ctx.choose({ question: field.question.slice(0, 600), options: options.slice(0, 12), facts: STATUS_FACTS.map(({ topic, question }) => ({ topic, question })) });
+      const verdict = vetChoiceClaims(reply, options.slice(0, 12), statusFacts(ctx.bank));
+      if (verdict.ok) return { label: verdict.label, how: 'every claim in it is one of your saved work-authorization and sponsorship answers', protected: true };
+      ctx.log(`No option chosen: ${field.question.slice(0, 60)}: ${verdict.reason}`);
+      return none(verdict.reason, verdict.missing);
+    } catch { return none('the AI could not be asked'); }
+  }
+  ctx.picks = (ctx.picks || 0) + 1;
   if (ctx.repair) {
     try {
       ctx.log(`Asking the AI to choose: ${field.question.slice(0, 60)}`);
       const r = await ctx.repair({ target: field.id, action: 'select', question: field.question.slice(0, 400), kind, value: '', original: u.saved.slice(0, 2000), options: options.slice(0, 60),
         error: 'No offered option has the same words as the saved answer. Choose the one offered option that means the same.', constraints: {}, history: [] });
       const label = r && ['select', 'set'].includes(r.action) && String(r.target) === String(field.id) ? offered(r.value) : null;
-      if (label && guarded && !protectedPickAllowed(label, u.saved, options, u.choice?.hints)) {
-        ctx.log(`AI choice refused: ${field.question.slice(0, 60)}: it is not plainly your saved answer`);
-        return null;
-      }
       if (label) return { label, how: 'the option that means the same as your saved answer' };
     } catch { /* the next try */ }
   }
-  if (ctx.ai && !guarded) {
+  if (ctx.ai) {
     try {
       const a = (await ctx.ai([{ id: field.id, question: field.question, kind, options: options.slice(0, 60), section: field.section }]))[field.id];
       const label = a && a.status === 'answered' ? offered(a.answer) : null;
       if (label) return { label, how: 'worked out from your resume and saved answers' };
     } catch { /* nothing chosen */ }
   }
-  return null;
+  return none();
 }
 // The report row for a choice no option matched: the AI's pick when it made one and the page kept it, else the field
 // left as it was (leftUnchosen).
 async function pickOrLeave(page, ctx, field, key, question, source, refind = null) {
   const u = unchosen(key);
   const options = u.seen?.length ? u.seen : (field.options || []);
-  const pick = ['select', 'listbox', 'radio', 'multiselect'].includes(field.kind) ? await aiPick(ctx, field, u, options) : null;
-  if (!pick) return leftUnchosen(question, field, source, u);
+  const pick = ['select', 'listbox', 'radio', 'multiselect'].includes(field.kind) ? await aiPick(ctx, field, u, options) : { why: '' };
+  if (!pick.label) {
+    // Why the AI's reading chose nothing goes with the field's own reason, into its row, the blocker and the to-do.
+    if (pick.why) u.reason = `${u.reason}; ${pick.why}`;
+    return { ...leftUnchosen(question, field, source, u), ...(pick.missing?.length ? { missing: pick.missing } : {}) };
+  }
   const now = (await (refind ? refind() : current(page, field)).catch(() => null)) || field;
   const ok = await put(page, { ...now, options: now.options || field.options }, pick.label, {}, { refind, key }).catch(() => false);
   if (!ok && unchosen(key)) return leftUnchosen(question, field, source, u);
-  return { question, answer: pick.label, saved: u.saved.slice(0, 80), source: 'ai-choice', status: ok ? 'filled' : 'failed', required: field.required,
-    reason: `No choice said your saved answer "${u.saved.slice(0, 40)}"; the AI chose this one (${pick.how}).` };
+  return { question, answer: pick.label, saved: u.saved.slice(0, 80), source: 'ai-choice', status: ok ? 'filled' : 'failed', required: field.required, ...(pick.protected ? { protected: true } : {}),
+    reason: `No choice had the words of your saved answer "${u.saved.slice(0, 40)}"; this one was chosen (${pick.how}).` };
 }
 
 // Error text on the page, sorted by owner. A field owns an alert its aria-describedby points at, and any alert inside its
@@ -1024,7 +1039,7 @@ async function recoverFields(page, state, ctx, filled) {
     e.blocker = b ? { code: b.code, why: b.why } : e.blocker || { code: 'not_kept', why: 'an earlier fill did not stay' };
     // The AI was already asked to choose one when the fill found none (aiPick), if it is on.
     if (b?.code === 'conflict') skip(f, 'the page already holds another answer than your saved one; only you may change it');
-    else if (b?.code === 'no_match') skip(f, ctx.repair || ctx.ai ? 'no offered choice says your saved answer, and the AI did not settle on one' : 'no offered choice says your saved answer, and the AI is off for this run');
+    else if (b?.code === 'no_match') skip(f, ctx.repair || ctx.ai || ctx.choose ? 'no offered choice says your saved answer, and the AI did not settle on one' : 'no offered choice says your saved answer, and the AI is off for this run');
     else open.push(f);
   }
   if (!ctx.repair) { for (const f of open) skip(f, 'AI repair is off for this run'); return record; }
@@ -1243,12 +1258,12 @@ export async function fillApplication(page, opts) {
   }
 }
 
-async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
-  const ctx = { bank, ai, log, resume, experience, repair, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
   let stepLabel = '';
   tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
   const pages = [];
@@ -1259,8 +1274,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   // left blank for you to look at on Review. Each needs a more specific saved answer to be filled next time.
   const reviewOf = () => pages.flatMap((p) => p.fields.filter((f) => f.review).map((f) => ({ page: p.step, question: f.question, saved: f.saved, required: !!f.required, reason: f.reason })));
   // aiChoices: every option the AI chose because none said the saved answer (aiPick).
-  const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => f.source === 'ai-choice' && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer })));
-  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices() });
+  const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => f.source === 'ai-choice' && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer, ...(f.protected ? { protected: true } : {}) })));
+  // missingFacts: a work-authorization or sponsorship option needed a fact that isn't saved; nothing was chosen.
+  const missingFacts = () => pages.flatMap((p) => p.fields.filter((f) => f.missing?.length).map((f) => ({ page: p.step, question: f.question, facts: f.missing })));
+  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices(), missingFacts: missingFacts() });
   let stuck = 0;
   let signIns = 0;
   let reloads = 0;

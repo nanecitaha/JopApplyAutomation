@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M, bankAnswer, degreeNames } from '../src/answers.js';
 import { fillApplication } from '../src/engine.js';
-import { protectedPickAllowed, resolveChoice, vetRepair } from '../src/recovery.js';
+import { resolveChoice, statusFacts, vetChoiceClaims, vetRepair } from '../src/recovery.js';
 import { stepPage, startMock } from '../mock/mock-workday.js';
 
 let browser;
@@ -74,8 +74,7 @@ test('a required choice left unmade is reported with its reason when the AI is a
   const { r, rows, seen } = await run(select('auth', AUTH_Q, ['Yes (requires sponsorship)', 'No']),
     { bank: bank({}, { work_auth: 'Yes (does not require sponsorship)' }), repair: async (p) => { asked.push(p); return { action: 'stop', target: p.target, value: '', reason: 'none means the same' }; },
       ai: async (qs) => Object.fromEntries(qs.map((q) => [q.id, { status: 'unknown', reason: 'not known' }])) });
-  assert.equal(asked.length, 1, 'the AI was asked once to choose, and not again as a repair');
-  assert.deepEqual([asked[0].original, asked[0].options], ['Yes (does not require sponsorship)', ['Yes (requires sponsorship)', 'No']]);
+  assert.equal(asked.length, 0, 'a work-authorization question never goes to the repair model, as a pick or as a repair');
   assert.equal(seen.changes, 0);
   assert.equal(seen.next, false);
   assert.equal(r.status, 'needs_human');
@@ -407,61 +406,136 @@ test('the AI pick on experience.json: a Degree and a Field of Study the site wor
 });
 
 // ---- After the review of 04494be: the AI can interpret an answer, it can't override a known fact.
-
-test('the AI returns the opposite sponsorship answer and the site offers it: the filler still refuses it', async () => {
-  const SPONSOR_Q = 'Will you now or in the future require sponsorship for employment visa status?';
-  const options = ['Yes, I will require sponsorship', 'No, I will not require sponsorship'];
-  const log = [];
+// Work authorization and sponsorship: the AI reads what each option claims; the filler checks every claim against the
+// saved facts. The AI here is a fake that returns the reading written in each test.
+const claim = (quote, topic, value, extra = {}) => ({ quote, kind: 'fact', topic, value, fact: '', ...extra });
+const ack = (quote) => ({ quote, kind: 'acknowledgement', topic: '', value: '', fact: '' });
+const reading = (...options) => ({ options: options.map(([label, ...claims]) => ({ label, claims })) });
+const FACTS = { work_authorized: 'yes', needs_sponsorship: 'no' };
+const statusBank = () => bank({}, { work_auth: 'Yes', sponsorship: 'No' });
+const NO = ['No', claim('No', 'work_authorized', 'no')];
+async function status(options, reply, opts = {}) {
   const asked = [];
-  const opposite = await run(select('sponsor', SPONSOR_Q, options), { bank: bank({}, { sponsorship: 'No' }), log: (t) => log.push(t),
-    repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'Yes, I will require sponsorship', reason: 'closest' }; },
-    ai: async (qs) => Object.fromEntries(qs.map((q) => [q.id, { status: 'answered', answer: 'Yes, I will require sponsorship' }])) });
+  const out = await run(select('auth', AUTH_Q, options), { bank: statusBank(), choose: async (p) => { asked.push(p); return reply; }, ...opts });
+  return { ...out, asked };
+}
+
+test('work authorization: a paraphrase whose every claim is a saved fact is chosen, and shown as a protected pick', async () => {
+  const yes = 'Yes. If presented with an offer, I understand that documentation is required';
+  const { r, rows, seen, asked } = await status([yes, 'No'], reading([yes, claim('Yes', 'work_authorized', 'yes'), ack('If presented with an offer, I understand that documentation is required')], NO));
+  assert.equal(r.status, 'ready', r.reason);
+  assert.deepEqual(seen.sent, { auth: yes });
   assert.equal(asked.length, 1);
-  assert.equal(opposite.seen.changes, 0, 'nothing was selected');
-  assert.equal(opposite.seen.next, false, `Next was clicked, sending ${JSON.stringify(opposite.seen.sent)}`);
-  assert.equal(opposite.r.status, 'needs_human', opposite.r.reason);
-  assert.deepEqual(opposite.r.aiChoices, []);
-  assert.ok(log.some((t) => /AI choice refused/.test(t)), log.join('\n'));
-  // The same answer in the site's words is taken.
-  const same = await run(select('sponsor', SPONSOR_Q, options), { bank: bank({}, { sponsorship: 'No' }),
-    repair: async (p) => ({ action: 'select', target: p.target, value: 'No, I will not require sponsorship', reason: 'same' }) });
-  assert.equal(same.r.status, 'ready', same.r.reason);
-  assert.deepEqual(same.seen.sent, { sponsor: 'No, I will not require sponsorship' });
-  // The bug this branch began with, through the AI: a qualified saved answer is never traded for another.
-  const qualified = await run(select('auth', AUTH_Q, ['Yes (requires sponsorship)', 'No']), { bank: bank({}, { work_auth: 'Yes (does not require sponsorship)' }),
-    repair: async (p) => ({ action: 'select', target: p.target, value: 'Yes (requires sponsorship)', reason: 'closest' }) });
-  assert.equal(qualified.seen.changes, 0);
-  assert.equal(qualified.seen.next, false);
+  assert.deepEqual(Object.keys(asked[0]).sort(), ['facts', 'options', 'question']);
+  assert.ok(!/"answer"|"Yes"\s*,\s*"No"\s*\]\s*,\s*"saved"/.test(JSON.stringify(asked[0].facts)), 'the saved answers are not sent');
+  assert.deepEqual(asked[0].facts.map((f) => f.topic), ['work_authorized', 'needs_sponsorship']);
+  const row = rows.find((f) => f.question === AUTH_Q);
+  assert.deepEqual([row.status, row.source, row.saved, row.protected], ['filled', 'ai-choice', 'Yes', true]);
+  assert.deepEqual(r.aiChoices, [{ page: 'Apply', question: AUTH_Q, saved: 'Yes', chose: yes, protected: true }]);
 });
 
-test('protected questions: which AI picks are plainly the saved answer', () => {
-  const ok = protectedPickAllowed;
-  assert.equal(ok('Yes. If presented with an offer, I understand that documentation is required', 'Yes', ['Yes. If presented with an offer, I understand that documentation is required', 'No']), true);
-  assert.equal(ok('No', 'Yes', ['Yes, I am', 'No']), false, 'the opposite');
-  assert.equal(ok('Yes (requires sponsorship)', 'Yes', ['Yes (requires sponsorship)', 'Yes (does not require sponsorship)', 'No']), false, 'two Yes options: a bare Yes does not say which');
-  assert.equal(ok('Yes (requires sponsorship)', 'Yes (does not require sponsorship)', ['Yes (requires sponsorship)', 'No']), false, 'a qualified answer is only itself');
-  assert.equal(ok('Not applicable', 'No', ['Yes', 'Not applicable']), false, 'starts with other words');
-  const hints = ['decline', 'prefer not', 'opt out'];
-  assert.equal(ok('Opt Out', 'Decline To Self Identify', ['Male', 'Female', 'Opt Out'], hints), true);
-  assert.equal(ok('I decline to self-identify for protected veteran status', "I don't wish to answer", ['I am a protected veteran', 'I am not a protected veteran', 'I decline to self-identify for protected veteran status'], hints), true);
-  assert.equal(ok('Male', 'Decline To Self Identify', ['Male', 'Female', 'Opt Out'], hints), false);
-  assert.equal(ok('Opt Out', 'Decline To Self Identify', ['Male', 'Female', 'Opt Out'], []), false, 'no approved decline wording');
-  assert.equal(ok('Opt Out', 'Decline To Self Identify', ['Opt Out', 'I decline', 'Male'], hints), false, 'two decline options');
-  assert.equal(ok('Male', 'Female', ['Male', 'Female'], hints), false);
+test('work authorization: a combined option that contradicts the profile is never chosen', async () => {
+  const withIt = 'Yes, with employer sponsorship';
+  const { r, seen } = await status([withIt, 'No'], reading([withIt, claim('Yes', 'work_authorized', 'yes'), claim('with employer sponsorship', 'needs_sponsorship', 'yes')], NO));
+  assert.equal(seen.changes, 0, 'nothing was selected');
+  assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /every option says something your saved answers do not/);
+  assert.deepEqual(r.aiChoices, []);
+  assert.deepEqual(r.missingFacts, []);
 });
 
-test('an EEO question: the AI may pick the one decline option your hints name, never an identity', async () => {
+test('work authorization: an option that needs a fact not saved stops, and the report names the fact', async () => {
+  const citizen = 'Yes, I am a U.S. citizen or permanent resident';
+  const { r, rows, seen } = await status([citizen, 'No'],
+    reading([citizen, claim('Yes', 'work_authorized', 'yes'), claim('I am a U.S. citizen or permanent resident', 'other', '', { fact: 'Are you a U.S. citizen or permanent resident?' })], NO));
+  assert.equal(seen.changes, 0);
+  assert.equal(seen.next, false);
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /needs a fact you have not saved: Are you a U\.S\. citizen or permanent resident\?/);
+  assert.deepEqual(r.missingFacts, [{ page: 'Apply', question: AUTH_Q, facts: ['Are you a U.S. citizen or permanent resident?'] }]);
+  assert.deepEqual(rows.find((f) => f.question === AUTH_Q).missing, ['Are you a U.S. citizen or permanent resident?']);
+  assert.match(r.needsYou[0].todo, /needs a fact you have not saved/);
+});
+
+test('work authorization: the model leaves the sponsorship clause out of its reading, and the filler stops', async () => {
+  const never = 'Yes, and I will never need sponsorship';
+  // The profile says sponsorship IS needed, so this option is false; the model only reported the "Yes".
+  const b = bank({}, { work_auth: 'Yes', sponsorship: 'Yes' });
+  const { r, seen } = await status([never, 'No'], reading([never, claim('Yes', 'work_authorized', 'yes')], NO), { bank: b });
+  assert.equal(seen.changes, 0, 'nothing was selected');
+  assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /leaves part of it out/);
+});
+
+test('work authorization: the model calls "I will never need sponsorship" an acknowledgement, and the filler stops', async () => {
+  const never = 'Yes, and I will never need sponsorship';
+  const b = bank({}, { work_auth: 'Yes', sponsorship: 'Yes' });
+  const { r, seen } = await status([never, 'No'], reading([never, claim('Yes', 'work_authorized', 'yes'), ack('and I will never need sponsorship')], NO), { bank: b });
+  assert.equal(seen.changes, 0, 'nothing was selected');
+  assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.match(r.reason, /read as a mere acknowledgement/);
+  // The whole option filed as one work-authorization claim is caught too.
+  const merged = await status([never, 'No'], reading([never, claim(never, 'work_authorized', 'yes')], NO), { bank: b });
+  assert.equal(merged.seen.next, false);
+  assert.match(merged.r.reason, /joins two claims/);
+});
+
+test('the claim check: what passes and what stops', () => {
+  const vet = (options, reply, facts = FACTS) => { const v = vetChoiceClaims(reply, options, facts); return v.ok ? v.label : v.reason; };
+  const both = 'Yes, and I will not need sponsorship';
+  const good = reading([both, claim('Yes', 'work_authorized', 'yes'), claim('I will not need sponsorship', 'needs_sponsorship', 'no')], NO);
+  assert.equal(vet([both, 'No'], good), both, 'a combined option whose claims are both saved facts');
+  assert.match(vet([both, 'No'], good, { work_authorized: 'yes', needs_sponsorship: 'yes' }), /every option says something/);
+  assert.match(vet([both, 'No'], good, { work_authorized: 'yes' }), /needs a fact you have not saved/, 'the sponsorship answer is not saved');
+  assert.match(vet([both, 'No'], reading([both, claim('Yes', 'work_authorized', 'yes'), claim('I will not need sponsorship', 'needs_sponsorship', 'no')])), /did not account for the option "No"/);
+  assert.match(vet([both, 'No'], reading([both, claim('Yes', 'work_authorized', 'yes'), claim('I will not need a sponsor', 'needs_sponsorship', 'no')], NO)), /leaves part of it out/, 'a quote that is not the option\'s text');
+  assert.match(vet([both, 'No'], reading([both, claim('Yes, and I will', 'work_authorized', 'yes'), claim('I will not need sponsorship', 'needs_sponsorship', 'no')], NO)), /leaves part of it out/, 'overlapping quotes');
+  assert.match(vet([both, 'No'], reading([both, claim('Yes', 'work_authorized', 'maybe'), claim('I will not need sponsorship', 'needs_sponsorship', 'no')], NO)), /has no yes or no/);
+  assert.match(vet(['Yes', 'Yes, I am authorized'], reading(['Yes', claim('Yes', 'work_authorized', 'yes')], ['Yes, I am authorized', claim('Yes, I am authorized', 'work_authorized', 'yes')])), /2 options fit/);
+  assert.match(vet([both, 'No'], null), /gave no reading/);
+  // Only a plain saved Yes or No is a fact.
+  assert.deepEqual(statusFacts(bank({}, { work_auth: 'Yes', sponsorship: 'no' })), FACTS);
+  assert.deepEqual(statusFacts(bank({}, { work_auth: 'Yes (does not require sponsorship)', sponsorship: '' })), {});
+});
+
+test('voluntary disclosures and other protected questions get no AI: a hint does not choose "Opt Out"', async () => {
   const b = bank({}, { gender: 'Decline To Self Identify' });
   b.gender.hints = ['decline', 'prefer not', 'opt out'];
-  const fields = select('gender', 'Gender', ['Male', 'Female', 'Opt Out']);
-  const good = await run(fields, { bank: b, repair: async (p) => ({ action: 'select', target: p.target, value: 'Opt Out', reason: '' }) });
-  assert.equal(good.r.status, 'ready', good.r.reason);
-  assert.deepEqual(good.seen.sent, { gender: 'Opt Out' });
-  const bad = await run(fields, { bank: b, repair: async (p) => ({ action: 'select', target: p.target, value: 'Male', reason: '' }),
-    ai: async (qs) => Object.fromEntries(qs.map((q) => [q.id, { status: 'answered', answer: 'Male' }])) });
-  assert.equal(bad.seen.changes, 0);
-  assert.equal(bad.seen.next, false);
+  const asked = [];
+  const note = (name) => async (x) => { asked.push(name); return name === 'ai' ? Object.fromEntries(x.map((q) => [q.id, { status: 'answered', answer: 'Opt Out' }])) : { action: 'select', target: x.target, value: 'Opt Out' }; };
+  const { r, seen } = await run(select('gender', 'Gender', ['Male', 'Female', 'Opt Out']), { bank: b, repair: note('repair'), ai: note('ai'), choose: note('choose') });
+  assert.deepEqual(asked, [], 'no AI was asked');
+  assert.equal(seen.changes, 0);
+  assert.equal(seen.next, false);
+  assert.equal(r.status, 'needs_human', r.reason);
+  // The saved answer in the site's exact words, or a complete decline phrase, is still chosen without any AI.
+  b.gender.answer = 'Opt Out';
+  const exact = await run(select('gender', 'Gender', ['Male', 'Female', 'Opt Out']), { bank: b });
+  assert.deepEqual(exact.seen.sent, { gender: 'Opt Out' });
 });
+
+test('the opposite sponsorship answer is never chosen, whatever the AI reads', async () => {
+  const SPONSOR_Q = 'Will you now or in the future require sponsorship for employment visa status?';
+  const options = ['Yes, I will require sponsorship', 'No, I will not require sponsorship'];
+  const honest = reading([options[0], claim(options[0], 'needs_sponsorship', 'yes')], [options[1], claim(options[1], 'needs_sponsorship', 'no')]);
+  const good = await run(select('sponsor', SPONSOR_Q, options), { bank: statusBank(), choose: async () => honest });
+  assert.equal(good.r.status, 'ready', good.r.reason);
+  assert.deepEqual(good.seen.sent, { sponsor: 'No, I will not require sponsorship' });
+  // The repair and answer models, which would pick by likeness or from the resume, are never asked on this question.
+  const repairAsked = [];
+  await run(select('sponsor', SPONSOR_Q, options), { bank: statusBank(), repair: async (p) => { repairAsked.push(p); return { action: 'select', target: p.target, value: options[0] }; },
+    ai: async (qs) => Object.fromEntries(qs.map((q) => [q.id, { status: 'answered', answer: options[0] }])) }).then(({ seen, r }) => {
+    assert.deepEqual(repairAsked, [], 'the repair and answer models are not asked on a sponsorship question');
+    assert.equal(seen.changes, 0, 'with no reading, nothing is chosen');
+    assert.equal(r.status, 'needs_human');
+  });
+});
+
+
+
 
 test('two questions with the same wording are both checked: a wrong answer already in the second stops the run', async () => {
   const SPONSOR_Q = 'Will you now or in the future require sponsorship for employment visa status?';

@@ -151,6 +151,7 @@ async function fill() {
   };
   const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, submit: values.submit, signIn,
     repair: values['no-ai'] ? null : field => api.repair(field),
+    choose: values['no-ai'] ? null : choice => api.choose(choice),
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
     log: say });
@@ -169,6 +170,16 @@ async function fill() {
     console.log('\nLeft unchosen: no choice said your saved answer. A more specific saved answer fills these next time.');
     for (const v of r.review) console.log(`  - ${v.page}: "${v.question.slice(0, 70)}" (saved: "${v.saved}"; ${v.required ? 'required, the run stopped here' : 'optional, left blank: check it on Review'}). ${v.reason}`);
   }
+  // Work-authorization and sponsorship answers the AI's reading chose: always shown, so they are checked on Review.
+  const status = (r.aiChoices || []).filter((c) => c.protected);
+  if (status.length) {
+    console.log('\nChosen from your saved work-authorization and sponsorship answers. Check these on Review:');
+    for (const c of status) console.log(`  - ${c.page}: "${c.question.slice(0, 70)}" = "${c.chose}" (saved: "${c.saved}")`);
+  }
+  if (r.missingFacts?.length) {
+    console.log('\nA fact you have not saved was needed:');
+    for (const m of r.missingFacts) console.log(`  - ${m.page}: "${m.question.slice(0, 70)}" needs: ${m.facts.join('; ')}`);
+  }
   if (r.needsYou?.length) {
     console.log('\nWhat you need to do:');
     for (const n of r.needsYou) console.log(`  - ${n.page}: ${n.todo}`);
@@ -183,13 +194,14 @@ async function fill() {
     console.log(`Screenshot: ${file.replace(/\.json$/, '.png')}`);
     writeFileSync(file.replace(/\.json$/, '.html'), await page.content().catch(() => ''));
   }
-  const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step), needsYou: r.needsYou || [], review: r.review || [] };
+  const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step), needsYou: r.needsYou || [], review: r.review || [], aiChoices: r.aiChoices || [], missingFacts: r.missingFacts || [] };
   if (!values.headless && r.status !== 'submitted') {
     console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
     // Optional choices left blank (no option said the saved answer) are named, so they're looked at before Submit.
     const blank = (r.review || []).filter((v) => !v.required).map((v) => v.question.slice(0, 50));
     const look = blank.length ? ` Left blank for you to choose: ${blank.slice(0, 4).join('; ')}${blank.length > 4 ? `; and ${blank.length - 4} more` : ''}.` : '';
-    progress({ state: 'waiting', ...final, message: r.status === 'ready' ? `Filled to Review.${look} Check it and click Submit in the filler window, or close the window to leave it.` : `Needs you: ${r.reason}` });
+    const checkThese = status.length ? ` Check these answers the AI worded for you: ${status.slice(0, 3).map((c) => `${c.question.slice(0, 40)} = ${c.chose.slice(0, 40)}`).join('; ')}.` : '';
+    progress({ state: 'waiting', ...final, message: r.status === 'ready' ? `Filled to Review.${look}${checkThese} Check it and click Submit in the filler window, or close the window to leave it.` : `Needs you: ${r.reason}` });
     // Watch the window: a confirmation page means you submitted it; a closed window means you left it.
     const submitted = await new Promise((done) => {
       const end = setTimeout(() => done(false), 30 * 60_000);

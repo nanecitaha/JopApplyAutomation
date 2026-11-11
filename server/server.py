@@ -242,6 +242,15 @@ def ai_repair():
     except ai.AiUnavailable as e:
         return jsonify({'ok': False, 'message': str(e)})
 
+# For the page-by-page filler: what each offered option claims, so it can check them against the saved facts.
+@app.route('/ai/choose', methods=['POST'])
+def ai_choose():
+    try:
+        return jsonify({'ok': True, 'choice': ai.choose_option(db(), (request.json or {}).get('choice'))})
+    except ai.AiUnavailable as e:
+        return jsonify({'ok': False, 'message': str(e)})
+
+
 
 # For the filler: answers to the questions the answer bank couldn't answer.
 @app.route('/ai/answer', methods=['POST'])
