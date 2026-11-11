@@ -169,6 +169,7 @@ function errorsOnPage(ids) {
 //   required_empty  a required field with nothing in it
 //   not_kept        a fill the page didn't keep, and the field shows something (or is required)
 //   no_match        a choice left unmade because no offered option says the saved answer, and the field is required (or shows something)
+//   conflict        a protected choice the page already held that is not the saved answer; left as it was
 //   not_found       a failed field that can't be found again after a redraw
 //   upload_failed   the resume never showed as uploaded
 //   invalid         the page marks the field invalid (aria-invalid)
@@ -230,6 +231,7 @@ function describe(label, list) {
   const of = (...codes) => list.filter((b) => codes.includes(b.code));
   if (of('unreadable').length) parts.push('the page could not be read');
   if (of('required_empty').length) parts.push(`required field(s) left for you: ${of('required_empty').map(q).join('; ')}`);
+  if (of('conflict').length) parts.push(`already on the page and not your saved answer: ${of('conflict').map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
   if (of('no_match').length) parts.push(`left for you to choose: ${of('no_match').map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
   const bad = of('not_kept', 'not_found', 'upload_failed');
   if (bad.length) parts.push(`these didn't take the answer given: ${bad.map((b) => `${q(b)}${b.shows ? ` (shows "${b.shows.slice(0, 40)}")` : ''}: ${b.why}`).join('; ')}`);
@@ -354,9 +356,10 @@ async function operate(page, field, answer, choice = {}) {
     case 'checkgroup': {
       // Every part of the answer is settled before any box is ticked: a group is never left half filled. An answer
       // that is one of the options as it stands (a label with a ";" in it) is that option, not a list of parts.
-      const parts = choose(field.options, answer).ok ? [String(answer)] : String(answer).split(/\s*;\s*/).filter(Boolean);
+      // A radio group takes one answer, so the whole saved answer must be one option: "Yes; No" is not "Yes".
+      const parts = field.kind === 'radio' || choose(field.options, answer).ok ? [String(answer)] : String(answer).split(/\s*;\s*/).filter(Boolean);
       const picked = [];
-      for (const part of field.kind === 'radio' ? parts.slice(0, 1) : parts) {
+      for (const part of parts) {
         const c = choose(field.options, part);
         if (!c.ok) return { unresolved: c.reason };
         picked.push(c.label);
@@ -448,11 +451,39 @@ async function accept(page, field) {
 }
 
 
+// A protected choice field that already shows a value: { saved, reason } when that value is not the saved answer
+// (by the same rule as every choice, resolveChoice), else null. With no saved answer there is nothing to compare.
+async function prefilledConflict(page, field, bank) {
+  if (!['select', 'listbox', 'radio', 'multiselect', 'checkgroup'].includes(field.kind)) return null;
+  const f = { ...field };
+  if (!isProtected({ question: f.question, options: [...(f.options || []), String(f.value)] })) return null;
+  if (f.kind === 'listbox') f.options = await optionsOf(page, field);
+  const clash = (saved) => ({ saved, reason: `the page already shows "${String(f.value).slice(0, 60)}", but your saved answer is "${saved.slice(0, 40)}"; it was left as it is` });
+  if (f.kind === 'checkgroup') {
+    const g = protectedChoice(f, bank);
+    return g.label && g.label !== String(f.value) ? clash(g.label) : null;
+  }
+  const a = bankAnswer(f, bank);
+  const saved = a && !a.skip ? String(a.answer || '') : '';
+  if (!saved || resolveChoice([String(f.value)], saved, f).ok) return null;
+  return clash(saved);
+}
+
 // Fills every empty field on the page it can. Returns what it did, field by field.
 async function fillPage(page, state, ctx) {
   const done = [];
   const forAi = [];
   for (const field of state.fields) {
+    // A protected choice the page already holds (a saved draft, a site preset) is checked against the saved answer.
+    // One that says something else is kept as it is, and stops the run for you: it is never changed and never passed.
+    if (field.value && !ctx.entryIds.has(`${state.step.n}:${field.id}`) && !ctx.checked.has(`${state.step.n}:${field.kind}|${field.question}`)) {
+      ctx.checked.add(`${state.step.n}:${field.kind}|${field.question}`);
+      const clash = await prefilledConflict(page, field, ctx.bank).catch(() => null);
+      if (clash) {
+        unresolved.set(`${field.kind}|${field.question}`, { question: field.question, kind: field.kind, required: !!field.required, locate: () => current(page, field), reason: clash.reason, code: 'conflict', choice: {}, saved: clash.saved });
+        done.push({ question: field.question, saved: clash.saved.slice(0, 80), source: 'bank', status: 'left', reason: `Not changed: ${clash.reason}.`, required: field.required, review: true, kind: field.kind });
+      }
+    }
     if (field.value || field.kind === 'file') continue;
     if (ctx.entryIds.has(`${state.step.n}:${field.id}`) || ctx.tried.has(`${state.step.n}:${field.question}`)) continue;
     ctx.tried.add(`${state.step.n}:${field.question}`);
@@ -917,7 +948,7 @@ async function recoverFields(page, state, ctx, filled) {
   // Not a failed fill: an optional choice left blank because no option said the saved answer. It blocks nothing and
   // there is nothing to repair; it is in the run's review list.
   const candidates = [];
-  for (const f of state.fields) { const known = await identityOf(f); if (ids.has(f.id) || (known.key && known.code !== 'no_match')) candidates.push(f); }
+  for (const f of state.fields) { const known = await identityOf(f); if (ids.has(f.id) || (known.key && !['no_match', 'conflict'].includes(known.code))) candidates.push(f); }
   // The recovery report: every field recovery looked at, with the blocker that brought it here, by its job or school
   // box when it's in one.
   placeFields(state.fields, await boxLabels(page).catch(() => ({})));
@@ -928,7 +959,8 @@ async function recoverFields(page, state, ctx, filled) {
     const b = list.find((x) => x.id === f.id);
     e.blocker = b ? { code: b.code, why: b.why } : e.blocker || { code: 'not_kept', why: 'an earlier fill did not stay' };
     // A repair goes through the same rule as the fill (vetRepair calls resolveChoice), so it could only be refused.
-    if (b?.code === 'no_match') skip(f, 'no offered choice says your saved answer, and the AI may not choose another');
+    if (b?.code === 'conflict') skip(f, 'the page already holds another answer than your saved one; only you may change it');
+    else if (b?.code === 'no_match') skip(f, 'no offered choice says your saved answer, and the AI may not choose another');
     else open.push(f);
   }
   if (!ctx.repair) { for (const f of open) skip(f, 'AI repair is off for this run'); return record; }
@@ -1027,6 +1059,7 @@ function todo(b, e) {
   const base = {
     required_empty: `Fill in ${q}: it's required and nothing is in it.`,
     not_kept: `Check ${q}: the page didn't keep the answer${b.shows ? ` and shows "${b.shows.slice(0, 40)}"` : ''}. Set it by hand.`,
+    conflict: `Check ${q}: ${String(b.why).slice(0, 200)}. Set it yourself if it is wrong.`,
     no_match: `Choose ${q} yourself: ${String(b.why).slice(0, 200)}. To have it filled next time, save the site's own wording as your answer.`,
     not_found: `Find ${q} on the page and check it: it was redrawn and couldn't be found again.`,
     upload_failed: `Upload your resume in ${q || 'the resume box'} by hand: the site never showed it as uploaded.`,
@@ -1151,7 +1184,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
-  const ctx = { bank, ai, log, resume, experience, repair, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, experience, repair, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
   let stepLabel = '';
   tracer = (q) => trace && trace(`${stepLabel}: ${String(q).slice(0, 60)}`);
   const pages = [];

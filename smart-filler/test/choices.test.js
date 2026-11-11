@@ -291,3 +291,60 @@ test('experience.json: a Field of Study the page already shows is kept; it count
   assert.equal(same.rows.find((f) => /Field of Study$/.test(f.question)).status, 'filled');
   assert.deepEqual(same.r.review, []);
 });
+
+// ---- Follow-up to the review of bebc924.
+
+test('a protected choice the page already holds is checked: one that is not the saved answer is kept and stops the run', async () => {
+  const SPONSOR_Q = 'Will you now or in the future require sponsorship for employment visa status?';
+  const preset = (id, value) => `<script>document.getElementById('${id}').value = ${JSON.stringify(value)};</script>`;
+  const asked = [];
+  const wrong = await run(select('sponsor', SPONSOR_Q, ['Yes', 'No']) + preset('sponsor', 'Yes'),
+    { bank: bank({}, { sponsorship: 'No' }), repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'No' }; } });
+  assert.equal(wrong.seen.next, false, `Next was clicked, sending ${JSON.stringify(wrong.seen.sent)}`);
+  assert.equal(wrong.seen.now.sponsor, 'Yes', 'the draft is kept as it was');
+  assert.equal(wrong.seen.changes, 0);
+  assert.equal(asked.length, 0, 'the AI is not asked to change it');
+  assert.equal(wrong.r.status, 'needs_human', wrong.r.reason);
+  assert.match(wrong.r.reason, /already shows "Yes", but your saved answer is "No"/);
+  assert.deepEqual(wrong.r.blockers.map((b) => b.code), ['conflict']);
+  assert.deepEqual(wrong.r.review.map((v) => [v.question, v.saved]), [[SPONSOR_Q, 'No']]);
+  // A dry run stops on it too.
+  const dry = await run(select('sponsor', SPONSOR_Q, ['Yes', 'No']) + preset('sponsor', 'Yes'), { bank: bank({}, { sponsorship: 'No' }), dryRun: true });
+  assert.equal(dry.r.status, 'needs_human', dry.r.reason);
+  // Radio buttons the same.
+  const radio = await run(radios('sponsor', SPONSOR_Q, ['Yes', 'No']) + `<script>document.getElementById('sponsor0').checked = true;</script>`, { bank: bank({}, { sponsorship: 'No' }) });
+  assert.equal(radio.seen.next, false);
+  assert.equal(radio.seen.now.sponsor, 'Yes');
+  // One that says the saved answer (an equal form counts) goes on; so does one with no saved answer to compare.
+  const right = await run(select('sponsor', SPONSOR_Q, ['YES', 'NO']) + preset('sponsor', 'NO'), { bank: bank({}, { sponsorship: 'No' }) });
+  assert.equal(right.r.status, 'ready', right.r.reason);
+  assert.deepEqual(right.seen.sent, { sponsor: 'NO' });
+  assert.deepEqual(right.r.review, []);
+  const unsaved = await run(select('sponsor', SPONSOR_Q, ['Yes', 'No']) + preset('sponsor', 'Yes'), { bank: bank({}, { sponsorship: '' }) });
+  assert.equal(unsaved.r.status, 'ready', unsaved.r.reason);
+});
+
+test('symbols that change the answer are part of it: "C++" is not "C#", "7+" is not "7"', () => {
+  assert.equal(pick(['C#', 'C', 'Java'], 'C++', 'Main language'), null);
+  assert.equal(pick(['C#', 'C++', 'C'], 'C++', 'Main language'), 'C++');
+  assert.equal(pick(['C#', 'C++', 'C'], 'c', 'Main language'), 'C');
+  assert.equal(pick(['7', '8'], '7+', 'Years of experience'), null);
+  assert.equal(pick(['5', '7+', '7'], '7+', 'Years of experience'), '7+');
+  assert.equal(pick(['7 +', '5'], '7+', 'Years of experience'), '7 +', 'a space before the sign is formatting');
+  assert.equal(pick(['5', '10'], '<5', 'Team size'), null);
+  assert.equal(pick(['50', '75'], '50%', 'Travel'), null);
+  assert.equal(pick(['5', '10'], '-5', 'Offset'), null);
+  assert.equal(pick(['5-7 years', '57 years'], '5 - 7 years', 'Experience'), '5-7 years', 'a dash between numbers is not a sign');
+  assert.equal(pick(["I don't wish to answer.", 'Yes'], 'I do not wish to answer', 'Gender'), "I don't wish to answer.", 'ordinary punctuation is still formatting');
+  const lang = { id: '1', kind: 'select', question: 'Main language', options: ['C#', 'Java'] };
+  assert.equal(vetRepair({ action: 'select', target: '1', value: 'C#' }, lang, { target: '1', original: 'C++' }).ok, false, 'the AI repair path too');
+});
+
+test('a radio group takes the whole saved answer: "Yes; No" selects nothing', async () => {
+  const q = 'Have you worked with our products before?';
+  const { r, rows, seen } = await run(radios('worked', q, ['Yes', 'No']), { bank: bank({ [q]: 'Yes; No' }) });
+  assert.equal(seen.next, false, `Next was clicked, sending ${JSON.stringify(seen.sent)}`);
+  assert.equal(seen.changes, 0, 'nothing was selected');
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.deepEqual(rows.filter((f) => f.review).map((f) => [f.question, f.saved]), [[q, 'Yes; No']]);
+});

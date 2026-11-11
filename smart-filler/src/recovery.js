@@ -51,7 +51,11 @@ const OPT_OUTS = new Set([
 ]);
 
 // Words as an answer: case and punctuation don't matter; every word, qualifier and number does.
-const plain = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+// Symbols that are part of an answer stay: "C++" is not "C#" or "C", "7+" is not "7", "<5" is not "5", "50%" is not
+// "50", and a minus that starts a number is its sign. A space before such a symbol is only formatting ("7 +").
+const plain = (s) => String(s || '').toLowerCase().replace(/[\u2212\uFE63\uFF0D]/g, '-')
+  .replace(/(^|[^\p{L}\p{N}])-(?=\d)/gu, '$1\u0001').replace(/[^\p{L}\p{N}+#<>=%\u0001]+/gu, ' ').replace(/\u0001/g, '-')
+  .replace(/\s+(?=[+#%])/g, '').trim();
 // Endings that are only how a site labels its options, never part of the answer, and only on questions where that's
 // so: Workday's "(United States of America)" after EEO identity answers. On a location or work-authorization question
 // a country in parentheses changes the answer, so it stays.

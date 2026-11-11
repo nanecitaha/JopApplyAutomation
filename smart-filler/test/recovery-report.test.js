@@ -46,13 +46,15 @@ test('an ineligible blocker: never sent to the AI, with the reason, and what you
   assert.deepEqual(r.needsYou.map((n) => n.question), ['Social Security Number']);
 });
 
+// The page holds the saved answer and the site still flags it, so the repair is asked. (A page holding another answer
+// than the saved one stops before any repair: the "conflict" tests in choices.test.js and repair-actions.test.js.)
 test('a refused repair: the proposed action, refused with the reason, and the field needs you', async () => {
   const b = bank();
   b.veteran.answer = 'Decline to self-identify';
   const r = await run(`<div data-automation-id="formField-veteran"><label for=vet>Veteran status</label>
     <select id=vet><option value="">Select One</option><option>I am a protected veteran</option><option>I am not a protected veteran</option>
     <option>I do not wish to answer</option></select><p data-automation-id=inputAlert>Please choose again.</p></div>
-    <script>document.getElementById('vet').value = 'I am a protected veteran';</script>`,
+    <script>document.getElementById('vet').value = 'I do not wish to answer';</script>`,
   { bank: b, repair: async (p) => ({ action: 'select', target: p.target, value: 'I am not a protected veteran', reason: 'likely' }) });
   const e = entry(r, 'Veteran status');
   assert.equal(e.blocker.code, 'field_error');
@@ -137,7 +139,7 @@ test('a refused AI reply leaves no trace of its content in the recovery report, 
   const poison = '<input type="password" name="pw" value="hunter2-secret">';
   const r = await run(`<div data-automation-id="formField-veteran"><label for=vet>Veteran status</label>
     <select id=vet><option value="">Select One</option><option>I am a protected veteran</option><option>I do not wish to answer</option></select>
-    <p data-automation-id=inputAlert>Please choose again.</p></div><script>document.getElementById('vet').value = 'I am a protected veteran';</script>`,
+    <p data-automation-id=inputAlert>Please choose again.</p></div><script>document.getElementById('vet').value = 'I do not wish to answer';</script>`,
   { bank: b, log: (t) => log.push(t), repair: async (p) => ({ action: 'select', target: p.target, value: poison, reason: poison }) });
   const e = entry(r, 'Veteran status');
   assert.deepEqual([e.attempts[0].action, e.attempts[0].verdict], ['select', 'refused']);
@@ -147,7 +149,7 @@ test('a refused AI reply leaves no trace of its content in the recovery report, 
   // And an action name that isn't one is reported as "other", not echoed.
   const r2 = await run(`<div data-automation-id="formField-veteran"><label for=vet>Veteran status</label>
     <select id=vet><option value="">Select One</option><option>I am a protected veteran</option><option>I do not wish to answer</option></select>
-    <p data-automation-id=inputAlert>Please choose again.</p></div><script>document.getElementById('vet').value = 'I am a protected veteran';</script>`,
+    <p data-automation-id=inputAlert>Please choose again.</p></div><script>document.getElementById('vet').value = 'I do not wish to answer';</script>`,
   { bank: b, repair: async (p) => ({ action: poison, target: p.target, value: 'x', reason: '' }) });
   assert.equal(entry(r2, 'Veteran status').attempts[0].action, 'other');
   assert.ok(!/hunter2|<input/.test(JSON.stringify(r2)));

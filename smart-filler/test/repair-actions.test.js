@@ -126,18 +126,22 @@ test('an option the AI saw but a redraw removed: the action is refused and the f
   assert.equal(r.status, 'needs_human', r.reason);
 });
 
-test('a protected question: the AI\'s pick is refused when it is not the saved answer, and nothing is selected', async () => {
+// The page already holds an answer that is not the saved one: the fill stops on that itself (a "conflict" blocker) and
+// keeps it as it was, so the repair is never asked. vetRepair's own refusal of such a pick is the unit test above.
+test('a protected question the page already answered otherwise: kept as it was, and the AI is not asked to pick', async () => {
   const VETERAN = `<div data-automation-id="formField-veteran"><label for=vet>Veteran status</label>
     <select id=vet><option value="">Select One</option><option>I am a protected veteran</option><option>I am not a protected veteran</option>
     <option>I do not wish to answer</option></select><p data-automation-id=inputAlert>Please choose again.</p></div>
     <script>document.getElementById('vet').value = 'I am a protected veteran';</script>`;
   const b = bank();
   b.veteran.answer = 'Decline to self-identify';
+  const asked = [];
   const { r, rows, seen } = await run(VETERAN, { bank: b,
-    repair: async (p) => ({ action: 'select', target: p.target, value: 'I am not a protected veteran', reason: 'most likely' }) });
-  const fix = rows.find((f) => f.source === 'ai-repair');
-  assert.equal(fix?.status, 'refused', JSON.stringify(rows));
-  assert.match(fix.reason, /only your saved answer \("I do not wish to answer"\)/);
+    repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'I am not a protected veteran', reason: 'most likely' }; } });
+  assert.equal(asked.length, 0, 'the repair was not asked');
+  assert.ok(!rows.some((f) => f.source === 'ai-repair'), JSON.stringify(rows));
+  assert.deepEqual(r.blockers.map((x) => x.code), ['conflict']);
+  assert.match(r.reason, /already shows "I am a protected veteran", but your saved answer is "Decline to self-identify"/);
   assert.equal(seen.changes, 0);
   assert.equal(seen.value, 'I am a protected veteran', 'left as the page had it');
   assert.equal(seen.next, false);
@@ -223,7 +227,7 @@ test('an opt-out is a complete opt-out phrase, never an answer that contains "de
     'I do not wish to answer. (United States of America)');
 });
 
-test('a protected question through the repair path: "I decline sponsorship" is refused for a saved opt-out', async () => {
+test('a protected question already answered "Yes" on the page, with a saved opt-out: kept, stopped, and no repair is asked', async () => {
   const SPONSOR = `<div data-automation-id="formField-sponsor"><label for=sp>Will you now or in the future require visa sponsorship?</label>
     <select id=sp><option value="">Select One</option><option>Yes</option><option>No</option><option>I decline sponsorship</option>
     <option>I prefer not to answer</option></select><p data-automation-id=inputAlert>Please choose again.</p></div>
@@ -233,11 +237,15 @@ test('a protected question through the repair path: "I decline sponsorship" is r
   const asked = [];
   const { r, rows, seen } = await run(SPONSOR, { bank: b,
     repair: async (p) => { asked.push(p); return { action: 'select', target: p.target, value: 'I decline sponsorship', reason: 'declines' }; } });
-  assert.equal(asked.length, 1, 'the repair was asked');
-  const fix = rows.find((f) => f.source === 'ai-repair');
-  assert.equal(fix?.status, 'refused', JSON.stringify(rows));
-  assert.match(fix.reason, /only your saved answer \("I prefer not to answer"\)/);
+  assert.equal(asked.length, 0, 'the repair was not asked');
+  assert.ok(!rows.some((f) => f.source === 'ai-repair'), JSON.stringify(rows));
+  assert.deepEqual(r.blockers.map((x) => x.code), ['conflict']);
+  assert.match(r.reason, /already shows "Yes", but your saved answer is "Prefer not to say"/);
   assert.equal(seen.changes, 0);
+  // The refusal itself, as vetRepair gives it for this pick.
+  const field = { id: '9', kind: 'select', question: 'Will you now or in the future require visa sponsorship?', options: ['Yes', 'No', 'I decline sponsorship', 'I prefer not to answer'] };
+  assert.match(vetRepair({ action: 'select', target: '9', value: 'I decline sponsorship' }, field, { target: '9', guard: { label: savedOption(field.options, 'Prefer not to say', field) } }).reason,
+    /only your saved answer \("I prefer not to answer"\)/);
   assert.equal(seen.value, 'Yes', 'left as the page had it');
   assert.equal(r.status, 'needs_human', r.reason);
 });
