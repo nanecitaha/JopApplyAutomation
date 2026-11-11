@@ -179,7 +179,9 @@ async function blockersOf(page, state = null) {
   const seen = new Set();
   // entry: the numbered job or school box the field is in ("Work Experience 2"), so repeated fields stay apart.
   const boxes = await boxLabels(page).catch(() => ({}));
-  const add = (code, f, why) => { seen.add(f.id); list.push({ code, id: f.id, entry: boxes[f.id] || '', question: f.question || '', kind: f.kind || '', shows: String(f.value || '').slice(0, 80), why }); };
+  placeFields(state.fields, boxes);
+  const placed = (f) => state.fields.find((x) => x.id === f.id) || f;
+  const add = (code, f, why) => { const p = placed(f); seen.add(f.id); list.push({ code, id: f.id, entry: p.entry || '', position: p.position || 1, of: p.of || 1, question: f.question || '', kind: f.kind || '', shows: String(f.value || '').slice(0, 80), why }); };
   for (const u of unresolved.values()) {
     const now = await u.locate().catch(() => null);
     if (u.kind === 'file') { list.push({ code: 'upload_failed', id: now?.id, question: u.question, kind: 'file', shows: '', why: u.reason }); if (now) seen.add(now.id); continue; }
@@ -869,8 +871,7 @@ async function recoverFields(page, state, ctx, filled) {
   for (const f of state.fields) if (ids.has(f.id) || (await identityOf(f)).key) candidates.push(f);
   // The recovery report: every field recovery looked at, with the blocker that brought it here, by its job or school
   // box when it's in one.
-  const boxes = await boxLabels(page).catch(() => ({}));
-  for (const f of candidates) f.entry = boxes[f.id] || '';
+  placeFields(state.fields, await boxLabels(page).catch(() => ({})));
   for (const f of candidates) {
     const e = journal(ctx, f);
     const b = list.find((x) => x.id === f.id);
@@ -906,12 +907,14 @@ async function recoverFields(page, state, ctx, filled) {
       if (now && (now.kind === 'listbox' || now.kind === 'multiselect')) now.options = await optionsOf(page, now);
       const guard = now && isProtected({ ...now, options: now.options || field.options }) ? protectedChoice(now, ctx.bank) : null;
       const verdict = vetRepair(action, now, { target: field.id, original, guard });
-      const attempt = { action: typeof action?.action === 'string' ? action.action.slice(0, 10) : '', value: typeof action?.value === 'string' ? action.value.slice(0, 80) : '' };
+      // What the AI sent is kept only once it passed the checks (then it is a page option or the saved answer,
+      // reshaped). A refused reply leaves its action kind and the reason, never its content.
+      const attempt = { action: ['fill', 'select', 'check', 'set', 'stop'].includes(action?.action) ? action.action : 'other' };
       story.attempts.push(attempt);
       if (!verdict.ok) {
         Object.assign(attempt, { verdict: 'refused', reason: verdict.reason, verified: false });
         ctx.log(`Repair refused: ${field.question.slice(0, 60)}: ${verdict.reason}`);
-        filled.push({ question: field.question, answer: typeof action?.value === 'string' ? action.value.slice(0, 80) : undefined, source: 'ai-repair', status: 'refused', reason: verdict.reason, required: field.required });
+        filled.push({ question: field.question, source: 'ai-repair', status: 'refused', reason: verdict.reason, required: field.required });
         record.refused = (record.refused || 0) + 1;
         continue;
       }
@@ -928,7 +931,7 @@ async function recoverFields(page, state, ctx, filled) {
       if (ok) { record.resolved++; const after = await current(page, now).catch(() => null); if (after) repaired.set(after.id, { value: String(after.value || ''), signal }); } else record.failed++;
     } catch (e) {
       ctx.log(`Repair unavailable: ${e.message}`);
-      story.attempts.push({ action: '', value: '', verdict: 'unavailable', reason: String(e.message || e).slice(0, 120), verified: false });
+      story.attempts.push({ action: '', verdict: 'unavailable', reason: String(e.message || e).replace(/<[^>]*>/g, '').slice(0, 120), verified: false });
     }
   }
   return record;
@@ -940,16 +943,28 @@ async function recoverFields(page, state, ctx, filled) {
 // attempt (the action proposed, accepted or refused and why, and whether the page kept it), and how it ended. Never in
 // it: what was sent to the AI, credentials, or page HTML.
 function journal(ctx, f, page = ctx.pageLabel || '') {
-  const k = `${page}|${f.entry || ''}|${f.kind || ''}|${f.question || ''}`;
+  // Identity within the page: the job or school box, the kind, the label, and which of the fields with that label it
+  // is (two required "Reference" boxes are two entries). The label is only for display.
+  const k = `${page}|${f.entry || ''}|${f.kind || ''}|${f.question || ''}|${f.position || 1}`;
   let e = ctx.recovery.get(k);
-  if (!e) { e = { page, entry: f.entry || '', question: f.question || '', kind: f.kind || '', blocker: null, eligible: null, ineligible: '', attempts: [] }; ctx.recovery.set(k, e); }
+  if (!e) { e = { page, entry: f.entry || '', question: f.question || '', position: f.position || 1, of: f.of || 1, kind: f.kind || '', blocker: null, eligible: null, ineligible: '', attempts: [] }; ctx.recovery.set(k, e); }
   if (f.id) e.id = f.id;
   return e;
 }
 
+// Each field's job or school box (entry), and its place among fields with the same box, kind and label: position
+// (1, 2, …) of that many.
+function placeFields(fields, boxes) {
+  const count = new Map();
+  const key = (f) => `${f.entry}|${f.kind}|${f.question}`;
+  for (const f of fields) { f.entry = boxes[f.id] || ''; const n = (count.get(key(f)) || 0) + 1; count.set(key(f), n); f.position = n; }
+  for (const f of fields) f.of = count.get(key(f));
+}
+
 // What the person has to do about one blocker, in plain words.
 function todo(b, e) {
-  const q = b.question ? `"${b.question.slice(0, 60)}"${b.entry ? ` (${b.entry})` : ''}` : '';
+  const where = [b.of > 1 ? `${b.position} of ${b.of}` : '', b.entry || ''].filter(Boolean).join(', ');
+  const q = b.question ? `"${b.question.slice(0, 60)}"${where ? ` (${where})` : ''}` : '';
   const base = {
     required_empty: `Fill in ${q}: it's required and nothing is in it.`,
     not_kept: `Check ${q}: the page didn't keep the answer${b.shows ? ` and shows "${b.shows.slice(0, 40)}"` : ''}. Set it by hand.`,
@@ -973,7 +988,7 @@ function todo(b, e) {
 // when a repair of it was verified, otherwise cleared (the page or a later fill fixed it). Attempts are kept either way.
 function recoveryReport(ctx, status) {
   const final = ctx.blockers || [];
-  const on = (e) => final.find((b) => (b.id && b.id === e.id) || (b.question === e.question && (b.kind === e.kind || !b.kind) && (b.entry || '') === e.entry));
+  const on = (e) => final.find((b) => (b.id && b.id === e.id) || (b.question === e.question && (b.kind === e.kind || !b.kind) && (b.entry || '') === e.entry && (b.position || 1) === (e.position || 1)));
   for (const b of final) {
     const e = [...ctx.recovery.values()].find((x) => x.page === (ctx.pageLabel || '') && on(x) === b) || journal(ctx, b);
     if (!e.blocker) e.blocker = { code: b.code, why: b.why };
@@ -988,7 +1003,7 @@ function recoveryReport(ctx, status) {
     const state = b ? (status === 'needs_human' ? 'needs_you' : 'context') : e.attempts.some((a) => a.verified) ? 'resolved' : 'cleared';
     return { ...e, status: state, ...(state === 'needs_you' ? { todo: todo(b, { ...e }) } : {}) };
   });
-  const needsYou = recovery.filter((e) => e.status === 'needs_you').map((e) => ({ page: e.page, entry: e.entry, question: e.question, todo: e.todo }));
+  const needsYou = recovery.filter((e) => e.status === 'needs_you').map((e) => ({ page: e.page, entry: e.entry, question: e.question, position: e.position, todo: e.todo }));
   return { recovery, needsYou };
 }
 // For a protected question (recovery.js PROTECTED): the one choice the owner's saved answer allows, or why there is none.

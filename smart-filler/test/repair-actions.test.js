@@ -36,8 +36,8 @@ test('the action must fit the field, name the field asked about, and be one of f
   assert.match(vetRepair({ action: 'select', target: '99', value: 'Boston' }, office, { target: '8', original: 'Boston' }).reason, /different field/);
   assert.match(vetRepair({ action: 'select', value: 'Boston' }, office, { target: '8', original: 'Boston' }).reason, /names no field/);
   assert.match(vetRepair({ action: 'set', value: 'Boston' }, office, { target: '8', original: 'Boston' }).reason, /names no field/, 'set too, on an application');
-  assert.match(vet({ action: 'click', value: 'Boston' }, office, { original: 'Boston' }).reason, /not an action/);
-  assert.match(vet({ action: 'stop', value: '', reason: 'cannot' }, office).reason, /AI stopped/);
+  assert.match(vet({ action: 'click', value: 'Boston' }, office, { original: 'Boston' }).reason, /not fill, select or check/);
+  assert.match(vet({ action: 'stop', value: '', reason: 'cannot' }, office).reason, /AI found no truthful fix/);
   assert.match(vet({ action: 'fill', value: 'x' }, { id: '1', kind: 'file', question: 'Resume' }).reason, /never repaired/);
   assert.match(vet({ action: 'fill', value: 'x' }, null, { target: '1' }).reason, /no longer on the page/);
   // The old reply ("set") means the field's own action.
@@ -48,7 +48,7 @@ test('select and check: only options the page offers now', () => {
   assert.match(vet({ action: 'select', value: 'Chicago' }, office, { original: 'Chicago' }).reason, /not offered on the page now/);
   const where = { id: '9', kind: 'checkgroup', question: 'Locations you would work in', options: ['Austin', 'Boston'] };
   assert.deepEqual(vet({ action: 'check', value: 'Austin; Boston' }, where, { original: 'Austin, Boston' }), { ok: true, action: 'check', value: 'Austin; Boston' });
-  assert.match(vet({ action: 'check', value: 'Austin; Denver' }, where, { original: 'Austin' }).reason, /"Denver" is not offered/);
+  assert.match(vet({ action: 'check', value: 'Austin; Denver' }, where, { original: 'Austin' }).reason, /a proposed option is not offered/);
 });
 
 test('protected questions: only the option the saved answer maps to, exactly or as an approved decline', () => {
@@ -119,7 +119,7 @@ test('an option the AI saw but a redraw removed: the action is refused and the f
     } });
   const fix = rows.find((f) => f.source === 'ai-repair');
   assert.equal(fix.status, 'refused');
-  assert.match(fix.reason, /"Massachusetts" is not offered on the page now/);
+  assert.match(fix.reason, /the proposed option is not offered on the page now/);
   assert.equal(seen.changes, 0, 'nothing was selected');
   assert.equal(seen.value, '');
   assert.equal(seen.next, false);

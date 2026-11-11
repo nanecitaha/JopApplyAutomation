@@ -119,3 +119,36 @@ test('a later attempt that works: resolved, and the earlier attempt stays in its
   assert.deepEqual(e.attempts.map((a) => [a.value, a.verdict, a.verified]), [['101000', 'accepted', true], ['115000', 'accepted', true]]);
   assert.deepEqual(r.needsYou, []);
 });
+
+// ---- Regressions from Codex's review of 6702196.
+
+test('two required fields with the same label are two entries, and both need you', async () => {
+  const r = await run('<label for=r1>Reference *</label><input id=r1 required><label for=r2>Reference *</label><input id=r2 required>');
+  assert.equal(r.status, 'needs_human', r.reason);
+  assert.deepEqual(r.blockers.map((b) => [b.code, b.position, b.of]), [['required_empty', 1, 2], ['required_empty', 2, 2]]);
+  assert.deepEqual(r.needsYou.map((n) => [n.question, n.position]), [['Reference', 1], ['Reference', 2]]);
+  assert.match(r.needsYou[1].todo, /"Reference" \(2 of 2\)/);
+});
+
+test('a refused AI reply leaves no trace of its content in the recovery report, the pages report, or the log', async () => {
+  const b = bank();
+  b.veteran.answer = 'Decline to self-identify';
+  const log = [];
+  const poison = '<input type="password" name="pw" value="hunter2-secret">';
+  const r = await run(`<div data-automation-id="formField-veteran"><label for=vet>Veteran status</label>
+    <select id=vet><option value="">Select One</option><option>I am a protected veteran</option><option>I do not wish to answer</option></select>
+    <p data-automation-id=inputAlert>Please choose again.</p></div><script>document.getElementById('vet').value = 'I am a protected veteran';</script>`,
+  { bank: b, log: (t) => log.push(t), repair: async (p) => ({ action: 'select', target: p.target, value: poison, reason: poison }) });
+  const e = entry(r, 'Veteran status');
+  assert.deepEqual([e.attempts[0].action, e.attempts[0].verdict], ['select', 'refused']);
+  assert.ok(!('value' in e.attempts[0]));
+  const everything = JSON.stringify(r) + log.join('\n');
+  assert.ok(!/hunter2|<input|password/.test(everything), everything.slice(0, 2000));
+  // And an action name that isn't one is reported as "other", not echoed.
+  const r2 = await run(`<div data-automation-id="formField-veteran"><label for=vet>Veteran status</label>
+    <select id=vet><option value="">Select One</option><option>I am a protected veteran</option><option>I do not wish to answer</option></select>
+    <p data-automation-id=inputAlert>Please choose again.</p></div><script>document.getElementById('vet').value = 'I am a protected veteran';</script>`,
+  { bank: b, repair: async (p) => ({ action: poison, target: p.target, value: 'x', reason: '' }) });
+  assert.equal(entry(r2, 'Veteran status').attempts[0].action, 'other');
+  assert.ok(!/hunter2|<input/.test(JSON.stringify(r2)));
+});

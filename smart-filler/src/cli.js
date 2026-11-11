@@ -162,8 +162,8 @@ async function fill() {
   console.log(`\n${r.status}: ${r.reason}`);
   // The recovery report, short: what the AI repaired, and what is left for you.
   for (const e of r.recovery || []) {
-    const tries = e.attempts.map((a) => `${a.action || '?'} "${a.value}" ${a.verdict}${a.verdict === 'accepted' ? (a.verified ? ', kept' : ', not kept') : ''}`).join('; ');
-    console.log(`  recovery ${e.status.padEnd(9)} ${e.page}${e.entry ? ` / ${e.entry}` : ''}: ${e.question.slice(0, 60)} [${e.blocker?.code || '?'}]${tries ? ` — ${tries}` : e.eligible === false ? ` — not sent to the AI: ${e.ineligible}` : ''}`);
+    const tries = e.attempts.map((a) => `${a.action || '?'}${a.value !== undefined ? ` "${a.value}"` : ''} ${a.verdict}${a.verdict === 'accepted' ? (a.verified ? ', kept' : ', not kept') : a.reason ? ` (${a.reason})` : ''}`).join('; ');
+    console.log(`  recovery ${e.status.padEnd(9)} ${e.page}${e.entry ? ` / ${e.entry}` : ''}: ${e.question.slice(0, 60)}${e.of > 1 ? ` (${e.position} of ${e.of})` : ''} [${e.blocker?.code || '?'}]${tries ? ` — ${tries}` : e.eligible === false ? ` — not sent to the AI: ${e.ineligible}` : ''}`);
   }
   if (r.needsYou?.length) {
     console.log('\nWhat you need to do:');

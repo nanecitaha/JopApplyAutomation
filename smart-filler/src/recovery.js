@@ -174,12 +174,13 @@ export function preserves(original, value, field = null) {
 export function vetRepair(action, field, { target, original = '', guard = null } = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!action || typeof action !== 'object') return no('no action came back');
-  if (action.action === 'stop') return no(`the AI stopped: ${String(action.reason || '').slice(0, 80)}`);
+  // Reasons never quote what the AI sent (it can be anything): only the page's own options and the saved answer.
+  if (action.action === 'stop') return no('the AI found no truthful fix');
   if (!field) return no('the field is no longer on the page');
   const want = ACTION_FOR[field.kind];
   if (!want) return no(`a ${field.kind} field is never repaired`);
   const act = action.action === 'set' ? want : action.action;
-  if (!['fill', 'select', 'check'].includes(act)) return no(`"${String(act).slice(0, 20)}" is not an action`);
+  if (!['fill', 'select', 'check'].includes(act)) return no('the proposed action is not fill, select or check');
   // Every application repair names its field (the account creator's old targetless "set" never comes through here).
   if (action.target === undefined || action.target === null || action.target === '') return no('the action names no field');
   if (String(action.target) !== String(target)) return no('the action names a different field');
@@ -197,7 +198,7 @@ export function vetRepair(action, field, { target, original = '', guard = null }
     // Which offered option the AI means: its label as written (or the same words).
     const labels = picks.map((p) => offered.find((o) => o === p) || offered.find((o) => plain(o) === plain(p)));
     const missing = picks.find((p, i) => !labels[i]);
-    if (missing) return no(`"${missing.slice(0, 60)}" is not offered on the page now`);
+    if (missing) return no(picks.length > 1 ? 'a proposed option is not offered on the page now' : 'the proposed option is not offered on the page now');
     if (guard) {
       if (!guard.label) return no(guard.reason || 'no saved answer for this question');
       if (labels.length !== 1 || labels[0] !== guard.label) return no(`only your saved answer ("${guard.label.slice(0, 60)}") can be chosen here`);
