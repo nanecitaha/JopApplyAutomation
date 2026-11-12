@@ -98,6 +98,8 @@ const FORMS = {
   '/blank': page(common),
   '/custom/confirmation': '<!doctype html><title>Done</title><p>We got it!</p>',
   '/custom': page(common),
+  // A page that stops answering the moment the filler types into it (its script hangs for 75 seconds).
+  '/frozen': page(common, '<script>document.addEventListener("input", () => { const t = Date.now(); while (Date.now() - t < 75000) {} }, { once: true, capture: true });</script>'),
   '/citizen': page(common + '<label for=cit>This position requires U.S. citizenship pursuant to a government contract. Are you a U.S. citizen? *</label><select id=cit name=cit required><option value="">Select</option><option>Yes</option><option>No</option></select>'),
   '/closed': '<!doctype html><title>Mock</title><p>This job is no longer available.</p>',
   '/lever': LEVER,
@@ -171,7 +173,7 @@ function seed() {
     d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, queue_position) VALUES (?, ?, ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x', ?)`).run(url, ats, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`, n);
     d.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, 'We need C#, .NET and Azure.');
   };
-  ['/manual', '/auto', '/captcha', '/ssn', '/unknown', '/rejected', '/silent', '/closed', '/citizen', '/blank', '/custom', '/lever', '/ashby', '/lever-closed', '/ashby-closed'].forEach((r, i) => add(r, i + 1));
+  ['/manual', '/auto', '/captcha', '/ssn', '/unknown', '/rejected', '/silent', '/closed', '/citizen', '/blank', '/custom', '/frozen', '/lever', '/ashby', '/lever-closed', '/ashby-closed'].forEach((r, i) => add(r, i + 1));
   // Must never be offered.
   d.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES ('http://localhost:1/nonus', 'greenhouse', 'x', 'Software Engineer', 'non_us', 'http://localhost:1/nonus', '2020', 'x')`).run();
   d.prepare(`INSERT INTO job_details (url, description) VALUES ('http://localhost:1/nonus', 'x')`).run();
@@ -216,7 +218,7 @@ const setTitles = () => {
     let [sw] = ctx.serviceWorkers();
     if (!sw) sw = await ctx.waitForEvent('serviceworker');
     const extId = sw.url().split('/')[2];
-    await sw.evaluate(async base => { await chrome.storage.local.set({ settings: { tailorUrl: base, autoDelay: 1, displayResumePath: false, resumeMode: 'tailor', tailorTimeout: 120, threshold: 0.6, useAi: true } }); }, `http://localhost:${SERVER_PORT}`);
+    await sw.evaluate(async base => { await chrome.storage.local.set({ settings: { tailorUrl: base, autoDelay: 1, displayResumePath: false, resumeMode: 'tailor', tailorTimeout: 120, threshold: 0.6, useAi: true, pageTimeoutSec: 30 } }); }, `http://localhost:${SERVER_PORT}`);
 
     // Like the real side panel: it holds the focus, so the page never gets real focus events.
     await ctx.addInitScript(() => {
@@ -298,6 +300,8 @@ const setTitles = () => {
     check(/Page: /.test(reasonOf('/silent')), 'an unconfirmed job records what the page showed', reasonOf('/silent'));
     check(statusOf('/citizen').status === 'Skipped' && !posts['/citizen'], 'a citizens-only form is skipped, not sent', reasonOf('/citizen'));
     check(!!statusOf('/closed').closed_at, 'a closed job is marked closed');
+    check(statusOf('/frozen').status === 'NeedsHuman' && !posts['/frozen'] && /stopped answering/.test(reasonOf('/frozen')),
+      'a page that stops answering ends as NeedsHuman, unsent, and the batch moves on', JSON.stringify(statusOf('/frozen')) + reasonOf('/frozen'));
     // Lever and Ashby
     check(statusOf('/lever').status === 'Applied' && posts['/lever'] && posts['/lever'].length === 1, "a Lever form with an invisible hCaptcha is filled and sent once", JSON.stringify(statusOf('/lever')) + reasonOf('/lever'));
     const lever = new URLSearchParams(posts['/lever'] ? posts['/lever'].at(-1) : '');

@@ -21,13 +21,24 @@ function h(tag, attrs = {}, ...kids) {
 const bg = msg => chrome.runtime.sendMessage(msg).then(r => { if (r && r.error) throw new Error(r.error); return r; });
 const status = t => { $('status').textContent = t; };
 
+// How long a page has to answer one message. A page that never answers (a frozen frame, a script stuck in a loop) must
+// not hold a batch forever: the message counts as unanswered and is recorded in `stalled`.
+const PAGE_WAIT_MS = { fill: 120000, upload: 90000, fillAi: 60000 };
+const PAGE_WAIT_DEFAULT_MS = 30000;
+let stalled = []; // { frameId, type } of messages a page never answered, since the last fillPage started
 async function sendFrame(frameId, msg) {
+  // pageTimeoutSec: tests only, to stall a page quickly.
+  const limit = settings.pageTimeoutSec ? settings.pageTimeoutSec * 1000 : PAGE_WAIT_MS[msg.type] || PAGE_WAIT_DEFAULT_MS;
+  let timer;
   try {
-    const r = await chrome.tabs.sendMessage(tabId, { ...msg, target: 'content' }, { frameId });
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve(STALLED), limit); });
+    const r = await Promise.race([chrome.tabs.sendMessage(tabId, { ...msg, target: 'content' }, { frameId }), late]);
+    if (r === STALLED) { stalled.push({ frameId, type: msg.type }); return null; }
     if (r && r.error) throw new Error(r.error);
     return r;
-  } catch (e) { return null; }
+  } catch (e) { return null; } finally { clearTimeout(timer); }
 }
+const STALLED = Symbol('stalled');
 async function sendAll(msg) {
   const frames = await chrome.webNavigation.getAllFrames({ tabId }) || [{ frameId: 0 }];
   const res = await Promise.all(frames.map(async f => ({ frameId: f.frameId, res: await sendFrame(f.frameId, msg) })));
@@ -117,6 +128,7 @@ let fillOverrides = {}; // bank answers replaced for this page only, like the lo
 async function fillPage(tab) {
   ['blockers', 'resume', 'summary', 'fuzzy', 'ai', 'ask'].forEach(id => { $(id).textContent = ''; });
   items = [];
+  stalled = [];
   if (!tab || !/^https?:/.test(tab.url || '')) throw new Error('Open a job application page (http/https) first.');
   tabId = tab.id;
   currentPageUrl = tab.url;
@@ -136,6 +148,11 @@ async function fillPage(tab) {
 
   const blockers = scans.flatMap(s => s.res.blockers || []);
   const fieldCount = scans.reduce((n, s) => n + (s.res.fieldCount || 0), 0);
+  // A frame holding the form that stops answering ends this job here: nothing more is filled, and nothing is submitted.
+  const formFrames = new Set(scans.filter(s => s.res.fieldCount || s.res.resumeInput).map(s => s.frameId));
+  const checkStalled = () => {
+    if (stalled.some(x => formFrames.has(x.frameId))) throw Object.assign(new Error('The page stopped answering while it was being filled, so nothing was submitted. Reload it and press Fill to try again.'), { stalled: true });
+  };
   const uploadFrame = scans.find(s => s.res.resumeInput);
   if (!fieldCount && !uploadFrame) blockers.push({ level: 'block', text: "No form fields found. Click the site's Apply button first, then press Fill again." });
   renderBlockers(blockers);
@@ -145,6 +162,7 @@ async function fillPage(tab) {
   let resume = { attempted: false };
   if (uploadFrame && settings.resumeMode !== 'off' && !blocked) resume = await doResume(uploadFrame.frameId);
   else if (settings.resumeMode !== 'off' && fieldCount && !uploadFrame) $('resume').append(h('div', { class: 'muted' }, 'No resume upload field on this page.'));
+  checkStalled();
 
   status('Filling fields…');
   // An in-person job's resume shows that job's city; the form's location questions must say the same.
@@ -152,7 +170,9 @@ async function fillPage(tab) {
   fillOverrides = place && place.inPerson && place.formLocation ? { location: place.formLocation } : {};
   const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides });
   items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
+  checkStalled();
   await fillAgainIfNeeded();
+  checkStalled();
   // Before paying for AI answers: a form this person can't qualify for gets skipped in a batch.
   if (currentJob) {
     const check = await jobApi('/job-check', { questions: items.map(i => i.question) });
@@ -162,6 +182,7 @@ async function fillPage(tab) {
     await askAi();
     // An answer can reveal a follow-up question, so look once more.
     if (await fillAgainIfNeeded()) await askAi();
+    checkStalled();
   }
   renderResults();
   refreshSpend();
@@ -643,6 +664,8 @@ async function batchLoop() {
     } else {
       const tab = await openAndWait(batch.tabId, job.applyUrl);
       outcome = await applyToCurrent(tab);
+      // A frozen page can't load the next job either: carry on in a new tab, and leave that one for you to look at.
+      if (outcome.stalled) batch.tabId = (await chrome.tabs.create({ url: 'about:blank', active: true })).id;
     }
     if (outcome.outcome === 'stopped') continue; // never sent: stopping the batch puts it back in the queue
     await jobApi(`/applications/${job.applicationId}/finish`, { outcome: outcome.outcome, reason: outcome.reason, answers: batch.answers || [], resumeSource: batch.resumeSource });
@@ -679,7 +702,7 @@ async function formState() {
 async function applyToCurrent(tab) {
   let result;
   try { result = await fillPage(tab); }
-  catch (e) { return { outcome: 'needs_human', reason: e.message }; }
+  catch (e) { return { outcome: 'needs_human', reason: e.message, stalled: !!e.stalled }; }
   batch.resumeSource = result.resume.source;
   batch.answers = await formState();
 
