@@ -102,6 +102,25 @@ try {
   check(s.resumeSource === 'backup', 'with no template the backup resume was used, and the run says so', s.resumeSource);
   const step2 = mock.log.steps[2] || {};
   check(/\.NET/.test(Object.values(step2).join(' ')), 'a question the bank lacked was answered by the AI');
+  // An Auto batch: the job an Auto batch is applying to (the row /batch/next makes) is submitted by the filler, after
+  // the app marks it as being sent. This second run signs in with the account the first one made.
+  const autoUrl = `${mock.base}/job-wdaccount?auto=1`;
+  const stamp = new Date().toISOString();
+  db.prepare("INSERT INTO jobs (url, ats, board, company, title, apply_url, first_seen, last_seen, status) VALUES (?, 'workday', 'acme', 'Acme', 'Engineer', ?, ?, ?, 'Applying')").run(autoUrl, autoUrl, stamp, stamp);
+  const runId = db.prepare("INSERT INTO application_runs (mode, requested, planned, started_at) VALUES ('auto', 1, 1, ?)").run(stamp).lastInsertRowid;
+  const appId = Number(db.prepare("INSERT INTO applications (run_id, job_url, apply_url, company, title, mode, status, started_at) VALUES (?, ?, ?, 'Acme', 'Engineer', 'auto', 'in_progress', ?)")
+    .run(runId, autoUrl, autoUrl, stamp).lastInsertRowid);
+  const autoStart = await (await fetch(`${BASE}/smart-fill/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: autoUrl, company: 'Acme', applicationId: appId }) })).json();
+  check(autoStart.ok, 'the server started the filler for an Auto batch job', autoStart.message);
+  let a = {};
+  for (let i = 0; i < 300 && a.state !== 'done'; i++) { await sleep(1000); a = await (await fetch(`${BASE}/smart-fill/${autoStart.id}`)).json(); }
+  check(a.status === 'submitted', 'an Auto batch job was submitted and confirmed', `${a.status}: ${a.reason}`);
+  check(mock.log.submitted === 1, 'it was sent exactly once', `${mock.log.submitted} submits`);
+  const sent = db.prepare('SELECT status, submitted_at FROM applications WHERE id = ?').get(appId);
+  check(sent.status === 'submitting' && !!sent.submitted_at, 'the app recorded it as being sent before Submit', JSON.stringify(sent));
+  check(db.prepare('SELECT status FROM jobs WHERE url = ?').get(autoUrl).status === 'Unconfirmed', 'the job is never offered again (Unconfirmed until the panel records Applied)');
+
   // A checkout with no data folder of its own (a fresh worktree) has no live database beside it to check.
   const livePath = resolve(ROOT, 'data/jobs.db');
   if (existsSync(livePath)) check(!new DatabaseSync(livePath, { readOnly: true }).prepare("SELECT 1 FROM accounts WHERE email = 'testy@example.com'").get(), 'the live database was not touched');

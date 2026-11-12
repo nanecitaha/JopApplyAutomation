@@ -2,7 +2,8 @@
 // node smart-filler/src/cli.js fill <job or apply URL> [--submit] [--no-ai] [--resume file] [--headless] [--server URL]
 //
 // Fills the application page by page in your Chrome (its own profile, shared with the account creator) and stops at
-// Review. Nothing is submitted unless you pass --submit. A site that wants an account gets one from the account creator,
+// Review. Nothing is submitted unless you pass --submit. With --application-id (an Auto batch), the app is told right
+// before Submit is clicked, and nothing is sent if it can't be told. A site that wants an account gets one from the account creator,
 // or is signed in to with the account saved for it.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -21,6 +22,7 @@ import { offlineReview } from './review-export.js';
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
   resume: { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
+  'application-id': { type: 'string' },
 } });
 const [command, inputUrl] = positionals;
 const url = plainUrl(inputUrl);
@@ -223,7 +225,13 @@ async function fill() {
   };
   writeUsage = (event) => auditEvent({ at: new Date().toISOString(), ...event });
   for (const event of usageEvents) writeUsage(event);
-  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn,
+  const applicationId = values['application-id'];
+  const beforeSubmit = values.submit && applicationId ? async () => {
+    if (!/^\d+$/.test(applicationId)) return false;
+    const r = await fetch(`${values.server}/applications/${applicationId}/submitting`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10000) });
+    return r.ok && (await r.json()).ok === true;
+  } : null;
+  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,
     repair: values['no-ai'] ? null : field => api.repair(field),
     choose: values['no-ai'] ? null : choice => api.choose(choice),
     diagnose: values['no-ai'] ? null : evidence => api.repair(evidence),
@@ -300,7 +308,7 @@ async function fill() {
 
 async function main() {
   if (command === 'fill') return fill();
-  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X]');
+  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X] [--application-id N]');
 }
 
 main().catch((e) => { console.error(e.message); progress({ state: 'done', status: 'failed', reason: e.message, message: e.message }); process.exit(1); });

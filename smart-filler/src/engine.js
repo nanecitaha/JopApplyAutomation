@@ -1410,7 +1410,7 @@ async function recoverNavigation(page, ctx, state) {
   return { state, reason: history.length ? 'the AI action did not advance the page' : '' };
 }
 
-async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
@@ -1602,6 +1602,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
         return result('needs_human', 'Review validation failed; application was not submitted.');
       const currentSend = pick(state.buttons, SUBMIT, /pageFooterSubmitButton/);
       if (!currentSend || !SUBMIT.test(currentSend.label)) return result('needs_human', 'No confirmed Submit action on the current page.');
+      // The app is told first (a batch marks the job as being sent, so a crash from here on never sends it twice).
+      // If it can't be told, nothing is sent.
+      if (beforeSubmit && !(await Promise.resolve().then(beforeSubmit).catch(() => false)))
+        return result('needs_human', 'Filled to Review, but the app could not record the submit, so it was not sent.');
       log('Submitting…');
       await page.evaluate(() => { window.__sfAllowSubmit = true; });
       try { await at(page, currentSend.id).click(); }

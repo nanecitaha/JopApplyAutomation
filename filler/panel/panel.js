@@ -535,8 +535,9 @@ async function markApplied() {
 
 // ---------- adapters: which filler a site gets ----------
 // Most application forms are one page and are filled here, in your tab. Multi-page sites that need an account
-// (Workday) go to the page-by-page filler, which the server runs in its own Chrome window. It stops at Review: you
-// check it and click Submit in that window, and this panel sees the result.
+// (Workday) go to the page-by-page filler, which the server runs in its own Chrome window. In an Auto batch it
+// submits once nothing on Review blocks it; otherwise it stops at Review: you check it and click Submit in that
+// window, and this panel sees the result.
 const ADAPTERS = [
   { name: 'Page-by-page filler', hosts: /\.(myworkdayjobs|myworkdaysite)\.com$/i, apply: applyWithSmartFiller },
 ];
@@ -550,7 +551,9 @@ const SMART_OUTCOME = { submitted: 'applied', closed: 'closed', skipped: 'skippe
 
 // Runs the page-by-page filler on one job and waits for it. Returns { outcome, reason, submitted }.
 async function applyWithSmartFiller(job) {
-  const start = await jobApi('/smart-fill/start', { url: job.applyUrl, company: job.company || '' });
+  // A batch job carries its application id: in an Auto batch the server lets the filler submit it. Without one (the
+  // Fill button) it stops at Review.
+  const start = await jobApi('/smart-fill/start', { url: job.applyUrl, company: job.company || '', ...(job.applicationId ? { applicationId: job.applicationId } : {}) });
   if (!start.ok) return { outcome: 'needs_human', reason: start.message || 'The page-by-page filler could not start.' };
   const say = t => (batch ? batchMsg : status)(t);
   manualChoice = null;

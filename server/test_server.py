@@ -655,6 +655,45 @@ setTimeout(() => fs.writeFileSync(file, JSON.stringify({ state: 'done', status: 
                 time.sleep(0.1)
             self.assertEqual((s['state'], s['status'], s['url']), ('done', 'submitted', 'https://acme.wd5.myworkdayjobs.com/job/1'))
 
+    def started_with(self, body):
+        """The arguments the filler was started with, for one /smart-fill/start request."""
+        fake = os.path.join(TMP, 'args-filler.js')
+        with open(fake, 'w') as f:
+            f.write("""const fs = require('fs'); const a = process.argv; const file = a[a.indexOf('--status-file') + 1];
+fs.writeFileSync(file, JSON.stringify({ state: 'done', status: 'ready', args: a.slice(2) }));""")
+        with mock.patch.object(server, 'SMART_CLI', fake), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')):
+            start = self.web.post('/smart-fill/start', json=body).get_json()
+            self.assertTrue(start['ok'], start)
+            server.smart_runs[start['id']].wait(10)
+            return self.web.get(f"/smart-fill/{start['id']}").get_json()['args']
+
+    def batch_job(self, n, mode):
+        url = add_job(self.conn, n, ats='workday')
+        self.conn.execute('UPDATE jobs SET apply_url = ? WHERE url = ?', (f'https://acme.wd5.myworkdayjobs.com/careers/job/X_R{n}', url))
+        self.conn.commit()
+        run = self.web.post('/batch/start', json={'count': 1, 'mode': mode}).get_json()
+        return self.web.post('/batch/next', json={'runId': run['runId'], 'mode': mode}).get_json()
+
+    def test_only_an_auto_batch_job_is_submitted_by_the_filler(self):
+        job = self.batch_job(1, 'auto')
+        args = self.started_with({'url': job['applyUrl'], 'applicationId': job['applicationId']})
+        self.assertIn('--submit', args)
+        self.assertEqual(args[args.index('--application-id') + 1], str(job['applicationId']))
+
+    def test_a_manual_batch_job_and_the_fill_button_stop_at_review(self):
+        job = self.batch_job(2, 'manual')
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': job['applicationId']}))
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl']}))  # the Fill button sends no id
+
+    def test_auto_submit_needs_that_job_still_in_progress_at_its_own_address(self):
+        job = self.batch_job(3, 'auto')
+        self.assertNotIn('--submit', self.started_with({'url': 'https://other.wd5.myworkdayjobs.com/careers/job/X_R9', 'applicationId': job['applicationId']}))
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': str(job['applicationId'])}))
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': True}))
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': job['applicationId'] + 99}))
+        self.web.post(f"/applications/{job['applicationId']}/finish", json={'outcome': 'needs_human', 'reason': 'x'})
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': job['applicationId']}))
+
     def test_a_run_that_dies_is_reported_as_failed(self):
         fake = os.path.join(TMP, 'dead-filler.js')
         with open(fake, 'w') as f:

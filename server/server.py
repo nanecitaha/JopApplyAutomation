@@ -474,6 +474,15 @@ def which_filler():
     return jsonify({"filler": filler_for((request.json or {}).get('url', ''))})
 
 
+def auto_submit_allowed(application_id, url):
+    if isinstance(application_id, bool) or not isinstance(application_id, int):
+        return False
+    row = db().execute("""SELECT a.mode, a.status, a.apply_url, j.ats FROM applications a JOIN jobs j ON j.url = a.job_url
+                          WHERE a.id = ?""", (application_id,)).fetchone()
+    return bool(row) and row['mode'] == 'auto' and row['status'] == 'in_progress' \
+        and url in (row['apply_url'], store.form_url(row['ats'], row['apply_url']))
+
+
 @app.route('/smart-fill/start', methods=['POST'])
 def smart_fill_start():
     data = request.json or {}
@@ -494,8 +503,11 @@ def smart_fill_start():
         args += ['--company', str(data['company'])]
     if os.environ.get('SMART_FILL_HEADLESS'):  # tests only: no window to wait on
         args.append('--headless')
+    # Submit only for a job an Auto batch is applying to right now, at that job's own address. Everything else (Manual
+    # batches, the panel's Fill button) stops at Review, and you submit in the filler's window.
+    if auto_submit_allowed(data.get('applicationId'), url):
+        args += ['--submit', '--application-id', str(int(data['applicationId']))]
     log = open(os.path.join(SMART_DIR, f'{run_id}.log'), 'w')
-    # Fill only: the filler stops at Review and you submit in its window. Submitting for you is not offered here.
     # Same process group as the server: quitting the app (the launcher stops the whole group) also stops the filler
     # and closes its Chrome window.
     smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)

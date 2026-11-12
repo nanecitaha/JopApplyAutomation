@@ -106,6 +106,25 @@ test('with submit turned on it sends the application and sees the confirmation',
   assert.equal(log.submitted, 1);
 });
 
+test('an Auto batch submit is recorded with the app first, once, right before Submit', async () => {
+  let calls = 0;
+  let submittedWhenCalled = null;
+  const { r, log } = await run('/job', { submit: true, beforeSubmit: () => { calls++; submittedWhenCalled = mock.log.submitted; return true; } });
+  assert.equal(r.status, 'submitted', r.reason);
+  assert.equal(calls, 1);
+  assert.equal(submittedWhenCalled, 0, 'the app was told before the click');
+  assert.equal(log.submitted, 1);
+});
+
+test('if the app cannot record the submit, nothing is sent', async () => {
+  for (const beforeSubmit of [() => false, () => { throw new Error('server down'); }, async () => { throw new Error('timeout'); }]) {
+    const { r, log } = await run('/job', { submit: true, beforeSubmit });
+    assert.equal(r.status, 'needs_human');
+    assert.match(r.reason, /could not record the submit/);
+    assert.equal(log.submitted, 0);
+  }
+});
+
 test('experience configuration does not suppress disclosure fields when employment wording appears', async () => {
   const { r, log } = await run('/job', { experience: { jobs: [], education: [] } });
   assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
