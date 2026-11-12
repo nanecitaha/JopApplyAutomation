@@ -86,7 +86,7 @@ async function fill() {
     const siteKey = siteKeyOf(page.url());
     const saved = config.email && findAccount(db, siteKey, config.email);
     if (saved?.password) {
-      const r = await signInWith(page, state, config.email, saved.password);
+      const r = await signInWith(page, state, config.email, saved.password, (event) => auditEvent({ at: new Date().toISOString(), ...event }));
       if (r.ok) { saveAccount(db, { siteKey, email: config.email, status: 'verified', reason: 'Signed in successfully.' }); return r; }
       const exists = () => {
         saveAccount(db, { siteKey, email: config.email, status: 'exists', reason: LIKELY_EXISTS });

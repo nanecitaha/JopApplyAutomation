@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { fillApplication } from '../src/engine.js';
+import { fillApplication, signInWith } from '../src/engine.js';
 
 for (const submit of [false, true]) test(`recovery cannot click a Next button that becomes Submit, submit=${submit}`, async () => {
   const browser = await chromium.launch({ headless: true });
@@ -43,5 +43,28 @@ test('implicit form submission while filling is blocked in manual mode', async (
     const bank = M.seedBank().entries; bank.phone.answer = '5555550123';
     const result = await fillApplication(page, { url: 'http://test.local/form', bank });
     assert.equal(result.status, 'ready', result.reason); assert.equal(sent, 0);
+  } finally { await browser.close(); }
+});
+
+
+test('a native Workday sign-in can submit while the application stays in review', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    let sent = 0;
+    await page.exposeFunction('recordSubmit', () => { sent++; });
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body:
+      route.request().url().endsWith('/review')
+        ? '<div data-automation-id="progressBarActiveStep"><label>step 3 of 3</label><label>Review</label></div><button onclick="recordSubmit()">Submit</button>'
+        : `<div data-automation-id="progressBarActiveStep"><label>step 1 of 3</label><label>My Information</label></div>
+          <label>First Name<input value="Test"></label>
+          <button onclick="document.querySelector('template').replaceWith(document.querySelector('template').content); this.remove(); history.pushState({}, '', '/login')">Next</button>
+          <template><h2>Sign In</h2><form onsubmit="event.preventDefault();location.href='/review'">
+          <label>Email <input type="email"></label><label>Password <input type="password"></label>
+          <button type="submit" data-automation-id="signInSubmitButton">Sign In</button></form></template>` }));
+    const result = await fillApplication(page, { url: 'http://test.local/start',
+      signIn: (page, state) => signInWith(page, state, 'test@example.test', 'test-only') });
+    assert.equal(result.status, 'ready', result.reason);
+    assert.equal(sent, 0);
   } finally { await browser.close(); }
 });

@@ -751,22 +751,73 @@ async function uploadState(page, field, name) {
 
 // Workday puts a see-through layer over its buttons and redraws them, so a normal click can wait forever: try it
 // briefly, then force it.
-async function press(page, id) {
+async function press(page, id, audit = null) {
   const el = at(page, id);
-  try { await el.click({ timeout: 4000 }); } catch { await el.click({ force: true, timeout: 4000 }).catch(() => {}); }
+  const click = async (force) => {
+    if (audit) await el.evaluate((button) => {
+      const describe = (node) => node instanceof Element
+        ? { tag: node.localName, role: node.getAttribute('role'), automationId: node.getAttribute('data-automation-id') }
+        : null;
+      const rect = button.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      const trace = { hit: describe(hit), covered: hit ? !button.contains(hit) : null, events: [] };
+      const listen = (event) => trace.events.push({
+        type: event.type, reachedButton: event.composedPath().includes(button) || event.submitter === button,
+        target: describe(event.target),
+      });
+      for (const type of ['pointerdown', 'click', 'submit']) window.addEventListener(type, listen, true);
+      window.__sfSignInTrace = () => {
+        for (const type of ['pointerdown', 'click', 'submit']) window.removeEventListener(type, listen, true);
+        delete window.__sfSignInTrace;
+        return trace;
+      };
+    }, undefined, { timeout: 1000 }).catch(() => {});
+    let ok = false;
+    let reason;
+    try {
+      await el.click({ force, timeout: 4000 });
+      ok = true;
+    } catch (error) {
+      const message = String(error?.message || '');
+      reason = /intercepts pointer/i.test(message) ? 'another element intercepted the click'
+        : /not enabled|disabled/i.test(message) ? 'control disabled'
+        : /not visible|outside of the viewport/i.test(message) ? 'control not visible or outside viewport'
+        : /detached/i.test(message) ? 'control detached during redraw'
+        : error?.name === 'TimeoutError' ? 'click timed out' : 'browser rejected click';
+    }
+    if (audit) {
+      const trace = await page.evaluate(() => window.__sfSignInTrace?.()).catch(() => null);
+      audit({ type: 'signin.click', id, force, ok, reason, trace });
+    }
+    return ok;
+  };
+  return await click(false) || await click(true);
 }
 
 export const VERIFY_FIRST = /verify your (account|email)( address)? before|account (has )?not (yet )?been verified|account is not (yet )?verified|request a verification email/i;
 
 // Signs in with a saved account: email, password, then the sign-in button. Returns { ok, reason }, with
 // verify: true when the site wants the account confirmed by email first.
-export async function signInWith(page, state, email, password) {
+export async function signInWith(page, state, email, password, audit = () => {}) {
+  const target = async (button, stage) => {
+    const control = at(page, button.id);
+    audit({ type: 'signin.target', stage, id: button.id, label: button.label, automationId: button.auto,
+      visible: await control.isVisible().catch(() => false), enabled: await control.isEnabled({ timeout: 1000 }).catch(() => false) });
+    return press(page, button.id, audit);
+  };
+  const recordState = (stage, current) => audit({ type: 'signin.screen', stage, step: current.step?.name,
+    passwordFields: current.passwords.length, hasError: Boolean(current.errors),
+    verificationPrompt: VERIFY_FIRST.test(`${current.errors} ${current.body}`) });
+  recordState('initial', state);
   // A sign-up form (Workday's "Create Account", password twice): open its Sign In form first.
   if (state.passwords.length >= 2) {
     const link = state.buttons.find((b) => /signInLink/.test(b.auto)) || [...state.buttons].reverse().find((b) => /^sign ?in$/i.test(b.label));
     if (!link) return { ok: false, reason: 'Found a sign-up form but no way to its sign-in form.' };
-    await press(page, link.id);
+    await target(link, 'open_sign_in');
     state = await settle(page, state, 5000);
+    recordState('after_open_sign_in', state);
     if (state.passwords.length !== 1) return { ok: false, reason: 'Could not open the sign-in form.' };
   }
   const box = state.fields.find((f) => f.kind === 'text' && (f.type === 'email' || /e-?mail|user ?name/i.test(f.question)));
@@ -775,13 +826,19 @@ export async function signInWith(page, state, email, password) {
   await at(page, state.passwords[0]).fill(password);
   // Prefer the form's own button: Workday also has a Sign In button up in the page header.
   const go = state.buttons.find((b) => /signInSubmitButton/.test(b.auto)) || [...state.buttons].reverse().find((b) => /^(sign ?in|log ?in|continue)$/i.test(b.label));
-  if (go) await press(page, go.id);
-  else await at(page, state.passwords[0]).press('Enter');
+  if (go) await target(go, 'submit_sign_in');
+  else {
+    await at(page, state.passwords[0]).press('Enter');
+    audit({ type: 'signin.enter', stage: 'submit_sign_in', ok: true });
+  }
   let after = await settle(page, state);
+  recordState('after_submit_sign_in', after);
   // Nothing happened: press Enter in the password box, the way a person would.
   if (go && after.passwords.length && !after.errors && !VERIFY_FIRST.test(after.body)) {
-    await at(page, state.passwords[0]).press('Enter').catch(() => {});
+    const ok = await at(page, state.passwords[0]).press('Enter').then(() => true, () => false);
+    audit({ type: 'signin.enter', stage: 'fallback', ok });
     after = await settle(page, after);
+    recordState('after_enter', after);
   }
   if (VERIFY_FIRST.test(`${after.errors} ${after.body}`)) return { ok: false, verify: true, reason: 'The site wants the account verified by email before you sign in.' };
   if (after.passwords.length && after.errors) return { ok: false, reason: `Sign-in refused: ${after.errors}` };
@@ -1322,7 +1379,14 @@ function guardSubmission() {
   if (window.__sfSubmissionGuard) return;
   window.__sfSubmissionGuard = true;
   document.addEventListener('submit', e => {
-    if (!window.__sfAllowSubmit && !window.__sfNextClick) { e.preventDefault(); e.stopImmediatePropagation(); }
+    if (window.__sfAllowSubmit || window.__sfNextClick) return;
+    const form = e.target;
+    const accountButton = form instanceof HTMLFormElement && form.querySelector(
+      'button[type="submit"][data-automation-id="signInSubmitButton"], button[type="submit"][data-automation-id="createAccountSubmitButton"]',
+    );
+    if (accountButton && form.querySelector('input[type="password"]') && (!e.submitter || e.submitter === accountButton)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
   }, true);
   document.addEventListener('click', e => {
     const el = e.target.closest('button, [role="button"], input[type="submit"]');
@@ -1365,7 +1429,14 @@ export async function fillApplication(page, opts) {
     try { result = await fillRun(page, opts); }
     catch (error) {
       if (!opts.diagnose) throw error;
-      result = { status: 'failed', reason: 'The browser or filler stopped unexpectedly.', pages: [], blockers: [] };
+      const message = String(error?.message || '');
+      const failure = page.isClosed() || /target page, context or browser has been closed|page crashed/i.test(message) ? 'the browser page closed or crashed'
+        : /execution context was destroyed|cannot find context/i.test(message) ? 'the page navigated while being read'
+        : /timeout/i.test(message) ? 'a browser operation timed out'
+        : 'an unexpected browser or filler error occurred';
+      const operation = /^(locator\.\w+|page\.\w+):/.exec(message)?.[1];
+      opts.auditEvent?.({ type: 'run.exception', at: new Date().toISOString(), failure, operation });
+      result = { status: 'failed', reason: `The filler stopped because ${failure}${operation ? ' (' + operation + ')' : ''}.`, pages: [], blockers: [] };
     }
     return await diagnoseStop(page, opts, result);
   } finally {
