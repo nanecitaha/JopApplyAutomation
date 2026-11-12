@@ -3,6 +3,21 @@ import { fetchJson } from './http.js';
 import { boardId } from './boards.js';
 import { workplaceFrom, workplaceFromLocation } from './workplace.js';
 
+// Lever and Ashby show the posting at the job's URL and the application form one page further (/apply, /application).
+export function formUrl(ats, url) {
+  const suffix = { lever: '/apply', ashby: '/application' }[ats];
+  if (!suffix || !url) return url;
+  try {
+    const u = new URL(url);
+    const path = u.pathname.replace(/\/+$/, '');
+    if (path.split('/').filter(Boolean).length !== 2) return url; // <company>/<posting id>; anything else is left as it is
+    u.pathname = path + suffix;
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
 // Each adapter returns jobs in one shape:
 //   { url, applyUrl, externalId, slug, board, ats, company, title, location, country, workplace, postedAt, updatedAt, text }
 // `company` is null where the API does not give one (Lever, Ashby); the board slug stands in for it elsewhere.
@@ -32,7 +47,7 @@ async function lever(board, fetchImpl) {
   const data = await fetchJson(`https://${host}/v0/postings/${encodeURIComponent(board.slug)}?mode=json`, fetchImpl);
   return data.map((job) => ({
     url: job.hostedUrl,
-    applyUrl: job.applyUrl ?? job.hostedUrl,
+    applyUrl: job.applyUrl ?? formUrl('lever', job.hostedUrl),
     externalId: job.id,
     company: null,
     title: job.text,
@@ -51,7 +66,7 @@ async function ashby(board, fetchImpl) {
     .filter((job) => job.isListed !== false)
     .map((job) => ({
       url: job.jobUrl,
-      applyUrl: job.applyUrl ?? job.jobUrl,
+      applyUrl: job.applyUrl ?? formUrl('ashby', job.jobUrl),
       externalId: job.id,
       company: null,
       title: job.title,

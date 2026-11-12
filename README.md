@@ -205,7 +205,7 @@ End-to-end, on mock forms on localhost with a fake AI (needs `cd filler && npm i
 node --no-warnings filler/test-harness/e2e-batch.js
 ```
 
-`filler/test-harness/run.js` fill-tests real forms and never submits. Use it with the fake `test-bank.json`.
+`filler/test-harness/run.js` fill-tests real forms and never submits. Use it with the fake `test-bank.json`. It doesn't contact the server, so it never loads your real bank or calls the AI.
 
 ## Rules for working on this
 
