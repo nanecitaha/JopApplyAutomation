@@ -68,3 +68,42 @@ test('a native Workday sign-in can submit while the application stays in review'
     assert.equal(sent, 0);
   } finally { await browser.close(); }
 });
+
+// CVS (Nov 12): Workday's newer Create Account is a real <form> sent by its hidden submit button, behind a see-through
+// "click_filter" layer. The fill-only guard cancelled that submit, so the site never saw the sign-up.
+test('a Workday Create Account form behind its click layer is sent, while the application stays in review', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    let created = 0, sent = 0;
+    await page.exposeFunction('recordCreate', () => { created++; });
+    await page.exposeFunction('recordSubmit', () => { sent++; });
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body:
+      route.request().url().endsWith('/review')
+        ? '<div data-automation-id="progressBarActiveStep"><label>step 3 of 3</label><label>Review</label></div><button onclick="recordSubmit()">Submit</button>'
+        : `<div data-automation-id="progressBarActiveStep"><label>step 1 of 3</label><label>My Information</label></div>
+          <label>First Name<input value="Test"></label>
+          <button onclick="document.querySelector('template').replaceWith(document.querySelector('template').content); this.remove()">Next</button>
+          <template><h3>Create Account</h3><form onsubmit="event.preventDefault(); recordCreate(); location.href='/review'">
+          <label>Email Address <input type="text" data-automation-id="email"></label>
+          <label>Password <input type="password" data-automation-id="password"></label>
+          <label>Verify New Password <input type="password" data-automation-id="verifyPassword"></label>
+          <div data-automation-id="noCaptchaWrapper" style="position:relative">
+            <div role="button" aria-label="Create Account" data-automation-id="click_filter" style="position:absolute;inset:0"
+              onclick="this.nextElementSibling.click()"></div>
+            <button type="submit" data-automation-id="createAccountSubmitButton" aria-hidden="true" tabindex="-2">Create Account</button>
+          </div></form></template>` }));
+    const signIn = async (page) => {
+      await page.fill('[data-automation-id="email"]', 'test@example.test');
+      await page.fill('[data-automation-id="password"]', 'Test-only-1');
+      await page.fill('[data-automation-id="verifyPassword"]', 'Test-only-1');
+      await page.click('[data-automation-id="click_filter"]');
+      await page.waitForURL('**/review', { timeout: 5000 }).catch(() => {});
+      return { ok: true };
+    };
+    const result = await fillApplication(page, { url: 'http://test.local/start', signIn });
+    assert.equal(created, 1, 'the Create Account form reached the site');
+    assert.equal(result.status, 'ready', result.reason);
+    assert.equal(sent, 0);
+  } finally { await browser.close(); }
+});

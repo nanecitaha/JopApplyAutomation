@@ -195,10 +195,13 @@ export async function createAccount(page, { url, email, password: given = null, 
     const inForm = state.buttons.filter((b) => b.inForm);
     const submit = pick(inForm, CREATE, SIGN_IN) || inForm.find((b) => b.submit && !SIGN_IN.test(b.label)) || pick(state.buttons, CREATE, SIGN_IN) || pick(state.buttons, SUBMIT, SIGN_IN);
     if (!submit) return { status: 'needs_human', reason: 'Filled the sign-up form, but found no button to create the account.', password: null };
-    log(`Clicking "${submit.label}"`);
     if (rec) { await rec.stage(`before-${attempt}`, state); rec.listen(); }
+    const before = state;
     await act(page, submit.id, (l) => l.click());
     state = await settle(page, state, 12000);
+    // Say what the click did, not what was meant: a page that stays the same means the site never took the form.
+    const changed = state.url !== before.url || state.alerts !== before.alerts || state.inputs.map((i) => i.id).join() !== before.inputs.map((i) => i.id).join();
+    log(changed ? `Clicked "${submit.label}": the page changed` : `Clicked "${submit.label}", but the page did not change`);
     sent = true;
     if (rec) await rec.stage(`after-${attempt}`, state);
     // Refused because of the password: make one that fits what the error says, and send the form again.
