@@ -89,7 +89,7 @@ test('a resume the site refuses counts as failed, with the site\'s reason', asyn
 test('a value the site swaps for another (Springfield to Wrongville) fails and stops the run before Next', async () => {
   const { r, rows, values } = await fill(`<label for=city>City</label><input id=city>
     <script>document.getElementById('city').addEventListener('blur', (e) => setTimeout(() => { e.target.value = 'Wrongville'; }, 50));</script>`);
-  assert.equal(values.city, 'Wrongville');
+  assert.equal(values.city, '', 'the wrong value is cleared before the run stops');
   assert.equal(row(rows, 'City').status, 'failed');
   assert.equal(r.status, 'needs_human');
   assert.match(r.reason, /City \(shows "Wrongville"\)/);
