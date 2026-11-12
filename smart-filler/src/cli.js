@@ -15,6 +15,7 @@ import { classifyUrl } from '../../finder/src/shared/ats.js';
 import { loadBank, serverApi } from './answers.js';
 import { LIKELY_EXISTS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
 import { DONE, fillApplication, signInWith } from './engine.js';
+import { readPage } from './page.js';
 import { offlineReview } from './review-export.js';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
@@ -52,6 +53,13 @@ async function fill() {
   const reportsDir = resolve(dirname(config.dbPath), 'smart-filler');
   const db = await openDb(config.dbPath);
   const bank = loadBank(db);
+  const held = config.email && findAccount(db, siteKeyOf(url), config.email);
+  if (held?.status === 'account_issue') {
+    const reason = held.reason || 'This Workday account is on hold.';
+    console.log(`account_issue: ${reason}`);
+    progress({ state: 'done', status: 'account_issue', reason, message: reason });
+    return;
+  }
   // Sites show the uploaded file's name to recruiters: send it as First_Last_Resume.pdf, not resume-backup.pdf.
   const nameOf = (id) => String(bank[id]?.answer || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '');
   if (nameOf('first_name') && nameOf('last_name')) {
@@ -72,7 +80,7 @@ async function fill() {
   try { gmail = createGmail(loadCredentials(config.gmailFile)); } catch { /* sites that email a code will wait for you */ }
 
   const verificationAttempts = new Set();
-  const signIn = async (page, state) => {
+  const signInKnown = async (page, state) => {
     const siteKey = siteKeyOf(page.url());
     const saved = config.email && findAccount(db, siteKey, config.email);
     if (saved?.password) {
@@ -107,9 +115,50 @@ async function fill() {
     say(`No account on ${siteKey} yet: creating one.`);
     const r = await createAccount(page, { url: page.url(), stay: true, email: config.email, profile: profileFromBank(db), acceptTerms: config.acceptTerms, repair: values['no-ai'] ? null : field => api.repair(field), recordDir: resolve(reportsDir, 'signup'),
       readEmail: gmail && ((o) => waitForVerification(gmail, { ...o, company: values.company || '' })), log: say });
-    saveAccount(db, { siteKey, site: classifyUrl(url)?.ats ?? null, company: values.company ?? null, email: config.email, password: r.password, status: r.status, reason: r.reason, signupUrl: page.url() });
+    saveAccount(db, { siteKey, site: classifyUrl(url)?.ats ?? null, company: values.company ?? null, email: config.email, password: r.status === 'exists' ? null : r.password, status: r.status, reason: r.reason, signupUrl: page.url() });
     say(`Account: ${r.status}. ${r.reason}`);
     return ['verified', 'created', 'verification_pending', 'not_needed'].includes(r.status) ? { ok: true } : { ok: false, status: r.status === 'closed' ? 'closed' : 'needs_human', reason: `Account: ${r.reason}` };
+  };
+
+  const signIn = async (page, state) => {
+    const siteKey = siteKeyOf(page.url());
+    const result = await signInKnown(page, state);
+    if (result.ok || !config.email || !/already (?:has an account|exists|registered)|sign-in (?:was )?refused|account.{0,25}locked|account verified first|verification recovery already attempted/i.test(result.reason || '')) return result;
+
+    let outcome = 'AI off';
+    if (!values['no-ai']) {
+      try {
+        const current = await page.evaluate(readPage);
+        const allowed = (button) => button.auto === 'signInLink' || /^sign in with email$/i.test(button.label.trim());
+        const controls = current.buttons.slice(0, 30).map((button) => ({ id: button.id, label: button.label.slice(0, 100), allowed: allowed(button) }));
+        const request = { kind: 'navigation', question: 'Existing account sign-in', error: result.reason.slice(0, 400),
+          controls, history: [{ action: 'sign-in', outcome: 'account blocked' }] };
+        auditEvent({ type: 'account.ai_request', at: new Date().toISOString(), request });
+        const reply = await api.repair(request);
+        const fresh = await page.evaluate(readPage);
+        const target = reply?.action === 'click' && controls.find((control) => control.allowed && control.id === reply.target)
+          && fresh.buttons.find((button) => button.id === reply.target && allowed(button));
+        outcome = 'AI gave no safe action';
+        if (siteKeyOf(page.url()) === siteKey && target) {
+          await page.locator('[data-sf="' + target.id + '"]').click({ timeout: 3000 });
+          outcome = 'opened a sign-in control';
+        } else if (reply?.action === 'wait') {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          outcome = 'waited';
+        }
+        const after = await page.evaluate(readPage);
+        const advanced = siteKeyOf(page.url()) === siteKey && after.step.n > current.step.n && !after.passwords.length;
+        auditEvent({ type: 'account.ai_outcome', at: new Date().toISOString(), action: target ? 'click' : reply?.action === 'wait' ? 'wait' : 'stop', outcome, advanced });
+        if (advanced) return { ok: true };
+      } catch {
+        outcome = 'AI account recovery was unavailable';
+        auditEvent({ type: 'account.ai_outcome', at: new Date().toISOString(), outcome });
+      }
+    }
+    const reason = `${result.reason} Recover access to the existing Workday account, then clear its account hold before retrying.`;
+    saveAccount(db, { siteKey, email: config.email, status: 'account_issue', reason });
+    auditEvent({ type: 'account.hold', at: new Date().toISOString(), siteKey, reason, outcome });
+    return { ok: false, status: 'account_issue', reason };
   };
 
   const { chromium } = await import('playwright-core');
@@ -218,7 +267,7 @@ async function fill() {
     writeFileSync(file.replace(/\.json$/, '.html'), await page.content().catch(() => ''));
   }
   const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step), needsYou: r.needsYou || [], review: r.review || [], aiChoices: r.aiChoices || [], missingFacts: r.missingFacts || [] };
-  if (!values.headless && r.status !== 'submitted') {
+  if (!values.headless && !['submitted', 'account_issue'].includes(r.status)) {
     console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
     // Optional choices left blank (no option said the saved answer) are named, so they're looked at before Submit.
     const blank = (r.review || []).filter((v) => !v.required).map((v) => v.question.slice(0, 50));

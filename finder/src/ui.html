@@ -148,7 +148,7 @@
 
   <details class="panel" data-section="applications" open>
     <summary>    <div class="row" style="justify-content:space-between"><h2>Applications</h2>
-      <select id="app-status"><option value="">All</option><option value="applied">Applied</option><option value="needs_human">Needs you</option><option value="unconfirmed">Unconfirmed</option><option value="skipped">Skipped</option></select>
+      <select id="app-status"><option value="">All</option><option value="applied">Applied</option><option value="needs_human">Needs you</option><option value="account_issue">Account issue</option><option value="unconfirmed">Unconfirmed</option><option value="skipped">Skipped</option></select>
     </div></summary>
     <div class="scroll">
       <table>
@@ -616,7 +616,7 @@ $('#board-form').addEventListener('submit', (e) => {
 
 /* ---------- applying ---------- */
 const money = (n) => `$${n.toFixed(n < 1 ? 4 : 2)}`;
-const RESULT_NAMES = { applied: 'Applied', needs_human: 'Needs you', unconfirmed: 'Unconfirmed', skipped: 'Skipped', closed: 'Closed', abandoned: 'Stopped', in_progress: 'In progress', submitting: 'Submitting' };
+const RESULT_NAMES = { applied: 'Applied', needs_human: 'Needs you', account_issue: 'Account issue', unconfirmed: 'Unconfirmed', skipped: 'Skipped', closed: 'Closed', abandoned: 'Stopped', in_progress: 'In progress', submitting: 'Submitting' };
 // Submitted, then a step after Submit (such as an email code) stopped it: it was sent, so say so.
 const resultName = (a) => (a.status === 'needs_human' && a.submittedAt ? 'Sent, needs you' : RESULT_NAMES[a.status] ?? a.status);
 let settingsLoaded = false;

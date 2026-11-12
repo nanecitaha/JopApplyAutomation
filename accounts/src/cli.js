@@ -61,9 +61,31 @@ async function password() {
   console.log(`${siteKey} (${a.email}): password copied to the clipboard.`);
 }
 
+async function clearHold() {
+  if (!url || !config.email) throw new Error('Give the Workday site URL and configure the account email first.');
+  const siteKey = siteKeyOf(url);
+  const db = await openDb(config.dbPath);
+  const account = findAccount(db, siteKey, config.email);
+  if (account?.status !== 'account_issue') return console.log('No account hold for that site and configured email.');
+  const jobs = db.prepare("SELECT url, apply_url FROM jobs WHERE status = 'AccountIssue'").all();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    saveAccount(db, { siteKey, email: config.email, status: 'exists', reason: 'Account hold cleared by user.' });
+    const requeue = db.prepare("UPDATE jobs SET status = 'New' WHERE url = ? AND status = 'AccountIssue'");
+    let queued = 0;
+    for (const job of jobs) if (siteKeyOf(job.apply_url || job.url) === siteKey) queued += requeue.run(job.url).changes;
+    db.exec('COMMIT');
+    console.log(`Account hold cleared. ${queued} job(s) returned to New.`);
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 async function main() {
   if (command === 'create') return create();
   if (command === 'list') return list();
+  if (command === 'clear-hold') return clearHold();
   if (command === 'password') return password();
   if (command === 'gmail-setup') {
     if (!values['client-id'] || !values['client-secret']) throw new Error('Needs --client-id and --client-secret from a Google Cloud "Desktop app" OAuth client.');
@@ -74,7 +96,7 @@ async function main() {
     const mails = await createGmail(loadCredentials(config.gmailFile)).recent(new Date(Date.now() - 3600_000));
     return console.log(mails.length ? mails.map((m) => `${new Date(m.date).toLocaleTimeString()}  ${m.subject}`).join('\n') : 'Connected. No mail in the last hour.');
   }
-  console.log('Commands: create <url> [--company X] [--headless] [--force], list, password <site> [--show], gmail-setup --client-id X --client-secret Y, gmail-check');
+  console.log('Commands: create <url> [--company X] [--headless] [--force], list, clear-hold <site URL>, password <site> [--show], gmail-setup --client-id X --client-secret Y, gmail-check');
 }
 
 main().catch((e) => { console.error(e.message); process.exit(1); });

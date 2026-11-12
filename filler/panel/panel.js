@@ -539,7 +539,7 @@ function adapterFor(url) {
   return ADAPTERS.find(a => a.hosts.test(host)) || null;
 }
 
-const SMART_OUTCOME = { submitted: 'applied', closed: 'closed', skipped: 'skipped' };
+const SMART_OUTCOME = { submitted: 'applied', closed: 'closed', skipped: 'skipped', account_issue: 'account_issue' };
 
 // Runs the page-by-page filler on one job and waits for it. Returns { outcome, reason, submitted }.
 async function applyWithSmartFiller(job) {
