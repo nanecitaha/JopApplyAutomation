@@ -786,6 +786,34 @@ class ResumeLocation(unittest.TestCase):
 
 
 class JobLocationRoute(Base):
+    def test_an_ai_answer_never_claims_residence_other_than_this_applications_location(self):
+        # Hasbro: the form said Renton, WA (the hybrid job's city), and the AI wrote "I am a California resident".
+        hybrid = add_job(self.conn, 1)
+        self.conn.execute("UPDATE jobs SET workplace = 'hybrid', location = 'Renton, Washington' WHERE url = ?", (hybrid,))
+        remote = add_job(self.conn, 2)
+        self.conn.execute("UPDATE jobs SET workplace = 'remote', location = 'Remote, USA' WHERE url = ?", (remote,))
+        self.conn.commit()
+        server.HOME_LOCATION = 'Irvine, CA'
+        notes = []
+        def fake_answers(conn, questions, resume, jd, job_url=None, style='', location_note=''):
+            notes.append(location_note)
+            return {'1': {'status': 'answered', 'answer': 'I am a California resident. I agree to the Applicant Privacy Notice.'},
+                    '2': {'status': 'answered', 'answer': 'Yes'}}
+        questions = [{'id': '1', 'question': 'If you are a California resident, please review our privacy notice.', 'kind': 'text'},
+                     {'id': '2', 'question': 'Are you willing to work onsite?', 'kind': 'text'}]
+        with mock.patch.object(ai, 'answer_questions', fake_answers), mock.patch.object(ai, 'read_resume_text', lambda _: RESUME):
+            here = self.web.post('/ai/answer', json={'url': hybrid, 'questions': questions}).get_json()['answers']
+            home = self.web.post('/ai/answer', json={'url': remote, 'questions': questions}).get_json()['answers']
+        self.assertEqual(here['1']['status'], 'unknown')
+        self.assertEqual(here['1']['answer'], '')
+        self.assertIn('Renton, WA', here['1']['reason'])
+        self.assertEqual(here['2'], {'status': 'answered', 'answer': 'Yes'})
+        self.assertIn('you live in Renton, WA', notes[0])
+        self.assertIn('residency', notes[0])
+        # A remote job keeps your home, Irvine, CA: the same answer is true there.
+        self.assertEqual(home['1']['status'], 'answered')
+        self.assertEqual(notes[1], '')
+
     def test_in_person_jobs_give_the_form_the_resume_city_and_remote_jobs_give_nothing(self):
         hybrid = add_job(self.conn, 1)
         self.conn.execute("UPDATE jobs SET workplace = 'hybrid', location = 'Tysons, Virginia' WHERE url = ?", (hybrid,))
