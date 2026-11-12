@@ -486,6 +486,8 @@ def repair_field(conn, field):
 Use only the original authorized answer. Adapt formatting, units, or choose an equivalent available option.
 For an authorized numeric range where one number is needed, choose a number within that range.
 Never invent facts, qualifications, dates, legal answers, or preferences. Never change a yes/no fact.
+For checkbox groups, use the saved answer and the offered options. An opt-out may be restated as an equivalent opt-out.
+If there is no equivalent option, return stop.
 If constraints cannot be met truthfully, return stop. Avoid previous failed values.
 Action set supplies a replacement value; stop supplies empty value. Reason: at most 12 words.
 For kind account-state: if an unconfirmed new account returns to sign in and credentials are

@@ -1105,7 +1105,11 @@ async function recoverFields(page, state, ctx, filled) {
     const evidence = await at(page, field.id).evaluate(fieldEvidence).catch(() => ({ error: '', constraints: {} }));
     const previous = [...filled].reverse().find(x => x.question.endsWith(field.question) && x.answer);
     const saved = bankAnswer(field, ctx.bank);
-    const original = saved?.answer || previous?.answer || '';
+    const original = field.kind === 'checkgroup' ? (saved && !saved.skip ? saved.answer : '') : saved?.answer || previous?.answer || '';
+    if (field.kind === 'checkgroup' && !String(original ?? '').trim()) {
+      skip(field, 'no saved answer for this checkbox group');
+      continue;
+    }
     // Repair history and counts belong to the field itself (its box, kind, label and position), not to its label: two
     // "Reference" boxes that both need "2" are two repairs, and one's history doesn't block the other.
     const key = `${ctx.step}:${field.entry || ''}|${field.kind}|${field.question}|${field.position || 1}`;
