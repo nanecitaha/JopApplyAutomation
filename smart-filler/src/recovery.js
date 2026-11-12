@@ -353,8 +353,24 @@ function linkedInProfile(value) {
 //  - A phone field with one saved number: the same digits, with or without the US 1.
 //  - Anything else: only formatting (case, spaces, punctuation), with every number kept as the same signed number;
 //    two numbers never join into one ("12 34" is not "1234"), and a ZIP's "12345-6789" is not a range.
+// A date as [month, day, year] (or [month, year], or [year]). Year-first ISO dates (2026-11-30, 2026-11) are turned
+// around; slashed and dashed dates are month first (11/30/2026), as U.S. Workday forms write them. null: not a date.
+export function calendarParts(value) {
+  const s = String(value ?? '').trim();
+  let m;
+  if ((m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s))) return [+m[2], +m[3], +m[1]];
+  if ((m = /^(\d{4})[-/.](\d{1,2})$/.exec(s))) return [+m[2], +m[1]];
+  if ((m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s))) return [+m[1], +m[2], +m[3]];
+  if ((m = /^(\d{1,2})[-/.](\d{4})$/.exec(s))) return [+m[1], +m[2]];
+  if (/^\d{4}$/.test(s)) return [+s];
+  return null;
+}
+const sameDate = (a, b) => { const x = calendarParts(a), y = calendarParts(b); return !!x && !!y && x.length === y.length && x.every((n, i) => n === y[i]); };
+
 export function preserves(original, value, field = null) {
   if (!original || !value) return false;
+  // The same day written another way ("2026-11-30" and "11/30/2026") is the same answer.
+  if (sameDate(original, value)) return true;
   const savedProfile = linkedInProfile(original);
   if (savedProfile) {
     const proposed = linkedInProfile(value);
