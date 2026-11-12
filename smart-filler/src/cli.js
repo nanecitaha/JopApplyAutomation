@@ -291,12 +291,16 @@ async function fill() {
     const checkThese = status.length ? ` Check these answers the AI worded for you: ${status.slice(0, 3).map((c) => `${c.question.slice(0, 40)} = ${c.chose.slice(0, 40)}`).join('; ')}.` : '';
     progress({ state: 'waiting', ...final, message: r.status === 'ready' ? `Filled to Review.${look}${checkThese} Check it and click Submit in the filler window, or close the window to leave it.` : `Needs you: ${r.reason}` });
     // Watch the window: a confirmation page means you submitted it; a closed window means you left it.
+    // Every way out clears both timers: a timer left running keeps this process alive, and the server then refuses
+    // every later job as "already filling a job".
     const submitted = await new Promise((done) => {
-      const end = setTimeout(() => done(false), 30 * 60_000);
-      ctx.on('close', () => { clearTimeout(end); done(false); });
-      const watch = setInterval(async () => {
+      let watch = null;
+      const finish = (sent) => { clearInterval(watch); clearTimeout(end); done(sent); };
+      const end = setTimeout(() => finish(false), 30 * 60_000);
+      ctx.on('close', () => finish(false));
+      watch = setInterval(async () => {
         const body = await page.evaluate(() => document.body.innerText).catch(() => '');
-        if (DONE.test(body)) { clearInterval(watch); clearTimeout(end); done(true); }
+        if (DONE.test(body)) finish(true);
       }, 2000);
     });
     if (submitted) Object.assign(final, { status: 'submitted', reason: 'You submitted it in the filler window.' });
@@ -311,4 +315,5 @@ async function main() {
   console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X] [--application-id N]');
 }
 
-main().catch((e) => { console.error(e.message); progress({ state: 'done', status: 'failed', reason: e.message, message: e.message }); process.exit(1); });
+// Once the run has said it's done, the process ends, whatever handles are still open (Gmail, timers).
+main().then(() => process.exit(0), (e) => { console.error(e.message); progress({ state: 'done', status: 'failed', reason: e.message, message: e.message }); process.exit(1); });

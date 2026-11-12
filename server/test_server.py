@@ -648,12 +648,44 @@ setTimeout(() => fs.writeFileSync(file, JSON.stringify({ state: 'done', status: 
             self.assertTrue(start['ok'], start)
             busy = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/2'}).get_json()
             self.assertFalse(busy['ok'])  # one run at a time: one browser profile
+            self.assertTrue(busy['busy'])  # the panel puts the job back instead of marking it Needs you
             for _ in range(50):
                 s = self.web.get(f"/smart-fill/{start['id']}").get_json()
                 if s.get('state') == 'done':
                     break
                 time.sleep(0.1)
             self.assertEqual((s['state'], s['status'], s['url']), ('done', 'submitted', 'https://acme.wd5.myworkdayjobs.com/job/1'))
+
+    def stubborn_filler(self, writes_done):
+        """A filler that ignores a polite stop, and optionally says it's done but never exits (a leftover timer)."""
+        fake = os.path.join(TMP, 'stubborn-filler.js')
+        with open(fake, 'w') as f:
+            f.write("""const fs = require('fs'); const a = process.argv; const file = a[a.indexOf('--status-file') + 1];
+process.on('SIGTERM', () => {});
+fs.writeFileSync(file, JSON.stringify(%s));
+setInterval(() => {}, 1000);""" % ("{ state: 'done', status: 'needs_human', reason: 'Window closed.' }" if writes_done else "{ state: 'running', message: 'Filling' }"))
+        return fake
+
+    def test_stop_ends_a_filler_that_ignores_it(self):
+        with mock.patch.object(server, 'SMART_CLI', self.stubborn_filler(False)), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')):
+            start = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/4'}).get_json()
+            time.sleep(0.5)  # let it install its handler
+            self.web.post(f"/smart-fill/{start['id']}/stop", json={})
+            self.assertIsNotNone(server.smart_runs[start['id']].poll())
+            self.assertTrue(self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/5'}).get_json()['ok'])
+            server.end_run(server.smart_runs[server.smart_running()])
+
+    def test_a_filler_stuck_after_saying_done_does_not_block_the_next_job(self):
+        with mock.patch.object(server, 'SMART_CLI', self.stubborn_filler(True)), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')), \
+                mock.patch.object(server, 'DONE_GRACE_S', 0.5):
+            start = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/6'}).get_json()
+            time.sleep(0.3)
+            self.assertTrue(self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/7'}).get_json()['busy'])  # still in its grace time
+            time.sleep(1)
+            second = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/7'}).get_json()
+            self.assertTrue(second['ok'], second)
+            self.assertIsNotNone(server.smart_runs[start['id']].poll())
+            server.end_run(server.smart_runs[second['id']])
 
     def started_with(self, body):
         """The arguments the filler was started with, for one /smart-fill/start request."""

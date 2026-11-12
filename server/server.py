@@ -465,7 +465,36 @@ def node_path():
     return None
 
 
+DONE_GRACE_S = 15  # a run that said it's done has this long to exit before it's stopped
+
+
+def finished_but_alive(run_id):
+    """A filler that wrote its final status a while ago but is still running is stuck, not busy."""
+    path = os.path.join(SMART_DIR, f'{run_id}.json')
+    try:
+        with open(path) as f:
+            done = json.load(f).get('state') == 'done'
+        return done and time.time() - os.path.getmtime(path) > DONE_GRACE_S
+    except (OSError, ValueError):
+        return False
+
+
+def end_run(proc):
+    """Ask a filler to stop, and make it stop if it doesn't."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(5)
+
+
 def smart_running():
+    for rid, p in smart_runs.items():
+        if p.poll() is None and finished_but_alive(rid):
+            end_run(p)
     return next((rid for rid, p in smart_runs.items() if p.poll() is None), None)
 
 
@@ -491,7 +520,7 @@ def smart_fill_start():
         return jsonify({"ok": False, "message": "No job address to fill."})
     busy = smart_running()
     if busy:
-        return jsonify({"ok": False, "message": "The page-by-page filler is already filling a job. Finish or close that window first."})
+        return jsonify({"ok": False, "busy": True, "message": "The page-by-page filler is already filling a job. Finish or close that window first."})
     node = node_path()
     if not node:
         return jsonify({"ok": False, "message": "Node.js was not found, so the page-by-page filler can't run."})
@@ -541,8 +570,8 @@ def smart_fill_status(run_id):
 @app.route('/smart-fill/<run_id>/stop', methods=['POST'])
 def smart_fill_stop(run_id):
     proc = smart_runs.get(run_id)
-    if proc and proc.poll() is None:
-        proc.terminate()
+    if proc:
+        end_run(proc)
     return jsonify({"ok": True})
 
 

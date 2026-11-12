@@ -553,7 +553,19 @@ const SMART_OUTCOME = { submitted: 'applied', closed: 'closed', skipped: 'skippe
 async function applyWithSmartFiller(job) {
   // A batch job carries its application id: in an Auto batch the server lets the filler submit it. Without one (the
   // Fill button) it stops at Review.
-  const start = await jobApi('/smart-fill/start', { url: job.applyUrl, company: job.company || '', ...(job.applicationId ? { applicationId: job.applicationId } : {}) });
+  const body = { url: job.applyUrl, company: job.company || '', ...(job.applicationId ? { applicationId: job.applicationId } : {}) };
+  let start = await jobApi('/smart-fill/start', body);
+  // The last run may still be closing its window (after Skip, say): give it a moment rather than failing this job.
+  for (let i = 0; i < 10 && start.busy; i++) {
+    await sleep(2000);
+    start = await jobApi('/smart-fill/start', body);
+  }
+  if (start.busy && batch) {
+    // Still busy: this job was never tried, so it goes back in the queue and the batch stops.
+    batch.stop = true;
+    batchMsg('The page-by-page filler is still busy with an earlier job. Close its window, then start the batch again.');
+    return { outcome: 'stopped' };
+  }
   if (!start.ok) return { outcome: 'needs_human', reason: start.message || 'The page-by-page filler could not start.' };
   const say = t => (batch ? batchMsg : status)(t);
   manualChoice = null;
