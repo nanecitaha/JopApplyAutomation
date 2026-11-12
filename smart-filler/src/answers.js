@@ -62,10 +62,10 @@ export function serverApi(base, { budget = null, onUsage = () => {} } = {}) {
 
   const post = async (path, body) => {
     const metered = ['/ai/answer', '/ai/repair', '/ai/choose'].includes(path);
-    if (metered && budget && (usage.requests >= budget.calls || usage.inputTokens + usage.outputTokens >= budget.tokens)) {
+    if (metered && budget && (usage.requests >= budget.calls || (budget.tokens != null && usage.inputTokens + usage.outputTokens >= budget.tokens))) {
       usage.blockedRequests++;
       onUsage({ type: 'ai.budget_exhausted', path });
-      throw new Error('The per-run AI budget was reached.');
+      throw new Error('The AI call limit for this job was reached.');
     }
     if (metered) usage.requests++;
     const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });

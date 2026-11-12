@@ -15,7 +15,7 @@ import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '..
 import { classifyUrl } from '../../finder/src/shared/ats.js';
 import { loadBank, serverApi } from './answers.js';
 import { LIKELY_EXISTS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
-import { DONE, fillApplication, signInWith } from './engine.js';
+import { DONE, MAX_AI_CALLS, fillApplication, signInWith } from './engine.js';
 import { readPage } from './page.js';
 import { offlineReview } from './review-export.js';
 
@@ -73,7 +73,7 @@ async function fill() {
   }
   const usageEvents = [];
   let writeUsage = (event) => usageEvents.push(event);
-  const api = serverApi(values.server, { budget: { calls: 20, tokens: 25000 }, onUsage: (event) => writeUsage(event) });
+  const api = serverApi(values.server, { budget: { calls: MAX_AI_CALLS }, onUsage: (event) => writeUsage(event) });
   // Jobs and schools for Work Experience / Education: private/experience.json (see smart-filler/experience.example.json).
   const expFile = config.experiencePath;
   const experience = existsSync(expFile) ? JSON.parse(readFileSync(expFile, 'utf8')) : null;
@@ -246,7 +246,7 @@ async function fill() {
   }
   console.log(`\n${r.status}: ${r.reason}`);
   const aiUsage = api.usage();
-  if (aiUsage.blockedRequests) console.log('AI budget reached. The report lists which calls were blocked.');
+  if (aiUsage.blockedRequests) console.log(`The AI call limit for one job (${MAX_AI_CALLS}) was reached. The report lists which calls were blocked.`);
   if (aiUsage.modelCalls) console.log(`AI usage: ${aiUsage.modelCalls} calls, ${aiUsage.inputTokens} input and ${aiUsage.outputTokens} output tokens, estimated $${aiUsage.estimatedUsd.toFixed(4)}`);
   if (r.diagnosis) console.log(`AI diagnosis: ${r.diagnosis}`);
   // The recovery report, short: what the AI repaired, and what is left for you.
@@ -283,7 +283,11 @@ async function fill() {
     writeFileSync(file.replace(/\.json$/, '.html'), await page.content().catch(() => ''));
   }
   const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step), needsYou: r.needsYou || [], review: r.review || [], aiChoices: r.aiChoices || [], missingFacts: r.missingFacts || [] };
-  if (!values.headless && !['submitted', 'account_issue'].includes(r.status)) {
+  // An Auto batch moves on by itself: a job that needs you is recorded as such and its window closed (Workday keeps the
+  // draft). Manual, and the Fill button, leave the window open so you can finish it there.
+  const autoBatch = values.submit && !!values['application-id'];
+  if (autoBatch && r.status !== 'submitted') say(`Needs you: ${r.reason} The window is closed; Workday keeps the draft.`);
+  if (!values.headless && !autoBatch && !['submitted', 'account_issue'].includes(r.status)) {
     console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
     // Optional choices left blank (no option said the saved answer) are named, so they're looked at before Submit.
     const blank = (r.review || []).filter((v) => !v.required).map((v) => v.question.slice(0, 50));

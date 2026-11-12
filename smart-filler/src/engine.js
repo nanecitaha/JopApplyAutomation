@@ -15,6 +15,10 @@ const SUBMIT = /^(submit( application)?|send application)$/i;
 const APPLY = /^(apply( now| for (this )?job)?|continue (my |your )?application)$/i;
 const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account)\b/i;
 const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
+// AI limits for one job: each field gets at most REPAIR_TRIES AI tries; MAX_AI_CALLS is only a brake for a bug or a
+// page that keeps changing (a real form never needs that many). Cost is capped separately by the app's spending limit.
+export const REPAIR_TRIES = 3;
+export const MAX_AI_CALLS = 40;
 export const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
 // Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…".
 const OOPS = /something went wrong[\s\S]{0,120}refresh the page|error code:\s*vps\|/i;
@@ -1069,6 +1073,16 @@ async function identityOf(field) {
   return {};
 }
 
+// A text box still showing something other than what was meant ("90000200000" for "90000-200000") is emptied before the
+// run stops: a wrong value must not sit there to be saved with the draft or sent later. The report keeps what it showed.
+async function clearUnkept(page, list, ctx) {
+  for (const b of list) {
+    if (b.code !== 'not_kept' || !b.id || !['text', 'textarea'].includes(b.kind) || !b.shows) continue;
+    const cleared = await at(page, b.id).fill('').then(() => true, () => false);
+    ctx.log(`${cleared ? 'Cleared' : 'Could not clear'} "${b.question.slice(0, 60)}": it showed "${b.shows.slice(0, 40)}"`);
+  }
+}
+
 // Returns what it did: { attempted, resolved, failed, refused } (counts). Navigation never relies on this: it runs the same
 // blocker check as always (see guardedNext), so one repair that worked can't carry another that didn't.
 async function recoverFields(page, state, ctx, filled) {
@@ -1114,7 +1128,7 @@ async function recoverFields(page, state, ctx, filled) {
     // "Reference" boxes that both need "2" are two repairs, and one's history doesn't block the other.
     const key = `${ctx.step}:${field.entry || ''}|${field.kind}|${field.question}|${field.position || 1}`;
     const count = ctx.repairs.get(key) || 0;
-    if (count >= 2 || ctx.repairCalls >= 8) { skip(field, count >= 2 ? 'it was already repaired twice' : 'the run used all eight repairs'); continue; }
+    if (count >= REPAIR_TRIES || ctx.repairCalls >= MAX_AI_CALLS) { skip(field, count >= REPAIR_TRIES ? `the AI already tried ${REPAIR_TRIES} times` : `the job used all ${MAX_AI_CALLS} AI calls`); continue; }
     const story = journal(ctx, field);
     story.eligible = true; story.ineligible = '';
     ctx.repairs.set(key, count + 1); ctx.repairCalls++;
@@ -1365,7 +1379,7 @@ const emailSignIn = (button) => /^sign in with email$/i.test(button.label.trim()
 async function recoverNavigation(page, ctx, state) {
   const history = [];
   const outcome = (status, control) => ctx.audit.navigation(state.step.name, status, control);
-  for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < 8; attempt++) {
+  for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
     const buttons = state.buttons.slice(0, 30);
     if (!buttons.length) break;
     const signInStep = /sign in|create account/i.test(state.step.name);
@@ -1570,9 +1584,14 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     // One list (blockersOf) decides what gets repaired and whether the page can go on. Repairs first, then read again.
     let { list } = await blockersOf(page, state);
     if (list.some((b) => !['required_empty', 'page_error'].includes(b.code)) || filled.some((f) => f.status === 'failed')) {
-      let repairResult = await recoverFields(page, state, ctx, filled);
-      if (repairResult.repeated && !repairResult.attempted) repairResult = await recoverFields(page, state, ctx, filled);
-      if (repairResult.attempted) ({ list, state } = await blockersOf(page));
+      // Up to REPAIR_TRIES rounds: a field the page didn't keep gets another try (each try is counted per field), and the
+      // rounds end as soon as nothing is left to try or nothing blocks.
+      for (let round = 0; round < REPAIR_TRIES; round++) {
+        const repairResult = await recoverFields(page, state, ctx, filled);
+        if (repairResult.attempted) ({ list, state } = await blockersOf(page));
+        if (!state || (!repairResult.attempted && !repairResult.repeated)) break;
+        if (!stopsNext(list).length && !repairResult.failed) break;
+      }
     }
     // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank, and only
     // then ask for a repair.
@@ -1585,7 +1604,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (!state) return result('needs_human', describe(label, list));
     // What still blocks stops the run before Next or Submit: the page could be sent with a wrong answer, a missing
     // resume, a field the site flags, or a field nobody checked.
-    if (stopsNext(list).length) return result('needs_human', describe(label, list));
+    if (stopsNext(list).length) {
+      await clearUnkept(page, list, ctx);
+      return result('needs_human', describe(label, list));
+    }
     // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
     // and the only place the engine ever clicks Submit.
     // Dry run (tests and probes): fill the first form page, then stop before anything is sent.

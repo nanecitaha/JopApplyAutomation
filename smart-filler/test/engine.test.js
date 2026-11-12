@@ -58,6 +58,8 @@ async function run(path, opts = {}) {
     if (opts.ethnicityBoxes) await page.route('**/step/3', route => route.fulfill({ contentType: 'text/html', body: stepPage(3, { ethnicityBoxes: true }) }));
     if (opts.reactChecks) await page.route('**/step/4', route => route.fulfill({ contentType: 'text/html', body: stepPage(4, { reactChecks: true }) }));
     if (opts.savedHistory) await page.route('**/step/1', route => route.fulfill({ contentType: 'text/html', body: stepPage(1).replace('<h3>Work Experience</h3>', '<h3>Add a Job</h3>') + `<script>addWork();addWork();document.getElementById('work-1-title').value='Old title';document.getElementById('work-1-company').value='Old employer';document.getElementById('work-2-current').checked=true;</script>` }));
+    // routes: a page of the mock replaced for one test, { glob: (stepPage) => html }.
+    for (const [glob, html] of Object.entries(opts.routes || {})) await page.route(glob, (route) => route.fulfill({ contentType: 'text/html', body: html(stepPage) }));
     const r = await fillApplication(page, { url: mock.base + path, bank: testBank(), ai: fakeAi, resume, ...opts });
     return { r, log: mock.log };
   } finally {
@@ -338,6 +340,26 @@ test("Alkami's ethnicity boxes: the question is read from the field's legend, an
   assert.equal(log.steps[3].ethnicity, 'I do not wish to answer. (United States of America)');
   const row = r.pages.flatMap((p) => p.fields).find((f) => /ethnicit/i.test(f.question));
   assert.match(row.question, /^Please select the ethnicity/);
+});
+
+test('a box the page never keeps gets 3 AI tries, is emptied, and stops the run for you', async () => {
+  const asked = [];
+  const lines = [];
+  // The salary box changes whatever is put in it (as MSK's digits-only pay box turned "90000-200000" into 90000200000).
+  const mangle = `<script>new MutationObserver(() => { const s = document.getElementById('salary'); if (s && !s.dataset.mangle) { s.dataset.mangle = 1; s.addEventListener('blur', () => setTimeout(() => { if (s.value) s.value = s.value + '9'; }, 30)); } }).observe(document.body, { childList: true, subtree: true })</script>`;
+  const { r, log } = await run('/job', {
+    log: (t) => lines.push(t),
+    repair: async (p) => {
+      if (/salary/i.test(p.question)) { asked.push(p.history.length); return { action: 'fill', target: p.target, value: ['150000', '150,000', '150000.00'][asked.length - 1] || '150000', reason: 'the saved amount' }; }
+      return { action: 'fill', target: p.target, value: p.original, reason: 'saved' };
+    },
+    routes: { '**/step/2': (stepPage) => stepPage(2) + mangle },
+  });
+  assert.equal(asked.length, 3, `the AI was asked ${asked.length} times`);
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /salary expectations/);
+  assert.ok(lines.some((t) => /^Cleared "What are your salary expectations\?"/.test(t)), lines.join('\n'));
+  assert.equal(log.steps[2], undefined, 'Next was not pressed with the wrong value');
 });
 
 test("a job field the AI repairs clears that job field's failure, and the run goes on", async () => {
