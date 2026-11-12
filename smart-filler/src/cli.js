@@ -127,6 +127,7 @@ async function fill() {
 
     let outcome = 'AI off';
     if (!values['no-ai']) {
+      let stage = 'read_controls';
       try {
         const current = await page.evaluate(readPage);
         const allowed = (button) => button.auto === 'signInLink' || /^sign in with email$/i.test(button.label.trim());
@@ -134,24 +135,31 @@ async function fill() {
         const request = { kind: 'navigation', question: 'Existing account sign-in', error: result.reason.slice(0, 400),
           controls, history: [{ action: 'sign-in', outcome: 'account blocked' }] };
         auditEvent({ type: 'account.ai_request', at: new Date().toISOString(), request });
+        stage = 'model_request';
         const reply = await api.repair(request);
+        auditEvent({ type: 'account.ai_response', at: new Date().toISOString(),
+          action: ['click', 'wait', 'stop'].includes(reply?.action) ? reply.action : 'unsupported',
+          target: controls.find((control) => control.id === reply?.target)?.id });
+        stage = 'validate_action';
         const fresh = await page.evaluate(readPage);
         const target = reply?.action === 'click' && controls.find((control) => control.allowed && control.id === reply.target)
           && fresh.buttons.find((button) => button.id === reply.target && allowed(button));
         outcome = 'AI gave no safe action';
         if (siteKeyOf(page.url()) === siteKey && target) {
+          stage = 'click_sign_in';
           await page.locator('[data-sf="' + target.id + '"]').click({ timeout: 3000 });
           outcome = 'opened a sign-in control';
         } else if (reply?.action === 'wait') {
           await new Promise((resolve) => setTimeout(resolve, 600));
           outcome = 'waited';
         }
+        stage = 'verify_progress';
         const after = await page.evaluate(readPage);
         const advanced = siteKeyOf(page.url()) === siteKey && after.step.n > current.step.n && !after.passwords.length;
         auditEvent({ type: 'account.ai_outcome', at: new Date().toISOString(), action: target ? 'click' : reply?.action === 'wait' ? 'wait' : 'stop', outcome, advanced });
         if (advanced) return { ok: true };
       } catch {
-        outcome = 'AI account recovery was unavailable';
+        outcome = `Account recovery failed at ${stage}`;
         auditEvent({ type: 'account.ai_outcome', at: new Date().toISOString(), outcome });
       }
     }

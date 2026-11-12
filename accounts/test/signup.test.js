@@ -24,6 +24,7 @@ const ROUTES = {
   '/code': signupForm('/code'),
   '/link': signupForm('/link'),
   '/exists': signupForm('/exists'),
+  '/account-link': signupForm('/account-link', '<p>Already have an account? <a href="/signin">Sign In</a></p>'),
   '/captcha': signupForm('/captcha', '<div class="g-recaptcha" data-sitekey=x style="width:300px;height:80px;background:#ddd">captcha</div>'),
   '/wrongcode': signupForm('/wrongcode'),
   '/wdverify': signupForm('/wdverify'),
@@ -54,6 +55,7 @@ before(async () => {
       const form = new URLSearchParams(body);
       (posts[route] = posts[route] || []).push(form);
       if (route === '/uncertain') return res.end(page(`<script>setTimeout(()=>document.body.innerHTML='<h2>Sign In</h2><label>Email<input type=email></label><label>Password<input type=password></label><button>Sign In</button>',2500)</script>`));
+      if (route === '/account-link') return res.end(ROUTES[route]);
       if (route === '/exists') return res.end(ROUTES['/exists'].replace('<form', '<div role=alert>An account with this email already exists.</div><form'));
       if (route === '/code' || route === '/wrongcode') {
         if (!form.get('code')) return res.end(CODE_PAGE(route));
@@ -139,6 +141,12 @@ test('an email step without Gmail goes to you', async () => {
 
 test('an existing account is recognized', async () => {
   assert.equal((await run('/exists')).status, 'exists');
+});
+
+test('the normal existing-account link does not classify signup as an existing account', async () => {
+  const result = await run('/account-link');
+  assert.equal(result.status, 'needs_human');
+  assert.match(result.reason, /account creation is unconfirmed/);
 });
 
 test('a visible CAPTCHA stops before anything is sent', async () => {

@@ -13,7 +13,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const CREATE = /^(create( an| your| new)? account|sign ?up|register|new user|join( now)?|get started)\b/i;
 const SIGN_IN = /^(sign ?in|log ?in)\b/i;
 const SUBMIT = /^(create( an| your| new)? account|sign ?up|register|submit|continue|next|verify|confirm)\b/i;
-const EXISTS = /already (exists|registered|in use|have an account|been registered)|account (with|for) this email|email (address )?is (already )?(taken|in use|registered)/i;
+const EXISTS = /already (exists|registered|in use|been registered)|account (with|for) this email|email (address )?is (already )?(taken|in use|registered)/i;
 const CHECK_EMAIL = /verify your (email|account)|confirm your (email|account)|check your (email|inbox)|(sent|emailed) (you )?(an? )?(email|link|code)|(email|link|code) has been sent|confirmation (email|link)|activat(e|ion) (your account|email|link)/i;
 const TERMS = /agree|terms|privacy|consent|policy/i;
 const APPLY = /^apply( now| for (this )?job| to (this )?job)?$/i;
@@ -40,7 +40,7 @@ function readPage() {
     .map((e) => ({ id: id(e), label: text(e).slice(0, 80), submit: e.type === 'submit', inForm: !!e.closest('form') })).filter((b) => b.label);
   const captcha = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile')]
     .some((w) => { const r = w.getBoundingClientRect(); return visible(w) && r.width >= 30 && r.height >= 30 && !/invisible/.test((w.getAttribute('data-size') || '') + (w.getAttribute('src') || '')) && !w.closest('.grecaptcha-badge'); });
-  const alerts = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"], [class*="error" i]')].filter(visible).map(text).filter(Boolean).join(' | ').slice(0, 300);
+  const alerts = [...document.querySelectorAll('[role="alert"], [aria-live="assertive"], [data-automation-id="inputAlert"], [class*="error" i]')].filter(visible).map(text).filter(Boolean).join(' | ').slice(0, 300);
   return { url: location.href, inputs, buttons, captcha, alerts, body: (document.body?.innerText || '').slice(0, 5000) };
 }
 
@@ -212,7 +212,7 @@ export async function createAccount(page, { url, email, password: given = null, 
 async function finish(page, state, { since, readEmail, log }) {
   if (state.captcha) return { status: 'needs_human', reason: 'CAPTCHA after creating the account.' };
   const said = `${state.alerts} ${state.body}`;
-  if (EXISTS.test(said)) return { status: 'exists', reason: 'The site says this email already has an account.' };
+  if (EXISTS.test(state.alerts)) return { status: 'exists', reason: 'The site says this email already has an account.' };
   const codeBox = state.inputs.find(isCode);
   if (codeBox || CHECK_EMAIL.test(said)) {
     if (!readEmail) return { status: 'needs_human', reason: 'The site sent a verification email, and Gmail isn\'t set up.' };
