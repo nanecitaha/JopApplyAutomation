@@ -12,13 +12,21 @@ const signupForm = (action, extra = '') => page(`<h1>Create Account</h1><form me
   <label for=p>Password</label><input id=p name=password type=password required>
   <label for=p2>Verify New Password</label><input id=p2 name=password2 type=password required>
   ${extra}<button type=submit>Create Account</button></form>`);
+const wdBox = (notice, label, extra = '') => `<div data-automation-id="formField-terms"><div data-automation-id="richText"><p>${notice}</p></div>
+  <div class="box"><input type=checkbox id=agree name=c style="opacity:0;position:absolute;width:1px;height:1px" ${extra}><span class=drawn style="display:inline-block;width:14px;height:14px;border:1px solid #333" onclick="document.getElementById('agree').click()"></span>
+  <label for=agree>${label}</label></div></div>`;
 const ROUTES = {
   // Workday-like: opens on sign-in, with Create Account as a button that shows the sign-up form.
   '/wd': page(`<h1>Sign In</h1><form><label for=se>Email Address</label><input id=se type=email><label for=sp>Password</label><input id=sp type=password><button type=button>Sign In</button></form>
     <button type=button onclick="location.href='/wd/signup'">Create Account</button>`),
   '/wd/signup': signupForm('/wd/signup'),
   '/terms': signupForm('/terms', '<label><input type=checkbox name=terms required> I agree to the Terms and Privacy Policy</label>'),
-  '/short-consent': signupForm('/short-consent', '<div><p>By ticking this box I agree to the Terms and privacy policy.</p><label><input type=checkbox name=c> I accept</label></div>'),
+  '/short-consent': signupForm('/short-consent', '<div><p>By ticking this box I agree to the Terms and privacy policy.</p><label><input type=checkbox name=c> Yes, continue</label></div>'),
+  // Workday's layout: the agreement in a paragraph, the real box hidden under a drawn one, a short label (Evolent, Copeland).
+  '/wd-accept': signupForm('/wd-accept', wdBox("By ticking this box, I agree to Evolent Health's Terms &amp; Conditions as explained in it's privacy statement.", 'I accept')),
+  '/wd-ack': signupForm('/wd-ack', wdBox('By ticking this box, I acknowledge to the processing of my personal data by Copeland and its subsidiaries as explained in the Privacy Notice.', 'I Acknowledge')),
+  '/wd-marketing': signupForm('/wd-marketing', wdBox('Send me marketing emails about new jobs, as described in our privacy policy.', 'I accept')),
+  '/wd-stuck': signupForm('/wd-stuck', wdBox('By ticking this box, I agree to the Terms and Conditions.', 'I accept', 'onchange="setTimeout(() => { this.checked = false; }, 0)"')),
   '/factual-box': signupForm('/factual-box', '<label><input type=checkbox name=c required> I have a professional license</label>'),
   '/names': signupForm('/names', '<label for=fn>First Name</label><input id=fn name=first required><label for=ln>Last Name</label><input id=ln name=last required>'),
   '/code': signupForm('/code'),
@@ -282,4 +290,32 @@ test('recorded text drops the password, secret-looking JSON fields, and URL quer
     '{"error":"Invalid","password":"[removed]","sessionToken":"[removed]","nested":{"csrf":"[removed]","msg":"ok"}}');
   assert.equal(scrub('Your password Hunter2!x was refused', 'Hunter2!x'), 'Your password [password] was refused');
   assert.equal(bareUrl('https://a.example.com/wday/create?token=abc#frag'), 'https://a.example.com/wday/create');
+});
+
+test("Workday's short terms boxes (Evolent's 'I accept', Copeland's 'I Acknowledge') are ticked from the text beside them", async () => {
+  for (const route of ['/wd-accept', '/wd-ack']) {
+    let calls = 0;
+    const lines = [];
+    const r = await run(route, { acceptTerms: true, log: (t) => lines.push(t), repair: async () => { calls++; return { action: 'stop', value: '' }; } });
+    assert.equal(posts[route]?.at(-1).get('c'), 'on', `${route}: ${r.status} ${r.reason}`);
+    assert.equal(calls, 0, 'decided from the page, without the AI');
+    assert.ok(lines.some((t) => /^Accepting the terms box "I (accept|Acknowledge)"/.test(t)), lines.join('\n'));
+  }
+});
+
+test('a short box about marketing is not taken for the terms, and accepting stays off unless allowed', async () => {
+  let calls = 0;
+  await run('/wd-marketing', { acceptTerms: true, repair: async () => { calls++; return { action: 'stop', value: '' }; } });
+  assert.equal(calls, 1, 'not decided locally: the AI was asked');
+  assert.notEqual(posts['/wd-marketing']?.at(-1).get('c'), 'on');
+  const before = posts['/wd-accept']?.length || 0;
+  const r = await run('/wd-accept', { repair: async () => ({ action: 'set', value: 'Yes' }) });
+  assert.notEqual(posts['/wd-accept']?.at(-1)?.get('c') === 'on' && posts['/wd-accept'].length > before, true, `accepting is off: ${r.reason}`);
+});
+
+test('a terms box that will not stay ticked stops the sign-up before Create Account', async () => {
+  const r = await run('/wd-stuck', { acceptTerms: true });
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /Could not tick the box "I accept"/);
+  assert.equal(posts['/wd-stuck'], undefined, 'nothing was sent');
 });
