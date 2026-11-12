@@ -31,6 +31,30 @@ CITIES = {
     'raleigh': 'NC', 'charlotte': 'NC', 'nashville': 'TN', 'baltimore': 'MD', 'arlington': 'VA', 'reston': 'VA',
 }
 
+# Words that make an answer a statement about where you live.
+RESIDENCE = re.compile(r"\b(residents?|residen(ce|cy)|reside|live in|living in|based in|located in|home state)\b", re.I)
+
+
+def residency_conflict(answer, location):
+    """The place an answer says you live in when it isn't this application's state, else None.
+
+    "I am a California resident" conflicts with "Renton, WA": the form says the applicant is in Washington. Any answer
+    about where you live that names another state or a known city elsewhere counts, negated or not ("not a California
+    resident" is also left for you): it's a statement the person makes, so only a plain match is let through."""
+    text = str(answer or '')
+    code = (location or '').rsplit(',', 1)[-1].strip().upper()
+    if code not in CODES or not RESIDENCE.search(text):
+        return None
+    low = text.lower()
+    for name, other in list(STATES.items()) + list(CITIES.items()):
+        # A word that names this state ("Washington" for WA, though it is also D.C.'s city) is never a conflict.
+        if other == code or STATES.get(name) == code or (name.startswith('washington') and code == 'DC'):
+            continue
+        if re.search(r'(?<![a-z])' + re.escape(name) + r'(?![a-z])', low):
+            return name.title()
+    return None
+
+
 IN_PERSON = re.compile(r'\b(hybrid|on-?site|in[- ]office|in[- ]person)\b', re.I)
 REMOTE = re.compile(r'\b(remote|anywhere|virtual|distributed|telework|work from home|wfh)\b', re.I)
 COUNTRY = re.compile(r'^(united states( of america)?|usa?|u\.s\.a?\.?|us)$', re.I)

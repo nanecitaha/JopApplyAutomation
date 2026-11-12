@@ -12,7 +12,7 @@ from docx.shared import Pt, RGBColor
 
 import ai
 import store
-from resume_location import job_location
+from resume_location import job_location, residency_conflict
 
 app = Flask(__name__)
 # The server holds your answers and can start applications, so only the filler extension may call it from a browser.
@@ -269,8 +269,16 @@ def ai_answer():
     jd = (job['description'] if job else '') or data.get('jd', '')
     try:
         place = job_location(job, HOME_LOCATION)
-        location_note = f"For this job, give your location as {place['location']} (it's what this job's resume shows)." if place['inPerson'] else ''
+        location_note = (f"For this application you live in {place['location']}: it's what this job's resume and form show. "
+                         f"Use it for every question about where you live, reside or are based, state residency included; "
+                         f"the resume's other address does not apply.") if place['inPerson'] else ''
         answers = ai.answer_questions(conn, questions, ai.read_resume_text(BACKUP_RESUME), jd, job_url=job['url'] if job else None, style=ai.read_style(STYLE_PATH), location_note=location_note)
+        # Never a claim to live somewhere other than this application's location ("I am a California resident" on a
+        # form that says Renton, WA): the question is left for you.
+        for qid, result in list(answers.items()):
+            other = result.get('status') == 'answered' and residency_conflict(result.get('answer'), place['location'])
+            if other:
+                answers[qid] = {'status': 'unknown', 'answer': '', 'reason': f"It said you live in {other}, but this application gives your location as {place['location']}."}
     except ai.AiUnavailable as e:
         return jsonify({"ok": False, "message": str(e), "answers": {}})
     return jsonify({"ok": True, "answers": answers})
