@@ -2,7 +2,7 @@
 // localhost. No real site is opened, nothing real is submitted and no paid AI call is made.
 // Run from the project folder: node --no-warnings filler/test-harness/e2e-batch.js [--headed]
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -135,9 +135,26 @@ const site = http.createServer((req, res) => {
 // ---------- throwaway project state ----------
 const dbPath = path.join(TMP, 'jobs.db');
 const configPath = path.join(TMP, 'config.json');
+function testPdf(text) {
+  const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n';
+  const offsets = objs.map((o, i) => { const at = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return at; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+  return `${out}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+}
+const resume = path.join(TMP, 'resume.pdf');
+fs.writeFileSync(resume, testPdf('Testy Tester - Senior Software Engineer at Acme since 2023. C#, .NET, SQL. BS Computer Science, Test University.'));
+const template = path.join(TMP, 'Template.docx');
+const py = path.join(ROOT, 'server/venv/bin/python');
+execFileSync(py, ['-c', 'import sys; from docx import Document; doc = Document(); doc.add_paragraph("Testy Tester"); doc.add_paragraph("{{JOB_DETAILS}}"); doc.save(sys.argv[1])', template]);
+
 fs.writeFileSync(configPath, JSON.stringify({
-  template_path: path.join(ROOT, 'private/Template.docx'), output_dir: path.join(TMP, 'resumes'), placeholder: '{{JOB_DETAILS}}', font_size_pt: 1, font_color_hex: 'FFFFFF',
-  file_name: 'Test_Resume.docx', backup_resume_path: path.join(ROOT, 'private/resume-backup.pdf'), db_path: dbPath, prompt_path: path.join(ROOT, 'prompts/jd-keyword-extraction-prompt.md'),
+  template_path: template, output_dir: path.join(TMP, 'resumes'), placeholder: '{{JOB_DETAILS}}', font_size_pt: 1, font_color_hex: 'FFFFFF',
+  file_name: 'Test_Resume.docx', backup_resume_path: resume, db_path: dbPath, prompt_path: path.join(ROOT, 'prompts/jd-keyword-extraction-prompt.md'),
 }));
 const db = () => {
   const d = new DatabaseSync(dbPath);
@@ -180,7 +197,6 @@ const setTitles = () => {
 
 (async () => {
   await new Promise(r => site.listen(SITE_PORT, '127.0.0.1', r));
-  const py = path.join(ROOT, 'server/venv/bin/python');
   const server = spawn(py, ['server/e2e_server.py', String(SERVER_PORT)], { cwd: ROOT, env: { ...process.env, JOB_APPLY_CONFIG: configPath, PYTHONPATH: path.join(ROOT, 'server') }, stdio: ['ignore', 'pipe', 'pipe'] });
   spawned.push(server);
   let serverLog = '';
