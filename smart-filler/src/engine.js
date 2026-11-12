@@ -1234,7 +1234,8 @@ function todo(b, e) {
     page_error: `Read the message on the page: "${String(b.why).slice(0, 120)}".`,
     unreadable: 'Look at the page: the filler could not read it.',
   }[b.code] || `Check ${q}.`;
-  const last = e?.attempts?.[e.attempts.length - 1];
+  // The last try that ran: one skipped because the AI proposed a value already tried says nothing new.
+  const last = [...(e?.attempts || [])].reverse().find((a) => a.verdict !== 'skipped');
   const more = !e ? '' : e.eligible === false ? ` (Not sent to the AI: ${e.ineligible}.)`
     : last?.verdict === 'refused' ? ` (The AI's fix was refused: ${last.reason}.)`
       : last?.verdict === 'accepted' && !last.verified ? ` (The AI's fix "${last.value.slice(0, 40)}" didn't stay.)`
