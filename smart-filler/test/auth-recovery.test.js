@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { needsEmailVerification, plainUrl } from '../src/auth-recovery.js';
+import { readFileSync } from 'node:fs';
+import { VERIFY_EMAIL_WAIT_MS, needsEmailVerification, plainUrl } from '../src/auth-recovery.js';
 
 test('ambiguous new account failure asks AI without credentials', async () => {
   let packet;
@@ -34,4 +35,12 @@ test('a refused password from a sign-up that only went back to Sign In means the
   assert.equal(likelyExisting(ours, { ok: false, verify: true }), false);
   assert.equal(likelyExisting({ status: 'verified', reason: 'Signed in successfully.' }, refused), false);
   assert.equal(likelyExisting({ status: 'verification_pending', reason: 'Opened verification link in "Verify".' }, refused), false);
+});
+
+test('a new account waits minutes, not seconds, for its verification email before it counts as an existing one', () => {
+  // SchoolsFirst and Alight: brand-new accounts were put on hold after 30 seconds without the email.
+  assert.ok(VERIFY_EMAIL_WAIT_MS >= 120_000, `${VERIFY_EMAIL_WAIT_MS} ms`);
+  const cli = readFileSync(new URL('../src/cli.js', import.meta.url), 'utf8');
+  assert.match(cli, /want: 'link', timeoutMs: VERIFY_EMAIL_WAIT_MS/);
+  assert.doesNotMatch(cli, /timeoutMs: 30_000/);
 });
