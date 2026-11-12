@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, STATUS_FACTS, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
+import { ACTION_FOR, STATUS_FACTS, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { runAudit } from './audit.js';
 import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
@@ -393,7 +393,8 @@ export function holds(kind, value, answer, { hints = [], alts = [], listed = fal
       return maxLength > 0 && String(value).length === maxLength && want.startsWith(v);
     }
     case 'date': {
-      const nums = (x) => (x.match(/\d+/g) || []).map(Number);
+      // A year-first answer (2026-11-30) is compared month first, the way the box shows it.
+      const nums = (x) => calendarParts(x) || (x.match(/\d+/g) || []).map(Number);
       const a = nums(want), b = nums(v);
       if (!a.length || !b.length) return false;
       // MM/YYYY into a month-year box, YYYY into a year box, or the full MM/DD/YYYY: the numbers match in order.
@@ -444,10 +445,10 @@ async function operate(page, field, answer, choice = {}) {
     }
     case 'date': {
       // MM/DD/YYYY, MM/YYYY (work history) or YYYY (school years).
-      const a = String(answer).trim();
-      const full = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(a);
-      const month = /^(\d{1,2})[/.-](\d{4})$/.exec(a);
-      const digits = full ? full[1].padStart(2, '0') + full[2].padStart(2, '0') + full[3] : month ? month[1].padStart(2, '0') + month[2] : /^\d{4}$/.test(a) ? a : '';
+      // A year-first date (2026-11-30, 2026-11) is typed month first too.
+      const parts = calendarParts(answer);
+      const two = (n) => String(n).padStart(2, '0');
+      const digits = !parts ? '' : parts.length === 3 ? two(parts[0]) + two(parts[1]) + parts[2] : parts.length === 2 ? two(parts[0]) + parts[1] : String(parts[0]);
       if (!digits) return false;
       // The real inputs can be zero-size under a drawn MM/DD/YYYY: click the drawn section, then focus the month.
       await el.evaluate((e) => { (e.parentElement || e).click(); e.focus(); });

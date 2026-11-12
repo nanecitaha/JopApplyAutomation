@@ -362,6 +362,19 @@ test('a box the page never keeps gets 3 AI tries, is emptied, and stops the run 
   assert.equal(log.steps[2], undefined, 'Next was not pressed with the wrong value');
 });
 
+test('a year-first date from the AI (2026-11-30) goes into a Workday date box as 11/30/2026 (Streamline)', async () => {
+  const box = `<div data-automation-id="formField-startDate"><fieldset><legend><label id="startDate-l"><span>What is your desired start date?<abbr>*</abbr></span></label></legend>
+  <div id="startDate" name="startDate" role="group" data-automation-id="dateInputWrapper" aria-required="true">${['Month', 'Day', 'Year'].map((p) => `<input role="spinbutton" aria-label="${p}" data-automation-id="dateSection${p}-input" aria-required="true" size="4" value="">`).join('/')}</div></fieldset></div>`;
+  const ai = async (questions) => {
+    const out = await fakeAi(questions);
+    for (const q of questions) if (/desired start date/i.test(q.question)) out[q.id] = { status: 'answered', answer: '2026-11-30' };
+    return out;
+  };
+  const { r, log } = await run('/job', { ai, routes: { '**/step/2': (stepPage) => stepPage(2).replace('<div data-automation-id="formField-salary">', box + '<div data-automation-id="formField-salary">') } });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.steps[2].startDate, '11/30/2026');
+});
+
 test("a job field the AI repairs clears that job field's failure, and the run goes on", async () => {
   const experience = { jobs: [{ title: 'Senior Engineer', company: 'Acme', from: '07/2023', current: true }] };
   const asked = [];

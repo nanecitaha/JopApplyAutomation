@@ -286,3 +286,17 @@ test('every way of writing a minus is a minus: "−$100" and "$ - 100" never bec
   assert.equal(vet({ action: 'fill', value: '-$100' }, text, { original: '−$100' }).ok, true, 'the same minus, written another way');
   assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: '$101,000 - $120,000' }).ok, true, 'a spaced range is still a range');
 });
+
+test('a date written another way is the same answer; a different day is not (Streamline start date)', async () => {
+  const { calendarParts } = await import('../src/recovery.js');
+  assert.deepEqual(calendarParts('2026-11-30'), [11, 30, 2026]);
+  assert.deepEqual(calendarParts('11/30/2026'), [11, 30, 2026]);
+  assert.deepEqual(calendarParts('2026-11'), [11, 2026]);
+  assert.deepEqual(calendarParts('07/2023'), [7, 2023]);
+  assert.equal(calendarParts('next Monday'), null);
+  const date = { id: '248', kind: 'date', question: 'What is your desired start date?', value: '' };
+  assert.equal(vet({ action: 'fill', value: '11/30/2026' }, date, { original: '2026-11-30' }).ok, true, 'the AI reformatted the same day');
+  assert.equal(vet({ action: 'fill', value: '12/01/2026' }, date, { original: '2026-11-30' }).ok, false, 'another day');
+  assert.equal(vet({ action: 'fill', value: '30/11/2026' }, date, { original: '2026-11-30' }).ok, false, 'day first is not read as the same day');
+  assert.equal(preserves('2026-11', '11/2026'), true);
+});
