@@ -390,17 +390,22 @@ class Answers(Base):
         with mock.patch.object(ai, 'client_factory', lambda: client):
             return ai.answer_questions(self.conn, questions, RESUME, 'jd'), client
 
-    def test_what_the_first_model_leaves_unknown_gets_one_try_on_the_stronger_model(self):
-        client = fake_client(answers_reply(('1', 'answered', 'I build .NET services.'), ('2', 'unknown', '')), answers_reply(('2', 'answered', 'No')))
+    def test_only_haiku_is_called_and_unknowns_are_not_retried(self):
+        store.set_setting(self.conn, 'ai_model', 'claude-sonnet-5-5')  # an old saved choice is ignored
+        client = fake_client(answers_reply(('1', 'answered', 'I build .NET services.'), ('2', 'unknown', '')))
         with mock.patch.object(ai, 'client_factory', lambda: client):
             r = ai.answer_questions(self.conn, [{'id': '1', 'question': 'Describe your backend experience', 'kind': 'text'},
                                                 {'id': '2', 'question': 'Still Student?', 'kind': 'check1'}], RESUME, 'jd')
-        self.assertEqual((r['1']['answer'], r['2']['answer']), ('I build .NET services.', 'No'))
-        second = client.messages.create.call_args_list[1].kwargs
-        self.assertEqual(second['model'], ai.RETRY_MODEL)
-        self.assertNotIn('backend experience', second['messages'][0]['content'])  # only the unanswered one is sent again
-        models = [row[0] for row in self.conn.execute('SELECT model FROM ai_usage ORDER BY id')]
-        self.assertEqual(models, [store.get_settings(self.conn)['ai_model'], ai.RETRY_MODEL])
+        self.assertEqual((r['1']['answer'], r['2']['status']), ('I build .NET services.', 'unknown'))
+        self.assertEqual(client.messages.create.call_count, 1)
+        self.assertEqual(client.messages.create.call_args.kwargs['model'], 'claude-haiku-5-5')
+        self.assertEqual([row[0] for row in self.conn.execute('SELECT model FROM ai_usage')], ['claude-haiku-5-5'])
+
+    def test_a_caller_asking_for_another_model_still_gets_haiku(self):
+        client = fake_client(reply('ok'))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            ai.call_model(self.conn, 'test', 'sys', 'user', 10, 'low', model='claude-opus-5-5')
+        self.assertEqual(client.messages.create.call_args.kwargs['model'], 'claude-haiku-5-5')
 
     def test_the_rules_ask_for_inference_and_favorable_opinions(self):
         self.assertIn('not a student', ai.SYSTEM_TEMPLATE)
@@ -846,7 +851,7 @@ class SavedAiAnswers(Base):
 
     def test_a_retry_of_the_same_job_reuses_the_answers_without_paying(self):
         first, client = self.ask(self.Q, ('1', 'answered', 'I build .NET services.'), ('2', 'unknown', ''))
-        self.assertEqual(client.messages.create.call_count, 2)  # the unknown one got a second try on the stronger model
+        self.assertEqual(client.messages.create.call_count, 1)  # Haiku only: no second try on a bigger model
         again, client = self.ask([dict(q, id='f' + q['id']) for q in self.Q])  # new field ids after a reload
         client.messages.create.assert_not_called()
         self.assertEqual(again['f1'], {'status': 'answered', 'answer': 'I build .NET services.', 'reason': None, 'reused': True})

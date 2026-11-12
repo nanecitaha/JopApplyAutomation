@@ -303,7 +303,7 @@ def job_check():
 def spend():
     conn = db()
     settings = store.get_settings(conn)
-    return jsonify({"spent": round(store.spent(conn), 4), "limit": settings['spend_limit_usd'], "model": settings['ai_model']})
+    return jsonify({"spent": round(store.spent(conn), 4), "limit": settings['spend_limit_usd'], "model": ai.ONLY_MODEL})
 
 # The filler's answer bank lives in the database; the extension keeps a copy for matching.
 @app.route('/bank', methods=['GET'])

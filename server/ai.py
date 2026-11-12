@@ -16,7 +16,9 @@ import store
 
 # USD per million tokens (input, output). Used for the dashboard estimate and the spend limit.
 PRICES = {'claude-haiku-5-5': (0.10, 0.50), 'claude-sonnet-5-5': (2.0, 10.0), 'claude-opus-5-5': (4.0, 20.0)}
-MODELS = list(PRICES)
+# The only model the app may call. Prices for the others stay so older usage rows are still costed.
+ONLY_MODEL = 'claude-haiku-5-5'
+MODELS = [ONLY_MODEL]
 
 
 class AiUnavailable(Exception):
@@ -42,7 +44,7 @@ def call_model(conn, purpose, system, user, max_tokens, effort, schema=None, job
     settings = store.get_settings(conn)
     if store.spend_reached(conn):
         raise SpendLimitReached(f"AI spending reached the ${settings['spend_limit_usd']} limit.")
-    model = model or settings['ai_model']
+    model = ONLY_MODEL  # Haiku only: a saved setting or a caller asking for another model is ignored
     output_config = {'effort': effort}
     if schema:
         output_config['format'] = {'type': 'json_schema', 'schema': schema}
@@ -304,8 +306,6 @@ def topic_is_covered(topic, standard, facts):
     return bool(topic.search(standard if topic in LEGAL_TOPICS or topic is EDUCATION else standard + '\n' + facts))
 
 
-# The stronger model that gets a second try at questions the everyday one leaves unknown.
-RETRY_MODEL = 'claude-sonnet-5-5'
 REUSABLE = ('answered', 'unknown', 'suspicious')  # AI results worth keeping; a rejected answer is asked again
 
 
@@ -338,7 +338,7 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
         standard = (standard + '\n' + location_note).strip()
     allowed_text = resume_text + '\n' + facts + '\n' + standard
     # Everything an answer depends on. Change any of it (or a new day, for start dates) and the AI is asked again.
-    context = _digest(store.get_settings(conn)['ai_model'], today_line(), resume_text, facts, standard, style, jd, SYSTEM_TEMPLATE)
+    context = _digest(ONLY_MODEL, today_line(), resume_text, facts, standard, style, jd, SYSTEM_TEMPLATE)
     results, to_ask = {}, []
     for q in questions:
         text = str(q.get('question') or '')
@@ -380,9 +380,9 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
         return results
 
     system = SYSTEM_TEMPLATE.format(today=today_line(), resume=resume_text, facts=facts or '(none)', style=style or '(none)', standard=standard or '(none)')
-    def ask(items, model=None):
+    def ask(items):
         user = f'<job_posting>\n{jd}\n</job_posting>\n\n<questions>\n{json.dumps(items, ensure_ascii=False)}\n</questions>'
-        raw = call_model(conn, 'answers', system, user, 8000, 'medium', schema=ANSWER_SCHEMA, job_url=job_url, model=model)
+        raw = call_model(conn, 'answers', system, user, 8000, 'medium', schema=ANSWER_SCHEMA, job_url=job_url)
         try:
             replies = {str(i['id']): i for i in json.loads(raw)['answers']}
         except (ValueError, KeyError, TypeError) as e:
@@ -400,15 +400,7 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
             else:
                 results[q['id']] = {'status': 'unknown', 'answer': '', 'reason': 'Your resume does not answer this.'}
 
-    ask(to_ask)
-    # What the everyday model couldn't answer gets one more try on a stronger one before it's handed to you. Only those
-    # questions are sent, so it costs little, and the spending limit still applies.
-    harder = [q for q in to_ask if results[q['id']]['status'] == 'unknown']
-    if harder and RETRY_MODEL != store.get_settings(conn)['ai_model']:
-        try:
-            ask(harder, RETRY_MODEL)
-        except Exception as e:  # any failure on the second try leaves the first answers as they are
-            print(f'Second try on {RETRY_MODEL} failed: {e}')
+    ask(to_ask)  # what Haiku leaves unknown goes to you; there is no second try on a bigger model
     if job_url:  # saved right away, so closing the tab or the panel before Submit doesn't waste them
         by_id = {str(q['id']): q for q in questions}
         for q in to_ask:
