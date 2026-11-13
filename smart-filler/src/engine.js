@@ -624,7 +624,7 @@ async function fillPage(page, state, ctx) {
     // The saved work-authorization answer is for the United States. A question about another country, or about the
     // role's country when the posting doesn't make it plain, is not answered from it: the missing fact is reported.
     if (a) {
-      const scope = statusScope(field.question, field.options || [], ctx.jobText || '');
+      const scope = statusScope(field.question, field.options || [], ctx.jobText || '', ctx.jobRegion);
       if (!scope.ok) {
         const u = { question: field.question, kind: field.kind, required: !!field.required, locate: () => current(page, field), code: 'no_match', choice: {}, saved: String(a.answer),
           reason: `your saved answer is for the United States, and this needs a fact you have not saved: ${scope.fact}` };
@@ -1507,12 +1507,12 @@ async function recoverNavigation(page, ctx, state) {
   return { state, reason: history.length ? 'the AI action did not advance the page' : '' };
 }
 
-async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, coverLetter = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, coverLetter = null, jobRegion = '', experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
-  const ctx = { bank, ai, log, resume, coverLetter, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, coverLetter, jobRegion, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
   ctx.audit = runAudit((event) => auditEvent?.(event));
   const auditPage = () => ctx.pageLabel;
   ctx.repair = ctx.audit.wrap('repair', repair, auditPage);

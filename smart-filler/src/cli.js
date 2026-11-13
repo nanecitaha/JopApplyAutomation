@@ -21,7 +21,7 @@ import { offlineReview } from './review-export.js';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
-  resume: { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
+  resume: { type: 'string' }, 'job-region': { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
   'application-id': { type: 'string' },
 } });
 const [command, inputUrl] = positionals;
@@ -243,7 +243,7 @@ async function fill() {
     const r = await fetch(`${values.server}/applications/${applicationId}/submitting`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10000) });
     return r.ok && (await r.json()).ok === true;
   } : null;
-  const r = await fillApplication(page, { url, bank, resume, coverLetter, experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,
+  const r = await fillApplication(page, { url, bank, resume, coverLetter, jobRegion: values['job-region'] || '', experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,
     repair: values['no-ai'] ? null : field => api.repair(field),
     choose: values['no-ai'] ? null : choice => api.choose(choice),
     diagnose: values['no-ai'] ? null : evidence => api.repair(evidence),

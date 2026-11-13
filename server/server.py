@@ -587,6 +587,11 @@ def smart_fill_start():
         args.append('--headless')
     # Submit only for a job an Auto batch is applying to right now, at that job's own address. Everything else (Manual
     # batches, the panel's Fill button) stops at Review, and you submit in the filler's window.
+    # Where the app's own record puts this job (from its location): a question about "the country of this job" can
+    # then use the saved U.S. answers even when the page doesn't spell the country out.
+    row = db().execute('SELECT region FROM jobs WHERE url = ? OR apply_url = ? LIMIT 1', (url, url)).fetchone()
+    if row and row['region'] == 'us':
+        args += ['--job-region', 'us']
     if auto_submit_allowed(data.get('applicationId'), url):
         args += ['--submit', '--application-id', str(int(data['applicationId']))]
     log = open(os.path.join(SMART_DIR, f'{run_id}.log'), 'w')

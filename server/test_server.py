@@ -1008,3 +1008,18 @@ class CoverLetter(Base):
             r = self.web.get('/cover-letter')
             self.assertEqual((r.status_code, r.data), (200, b'%PDF-1.4 cover'))
         self.assertEqual(self.made, 1)
+
+
+class JobRegionForFiller(Base):
+    def test_a_us_job_tells_the_filler_its_region(self):
+        url = add_job(self.conn, 1)
+        self.conn.execute("UPDATE jobs SET region = 'us' WHERE url = ?", (url,))
+        self.conn.commit()
+        seen = {}
+        class Fake:
+            def __init__(self, args, **kw): seen['args'] = args
+            def poll(self): return None
+        self.addCleanup(server.smart_runs.clear)
+        with mock.patch.object(server.subprocess, 'Popen', Fake), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')):
+            self.web.post('/smart-fill/start', json={'url': url})
+        self.assertEqual(seen['args'][seen['args'].index('--job-region') + 1], 'us')

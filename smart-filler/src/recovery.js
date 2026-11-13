@@ -207,7 +207,9 @@ const AUTH_Q = /\b(work authori[sz]ation|authori[sz]ed to work|legally (authori[
 // May the saved U.S. answers be used for this question? { ok: true } or { ok: false, fact: what would have to be saved }.
 // Work authorization needs the country to be the United States: named in the question, or (when the question names
 // none, or says "the country of this role") plain from the posting. Sponsorship stops only on a country it names.
-export function statusScope(question, options = [], jobText = '') {
+// jobRegion: where the app's own job record puts the job ('us' from its location). It counts only when the posting
+// doesn't name another country.
+export function statusScope(question, options = [], jobText = '', jobRegion = '') {
   const q = String(question || '');
   if (!STATUS_Q.test(q) && !AUTH_Q.test(q)) return { ok: true };
   const asksAuth = AUTH_Q.test(q);
@@ -217,6 +219,7 @@ export function statusScope(question, options = [], jobText = '') {
   if (named.kind === 'us' || !asksAuth) return { ok: true };
   const posted = postingCountry(jobText);
   if (posted === 'us') return { ok: true };
+  if (!posted && jobRegion === 'us') return { ok: true };
   if (posted) return { ok: false, fact: `${what} ${posted}? (The posting is for ${posted}; your saved answer is for the United States.)` };
   return { ok: false, fact: `${what} the country of this job? The question doesn't name it and the posting doesn't make it plain.` };
 }

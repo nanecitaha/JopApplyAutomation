@@ -664,3 +664,13 @@ test('elect-not-to and wish-to-not declines are the same decline, display ending
   assert.equal(pick(['Female', 'Male', 'Non Binary', 'Wish to not disclose'], 'Decline To Self Identify', 'Gender:'), 'Wish to not disclose');
   assert.equal(pick(['Yes', 'No'], 'I elect not to self-identify.', 'Race/Ethnicity:'), null);
 });
+
+// Rockwell, Kansas, Beckett (Nov 13): "the country to which you have applied" on U.S. jobs whose Workday page shows
+// only "Remote - Texas". The app's own record knows the job is in the U.S.; it counts unless the posting names another.
+test('the app\'s U.S. job record answers "the country of this job", unless the posting names another country', () => {
+  const q = 'Are you eligible to work in the country to which you have applied?';
+  assert.equal(statusScope(q, ['Yes', 'No'], 'locations Remote - Texas').ok, false);
+  assert.equal(statusScope(q, ['Yes', 'No'], 'locations Remote - Texas', 'us').ok, true);
+  assert.equal(statusScope(q, ['Yes', 'No'], 'This role is based in Toronto, Canada.', 'us').ok, false);
+  assert.equal(statusScope('Are you eligible to work in Canada?', ['Yes', 'No'], '', 'us').ok, false);
+});
