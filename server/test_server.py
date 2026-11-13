@@ -958,3 +958,53 @@ class SavedResumes(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CoverLetter(Base):
+    """One cover letter for every job, served to the fillers; a .docx is turned into a PDF once."""
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.mkdtemp()
+        self.made = 0
+
+        def fake_soffice(args, **kwargs):  # stands in for LibreOffice: writes the PDF into --outdir
+            self.made += 1
+            out = args[args.index('--outdir') + 1]
+            src = args[args.index('--convert-to') + 2]
+            with open(os.path.join(out, os.path.splitext(os.path.basename(src))[0] + '.pdf'), 'wb') as f:
+                f.write(b'%PDF-1.4 cover')
+        for patch in (mock.patch.object(server, 'OUTPUT_DIR', os.path.join(self.dir, 'out')),
+                      mock.patch.object(server.subprocess, 'run', fake_soffice)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def use(self, *names):
+        paths = [os.path.join(self.dir, n) for n in names]
+        patch = mock.patch.object(server, 'COVER_LETTER_PATHS', paths)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return paths
+
+    def test_no_cover_letter_says_where_to_put_it(self):
+        self.use('cover-letter.pdf', 'cover-letter.docx')
+        r = self.web.get('/cover-letter')
+        self.assertEqual(r.status_code, 404)
+        self.assertIn('private/cover-letter.pdf', r.get_json()['message'])
+
+    def test_a_pdf_is_sent_as_it_is_named_after_the_resume(self):
+        pdf, _ = self.use('cover-letter.pdf', 'cover-letter.docx')
+        with open(pdf, 'wb') as f:
+            f.write(b'%PDF-1.4 mine')
+        r = self.web.get('/cover-letter')
+        self.assertEqual((r.status_code, r.data), (200, b'%PDF-1.4 mine'))
+        self.assertIn('R_Cover_Letter.pdf', r.headers['Content-Disposition'])
+        self.assertEqual(self.made, 0)
+
+    def test_a_docx_is_turned_into_a_pdf_once(self):
+        _, docx = self.use('cover-letter.pdf', 'cover-letter.docx')
+        with open(docx, 'wb') as f:
+            f.write(b'docx')
+        for _ in range(2):
+            r = self.web.get('/cover-letter')
+            self.assertEqual((r.status_code, r.data), (200, b'%PDF-1.4 cover'))
+        self.assertEqual(self.made, 1)

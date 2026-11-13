@@ -51,6 +51,10 @@ PLACEHOLDER = config.get("placeholder", "{{JOB_DETAILS}}")
 FONT_SIZE = config.get("font_size_pt", 11)
 FONT_COLOR = config.get("font_color_hex", "000000")
 FILE_NAME = config.get("file_name", "Resume.docx")
+# One cover letter for every job (it isn't tailored). config cover_letter_path, else private/cover-letter.pdf or .docx.
+COVER_LETTER_PATHS = [project_path(p) for p in ([config["cover_letter_path"]] if config.get("cover_letter_path")
+                      else ["private/cover-letter.pdf", "private/cover-letter.docx"])]
+SOFFICE = '/Applications/LibreOffice.app/Contents/MacOS/soffice'
 # Where you live, for remote-only jobs. In-person jobs put their own city in the template's {{LOCATION}} instead.
 LOCATION_PLACEHOLDER = config.get("location_placeholder", "{{LOCATION}}")
 HOME_LOCATION = config.get("home_location", "")
@@ -441,6 +445,39 @@ def tailor():
     if os.path.isfile(pdf):
         return send_resume(pdf, os.path.basename(pdf), 'tailored', '', data, shown_location)
     return send_backup(data, job_url, company, role, jd, 'The tailored PDF was not created.')
+
+def cover_letter_pdf():
+    """The cover letter as a file to attach: a PDF as it is, a .docx turned into a PDF once (and again when it
+    changes). Returns (path, name) or (None, reason)."""
+    source = next((p for p in COVER_LETTER_PATHS if os.path.isfile(p)), None)
+    if not source:
+        return None, 'No cover letter is set up. Save it as private/cover-letter.pdf (or .docx), or set cover_letter_path in private/config.json.'
+    base = os.path.splitext(FILE_NAME)[0]
+    name = (re.sub(r'resume|cv', 'Cover_Letter', base, flags=re.I) if re.search(r'resume|cv', base, re.I) else base + '_Cover_Letter') + '.pdf'
+    if source.lower().endswith('.pdf'):
+        return source, name
+    out_dir = os.path.join(OUTPUT_DIR, '_cover-letter')
+    pdf = os.path.join(out_dir, os.path.splitext(os.path.basename(source))[0] + '.pdf')
+    if not (os.path.isfile(pdf) and os.path.getmtime(pdf) >= os.path.getmtime(source)):
+        os.makedirs(out_dir, exist_ok=True)
+        try:
+            subprocess.run([SOFFICE, '--headless', '--convert-to', 'pdf', source, '--outdir', out_dir], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        except Exception as e:
+            print(f"Cover letter PDF conversion failed: {e}")
+    if os.path.isfile(pdf):
+        return pdf, name
+    return source, os.path.splitext(name)[0] + '.docx'  # the original, if it couldn't be turned into a PDF
+
+
+# For the filler: the cover letter, the same file for every job.
+@app.route('/cover-letter', methods=['GET'])
+def cover_letter():
+    path, name = cover_letter_pdf()
+    if not path:
+        return jsonify({"status": "none", "message": name}), 404
+    return send_file(path, as_attachment=True, download_name=name)
+
 
 @app.route('/test', methods=['GET'])
 def test():

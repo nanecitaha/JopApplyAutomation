@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Application Filler",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Fills job application forms from your answer bank, attaches your tailored resume and flags blockers.",
   "permissions": ["storage", "unlimitedStorage", "sidePanel", "scripting", "webNavigation", "tabs"],
   "host_permissions": ["<all_urls>"],

@@ -557,6 +557,13 @@
     return fallback || autofill;
   }
 
+  // The cover letter's own upload box: a file input whose label or nearby text says "cover" (findResumeInput skips it).
+  function findCoverInput() {
+    const ins = [...document.querySelectorAll('input[type="file"]')].filter(i => !i.disabled);
+    const ctx = i => [i.name, i.id, i.getAttribute('aria-label'), labelEl(i) && txt(labelEl(i)), nearbyText(i)].join(' ').toLowerCase();
+    return ins.find(i => /cover/.test(ctx(i)) && !/resume|résumé|\bcv\b/.test([i.name, i.id, i.getAttribute('aria-label')].join(' ').toLowerCase())) || null;
+  }
+
   function snapshot() { return collect().map(getValue).join('\u0001'); }
 
   // Wait until the site's resume parser stops changing field values.
@@ -573,9 +580,11 @@
     return 'timeout';
   }
 
-  async function upload({ file: { name, type, b64 } }) {
-    const input = findResumeInput();
-    if (!input) return { ok: false, detail: 'No resume upload field in this frame.' };
+  // slot: 'resume' (default) or 'cover'. A cover letter never waits for a parse: sites only parse resumes.
+  async function upload({ file: { name, type, b64 }, slot = 'resume' }) {
+    const cover = slot === 'cover';
+    const input = cover ? findCoverInput() : findResumeInput();
+    if (!input) return { ok: false, detail: cover ? 'No cover letter upload field in this frame.' : 'No resume upload field in this frame.' };
     const bin = atob(b64);
     const u8 = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
@@ -588,7 +597,7 @@
     if (zone) { try { zone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })); } catch (e) { /* ignore */ } }
     await sleep(1500);
     const shown = (document.body.innerText || '').includes(name.replace(/\.[^.]+$/, ''));
-    const parse = await waitQuiet();
+    const parse = cover ? 'no-change' : await waitQuiet();
     return {
       ok: true,
       detail: (shown ? `Attached ${name}.` : `Attached ${name}, but the page doesn't show it yet: check it was accepted.`) +
@@ -802,7 +811,7 @@
   const handlers = {
     ping: async () => ({ ok: true }),
     scan: async () => ({ url: location.href, isTop: window === window.top, title: document.title,
-      blockers: blockers(), fieldCount: collect().length, resumeInput: !!findResumeInput() }),
+      blockers: blockers(), fieldCount: collect().length, resumeInput: !!findResumeInput(), coverInput: !!findCoverInput() }),
     pageText: async () => ({ title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, 30000) }),
     upload, fill, fillAi, readOptions, resolve, answer, reveal, submit,
     state: async () => state(),

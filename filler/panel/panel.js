@@ -149,7 +149,7 @@ async function fillPage(tab) {
   const blockers = scans.flatMap(s => s.res.blockers || []);
   const fieldCount = scans.reduce((n, s) => n + (s.res.fieldCount || 0), 0);
   // A frame holding the form that stops answering ends this job here: nothing more is filled, and nothing is submitted.
-  const formFrames = new Set(scans.filter(s => s.res.fieldCount || s.res.resumeInput).map(s => s.frameId));
+  const formFrames = new Set(scans.filter(s => s.res.fieldCount || s.res.resumeInput || s.res.coverInput).map(s => s.frameId));
   const checkStalled = () => {
     if (stalled.some(x => formFrames.has(x.frameId))) throw Object.assign(new Error('The page stopped answering while it was being filled, so nothing was submitted. Reload it and press Fill to try again.'), { stalled: true });
   };
@@ -162,6 +162,9 @@ async function fillPage(tab) {
   let resume = { attempted: false };
   if (uploadFrame && settings.resumeMode !== 'off' && !blocked) resume = await doResume(uploadFrame.frameId);
   else if (settings.resumeMode !== 'off' && fieldCount && !uploadFrame) $('resume').append(h('div', { class: 'muted' }, 'No resume upload field on this page.'));
+  checkStalled();
+  const coverFrame = scans.find(s => s.res.coverInput);
+  if (coverFrame && !blocked) await doCoverLetter(coverFrame.frameId);
   checkStalled();
 
   status('Filling fields…');
@@ -301,6 +304,30 @@ async function doResume(frameId) {
   } catch (e) {
     box.append(h('div', { class: 'blocker' }, `Resume: ${e.message} Attach it manually.`));
     return { attempted: true, ok: false, source: null };
+  }
+}
+
+// The same cover letter for every job, from the app (GET /cover-letter), into the page's cover letter box.
+async function doCoverLetter(frameId) {
+  const box = $('resume');
+  try {
+    status('Attaching the cover letter…');
+    const base = settings.tailorUrl.replace(/\/+$/, '');
+    let res;
+    try { res = await fetch(base + '/cover-letter'); } catch (e) { throw new Error(`The app isn't reachable at ${base}.`); }
+    if (res.status === 404) {
+      const body = await res.json().catch(() => ({}));
+      box.append(h('div', { class: 'blocker warn' }, `⚠ Cover letter: ${body.message || 'none is set up.'}`));
+      return { attempted: true, ok: false };
+    }
+    if (!res.ok) throw new Error(`The app returned HTTP ${res.status}.`);
+    const file = await blobToFile(await res.blob(), nameFromDisposition(res) || 'Cover_Letter.pdf');
+    const up = await sendFrame(frameId, { type: 'upload', file, slot: 'cover' });
+    box.append(h('div', { class: up && up.ok ? 'ok' : 'blocker' }, up ? `Cover letter: ${up.detail}` : 'Cover letter upload failed: attach it manually.'));
+    return { attempted: true, ok: !!(up && up.ok) };
+  } catch (e) {
+    box.append(h('div', { class: 'blocker' }, `Cover letter: ${e.message} Attach it manually.`));
+    return { attempted: true, ok: false };
   }
 }
 
