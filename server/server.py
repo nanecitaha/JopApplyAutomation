@@ -12,6 +12,7 @@ from docx.shared import Pt, RGBColor
 
 import ai
 import store
+from platform_tools import find_libreoffice
 from resume_location import job_location, residency_conflict
 
 app = Flask(__name__)
@@ -54,7 +55,6 @@ FILE_NAME = config.get("file_name", "Resume.docx")
 # One cover letter for every job (it isn't tailored). config cover_letter_path, else private/cover-letter.pdf or .docx.
 COVER_LETTER_PATHS = [project_path(p) for p in ([config["cover_letter_path"]] if config.get("cover_letter_path")
                       else ["private/cover-letter.pdf", "private/cover-letter.docx"])]
-SOFFICE = '/Applications/LibreOffice.app/Contents/MacOS/soffice'
 # Where you live, for remote-only jobs. In-person jobs put their own city in the template's {{LOCATION}} instead.
 LOCATION_PLACEHOLDER = config.get("location_placeholder", "{{LOCATION}}")
 HOME_LOCATION = config.get("home_location", "")
@@ -144,6 +144,9 @@ def fill_location(doc, value):
             replace_keeping_style(paragraph, LOCATION_PLACEHOLDER, value)
 
 def copy_to_clipboard(text):
+    if os.name == 'nt':
+        subprocess.run(['clip.exe'], input=text.encode('utf-16'), check=False)
+        return
     process = subprocess.Popen('pbcopy', env={'LANG': 'en_US.UTF-8'}, stdin=subprocess.PIPE)
     process.communicate(text.encode('utf-8'))
 
@@ -182,8 +185,10 @@ def generate_doc():
     doc.save(temp_docx_path)
 
     # 5. Convert to PDF using LibreOffice (Headless Mode)
-    libreoffice_path = '/Applications/LibreOffice.app/Contents/MacOS/soffice'
+    libreoffice_path = find_libreoffice()
     try:
+        if not libreoffice_path:
+            raise FileNotFoundError('LibreOffice was not found.')
         subprocess.run([
             libreoffice_path, 
             '--headless', 
@@ -461,7 +466,10 @@ def cover_letter_pdf():
     if not (os.path.isfile(pdf) and os.path.getmtime(pdf) >= os.path.getmtime(source)):
         os.makedirs(out_dir, exist_ok=True)
         try:
-            subprocess.run([SOFFICE, '--headless', '--convert-to', 'pdf', source, '--outdir', out_dir], check=True,
+            soffice = find_libreoffice()
+            if not soffice:
+                raise FileNotFoundError('LibreOffice was not found')
+            subprocess.run([soffice, '--headless', '--convert-to', 'pdf', source, '--outdir', out_dir], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         except Exception as e:
             print(f"Cover letter PDF conversion failed: {e}")
