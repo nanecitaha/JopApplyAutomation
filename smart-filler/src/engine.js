@@ -706,30 +706,40 @@ async function fillPage(page, state, ctx) {
   } else {
     for (const field of forAi) done.push({ question: field.question, status: 'unknown', reason: ctx.ai ? '' : 'The AI is off.', required: field.required });
   }
-  // The resume goes into the first empty upload box.
-  const upload = state.fields.find((f) => f.kind === 'file' && !f.value);
-  if (upload && ctx.resume) {
-    // Counts only when the site itself lists the file (Workday shows it once the upload is done), never because the
-    // file box holds the selection. An error in the box, or no listing after waiting, is a failed upload.
-    const name = ctx.resume.split('/').pop();
-    let state = 'selected';
-    for (let attempt = 0; attempt < 2 && state !== 'accepted' && !state.startsWith('rejected'); attempt++) {
-      await at(page, upload.id).setInputFiles(ctx.resume).catch(() => {});
-      for (let i = 0; i < 10; i++) {
-        await sleep(750);
-        state = await uploadState(page, upload, name);
-        if (state === 'accepted' || state.startsWith('rejected') || state === 'lost') break;
-      }
-      if (state === 'lost') break;
-    }
-    const why = { selected: 'The file was chosen, but the site never listed it as uploaded.', uploading: 'The upload did not finish.',
-      lost: 'The upload box could not be found again to check it.' };
-    if (state === 'accepted') unresolved.delete(`file|${upload.question}`);
-    else unresolved.set(`file|${upload.question}`, { question: upload.question, kind: 'file', required: !!upload.required, locate: () => current(page, upload), reason: why[state] || `the site refused the file (${state.slice(10, 150)})` });
-    done.push({ question: upload.question, answer: name, source: 'resume', status: state === 'accepted' ? 'filled' : 'failed', required: upload.required,
-      ...(state === 'accepted' ? {} : { reason: why[state] || `The site refused the file (${state.slice(10, 150)}).` }) });
-  }
+  // The cover letter goes into a box labelled for it; the resume into the first other empty upload box (never the
+  // cover letter's).
+  const empty = state.fields.filter((f) => f.kind === 'file' && !f.value);
+  const coverBox = empty.find((f) => COVER_BOX.test(f.question) && !RESUME_BOX.test(f.question));
+  const upload = empty.find((f) => f !== coverBox);
+  if (upload && ctx.resume) done.push(await attach(page, upload, ctx.resume, 'resume'));
+  if (coverBox && ctx.coverLetter) done.push(await attach(page, coverBox, ctx.coverLetter, 'cover letter'));
   return done;
+}
+
+const COVER_BOX = /cover/i;
+const RESUME_BOX = /resume|résumé|\bcv\b/i;
+
+// Puts one file in one upload box. Counts only when the site itself lists the file (Workday shows it once the upload
+// is done), never because the file box holds the selection. An error in the box, or no listing after waiting, is a
+// failed upload. what: 'resume' or 'cover letter'.
+async function attach(page, upload, file, what) {
+  const name = file.split('/').pop();
+  let state = 'selected';
+  for (let attempt = 0; attempt < 2 && state !== 'accepted' && !state.startsWith('rejected'); attempt++) {
+    await at(page, upload.id).setInputFiles(file).catch(() => {});
+    for (let i = 0; i < 10; i++) {
+      await sleep(750);
+      state = await uploadState(page, upload, name);
+      if (state === 'accepted' || state.startsWith('rejected') || state === 'lost') break;
+    }
+    if (state === 'lost') break;
+  }
+  const why = { selected: 'The file was chosen, but the site never listed it as uploaded.', uploading: 'The upload did not finish.',
+    lost: 'The upload box could not be found again to check it.' };
+  if (state === 'accepted') unresolved.delete(`file|${upload.question}`);
+  else unresolved.set(`file|${upload.question}`, { question: upload.question, kind: 'file', required: !!upload.required, locate: () => current(page, upload), reason: why[state] || `the site refused the file (${state.slice(10, 150)})` });
+  return { question: upload.question, answer: name, source: what, status: state === 'accepted' ? 'filled' : 'failed', required: upload.required,
+    ...(state === 'accepted' ? {} : { reason: why[state] || `The site refused the file (${state.slice(10, 150)}).` }) };
 }
 
 // Where a resume upload stands, from what the upload box shows: accepted (the site lists the file), rejected (an
@@ -1285,7 +1295,7 @@ function todo(b, e) {
     conflict: `Check ${q}: ${String(b.why).slice(0, 200)}. Set it yourself if it is wrong.`,
     no_match: `Choose ${q} yourself: ${String(b.why).slice(0, 200)}. To have it filled next time, save the site's own wording as your answer.`,
     not_found: `Find ${q} on the page and check it: it was redrawn and couldn't be found again.`,
-    upload_failed: `Upload your resume in ${q || 'the resume box'} by hand: the site never showed it as uploaded.`,
+    upload_failed: `Upload your ${/cover/i.test(q) && !/resume|cv/i.test(q) ? 'cover letter' : 'resume'} in ${q || 'the upload box'} by hand: the site never showed it as uploaded.`,
     invalid: `Fix ${q}: the site says "${String(b.why).slice(0, 100)}".`,
     field_error: `Fix ${q}: the site says "${String(b.why).slice(0, 100)}".`,
     page_error: `Read the message on the page: "${String(b.why).slice(0, 120)}".`,
@@ -1497,12 +1507,12 @@ async function recoverNavigation(page, ctx, state) {
   return { state, reason: history.length ? 'the AI action did not advance the page' : '' };
 }
 
-async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, coverLetter = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
-  const ctx = { bank, ai, log, resume, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, coverLetter, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
   ctx.audit = runAudit((event) => auditEvent?.(event));
   const auditPage = () => ctx.pageLabel;
   ctx.repair = ctx.audit.wrap('repair', repair, auditPage);

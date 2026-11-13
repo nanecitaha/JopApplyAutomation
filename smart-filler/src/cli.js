@@ -71,6 +71,18 @@ async function fill() {
     copyFileSync(resume, named);
     resume = named;
   }
+  // The same cover letter for every job, from the app; none set up just means none is attached.
+  let coverLetter = null;
+  try {
+    const res = await fetch(`${values.server}/cover-letter`, { signal: AbortSignal.timeout(150000) });
+    if (res.ok) {
+      const name = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(res.headers.get('content-disposition') || '')?.[1] || 'Cover_Letter.pdf';
+      const dir = resolve(reportsDir, 'upload');
+      mkdirSync(dir, { recursive: true });
+      coverLetter = resolve(dir, basename(decodeURIComponent(name)));
+      writeFileSync(coverLetter, Buffer.from(await res.arrayBuffer()));
+    }
+  } catch { /* the app is unreachable: the run goes on without a cover letter */ }
   const usageEvents = [];
   let writeUsage = (event) => usageEvents.push(event);
   const api = serverApi(values.server, { budget: { calls: MAX_AI_CALLS }, onUsage: (event) => writeUsage(event) });
@@ -231,7 +243,7 @@ async function fill() {
     const r = await fetch(`${values.server}/applications/${applicationId}/submitting`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10000) });
     return r.ok && (await r.json()).ok === true;
   } : null;
-  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,
+  const r = await fillApplication(page, { url, bank, resume, coverLetter, experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,
     repair: values['no-ai'] ? null : field => api.repair(field),
     choose: values['no-ai'] ? null : choice => api.choose(choice),
     diagnose: values['no-ai'] ? null : evidence => api.repair(evidence),
