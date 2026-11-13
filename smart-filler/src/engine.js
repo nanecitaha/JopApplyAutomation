@@ -133,7 +133,7 @@ async function put(page, field, answer, choice = {}, { refind = null, key = null
     }
     await sleep(attempt ? 700 : 120);
     const now = await locate().catch(() => null);
-    if (now && holds(field.kind, now.value, answer, { hints: choice.hints, alts: choice.alternates, listed: choice.listed, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
+    if (now && holds(field.kind, now.value, answer, { hints: choice.hints, alts: choice.alternates, listed: choice.listed, fallback: choice.fallback, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
       unresolved.delete(k);
       audit('verified');
       return true;
@@ -372,7 +372,7 @@ const squash1 = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
 
 // Whether a field's value (as the page reader reads it) is what was put in.
 // expect: what the fill did, when it knows: { picked: [option labels clicked] } or { checked: true/false }.
-export function holds(kind, value, answer, { hints = [], alts = [], listed = false, expect = null, question = '', type = '', maxLength = 0 } = {}) {
+export function holds(kind, value, answer, { hints = [], alts = [], listed = false, fallback = '', expect = null, question = '', type = '', maxLength = 0 } = {}) {
   const v = squash1(value);
   const want = squash1(answer);
   const digits = (x) => x.replace(/\D/g, '');
@@ -413,7 +413,7 @@ export function holds(kind, value, answer, { hints = [], alts = [], listed = fal
       const shown = String(value).split(/\s*;\s*/).map(squash1).filter(Boolean);
       // Every option the fill clicked is what the field now shows.
       if (expect?.picked?.length) return expect.picked.every((p) => shown.includes(squash1(p)));
-      return shown.some((part) => String(answer).split(/\s*;\s*/).some((a) => resolveChoice([part], a, { question }, { hints, alternates: alts, listed }).ok));
+      return shown.some((part) => String(answer).split(/\s*;\s*/).some((a) => resolveChoice([part], a, { question }, { hints, alternates: alts, listed, fallback }).ok));
     }
     default:
       return true;
@@ -583,7 +583,7 @@ async function prefilledConflict(page, field, bank) {
   }
   const a = bankAnswer(f, bank);
   const saved = a && !a.skip ? String(a.answer || '') : '';
-  if (!saved || resolveChoice([String(f.value)], saved, f).ok) return null;
+  if (!saved || resolveChoice([String(f.value)], saved, f, { fallback: a.fallback }).ok) return null;
   return clash(saved);
 }
 
@@ -670,7 +670,7 @@ async function fillPage(page, state, ctx) {
       // "How did you hear": once a list made us pick something other than the saved answer (no Indeed, so LinkedIn),
       // give that same answer everywhere else in this application.
       if (alternates && ctx.heard) { answer = ctx.heard; alternates = [ctx.heard, ...alternates]; }
-      const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed }).catch(() => false);
+      const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed, fallback: a.fallback }).catch(() => false);
       // No option says the saved answer: the field is as it was, and the row says why. Required, it stops Next (the
       // blocker list has it); optional, it stays blank and is listed for review.
       const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
@@ -1212,7 +1212,7 @@ async function recoverFields(page, state, ctx, filled) {
       const guard = now && isProtected({ ...now, options: now.options || field.options }) ? protectedChoice(now, ctx.bank) : null;
       // The same other answers the normal fill had for this question (a failed fill remembers its own; else the bank's).
       const known = now ? await identityOf(now) : {};
-      const choice = known.key ? known.choice : saved && !saved.skip ? { hints: saved.hints, alternates: saved.alternates, listed: saved.listed } : {};
+      const choice = known.key ? known.choice : saved && !saved.skip ? { hints: saved.hints, alternates: saved.alternates, listed: saved.listed, fallback: saved.fallback } : {};
       const verdict = vetRepair(action, now, { target: field.id, original, guard, choice });
       // What the AI sent is kept only once it passed the checks (then it is a page option or the saved answer,
       // reshaped). A refused reply leaves its action kind and the reason, never its content.
@@ -1337,7 +1337,7 @@ function protectedChoice(field, bank) {
   const options = field.options || [];
   // The same rule as the normal fill (resolveChoice). A group of boxes keeps its own, stricter one: exactly one box
   // that says the saved answer (savedOption).
-  const one = field.kind === 'checkgroup' ? savedOption(options, answer, field) : (resolveChoice(options, answer, field).label || null);
+  const one = field.kind === 'checkgroup' ? savedOption(options, answer, field) : (resolveChoice(options, answer, field, { fallback: a?.fallback }).label || null);
   if (one) return { label: one };
   if (!answer || field.kind === 'checkgroup') {
     const yes = options.filter((o) => { const b = bankAnswer({ question: o, kind: 'checkbox', options: [] }, bank); return b && !b.skip && b.kind === 'exact' && YES.test(String(b.answer).trim()); });

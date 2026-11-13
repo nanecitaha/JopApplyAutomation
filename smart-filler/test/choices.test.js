@@ -633,3 +633,25 @@ test('a role-relative question: the saved U.S. answer is used only when the post
   assert.deepEqual([postingCountry('Remote - US'), postingCountry('London, UK'), postingCountry('')], ['us', 'UK', '']);
   assert.deepEqual([countryNamed('work in the United States').kind, countryNamed('work in Germany').kind, countryNamed('in the country of hire').kind, countryNamed('authorized to work').kind], ['us', 'other', 'role', '']);
 });
+
+// Arch and MasterCorp (Nov 12): a required "Hispanic or Latino?" with only Yes and No. The owner's rule: decline when
+// the site offers that, otherwise "No". The second choice is saved with the answer (fallback), never guessed.
+test('a protected question takes the saved decline when offered, else only the owner-saved fallback', () => {
+  const q = 'Please indicate if you are Hispanic or Latino?';
+  const hints = ['decline', 'prefer not', 'not wish'];
+  assert.equal(pick(['Yes', 'No', 'I decline to self-identify'], 'Decline To Self Identify', q, { hints, fallback: 'No' }), 'I decline to self-identify');
+  assert.equal(pick(['Yes', 'No'], 'Decline To Self Identify', q, { hints, fallback: 'No' }), 'No');
+  assert.equal(resolveChoice(['Yes', 'No'], 'Decline To Self Identify', { question: q }, { fallback: 'No' }).via, 'fallback');
+  // Without a saved fallback nothing is chosen, and alternates still never apply to a protected question.
+  assert.equal(pick(['Yes', 'No'], 'Decline To Self Identify', q, { hints }), null);
+  assert.equal(pick(['Yes', 'No'], 'Decline To Self Identify', q, { alternates: ['No'] }), null);
+});
+
+test('a required Yes/No Hispanic question is filled with the saved fallback and the run moves on', async () => {
+  const b = bank();
+  b.hispanic = { ...b.hispanic, answer: 'Decline To Self Identify', fallback: 'No' };
+  assert.equal(bankAnswer({ question: 'Please indicate if you are Hispanic or Latino?', kind: 'radio', options: ['Yes', 'No'] }, b).fallback, 'No');
+  const { r, seen } = await run(radios('hisp', 'Please indicate if you are Hispanic or Latino?', ['Yes', 'No']), { bank: b });
+  assert.equal(r.status, 'ready', `${r.reason} ${JSON.stringify(r.review)}`);
+  assert.deepEqual(seen.sent, { hisp: 'No' });
+});

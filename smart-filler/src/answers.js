@@ -42,12 +42,14 @@ export function bankAnswer(field, entries) {
   // look (words in common, a hint) only says whether it is the same question; which option is chosen, if any, is
   // decided by resolveChoice.
   if (m && m.kind !== 'exact' && CHOICE.has(field.kind) && options.length && m.entry.answer &&
-    !String(m.entry.answer).split(/\s*;\s*/).every((part) => M.bestOption(options, part, m.entry.hints) >= 0 || resolveChoice(options, part, field).ok)) m = null;
+    !String(m.entry.answer).split(/\s*;\s*/).every((part) => M.bestOption(options, part, m.entry.hints) >= 0 || resolveChoice(options, part, field).ok) &&
+    // The owner's saved second choice counts too ("Decline", else "No"): a Yes/No list is still the same question.
+    !(m.entry.fallback && resolveChoice(options, String(m.entry.fallback), field).ok)) m = null;
   // Some fields look like a better-known one but must never take its answer: a phone extension isn't the phone number.
   if (m && m.kind !== 'exact' && EXACT_ONLY.test(q)) m = null;
   // A date field takes only a whole date. A saved date piece ("Start Date - Date Day" = 31) never fills one.
   if (m && field.kind === 'date' && (M.isDatePart(m.entry.q) || !WHOLE_DATE.test(String(m.entry.answer).trim()))) m = null;
-  if (m && m.entry.answer) return { answer: m.entry.answer, hints: m.entry.hints || [], source: 'bank', kind: m.kind, matched: m.entry.q };
+  if (m && m.entry.answer) return { answer: m.entry.answer, hints: m.entry.hints || [], ...(m.entry.fallback ? { fallback: String(m.entry.fallback) } : {}), source: 'bank', kind: m.kind, matched: m.entry.q };
   return null;
 }
 const WHOLE_DATE = /^\d{1,2}[/.-]\d{1,2}[/.-]\d{4}$|^\d{4}-\d{2}-\d{2}$|^\d{1,2}[/.-]\d{4}$|^\d{4}$/;

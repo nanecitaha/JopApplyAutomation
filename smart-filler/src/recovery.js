@@ -131,7 +131,9 @@ export function savedOption(options, answer, field = null) {
 const exactly = (option, answer, field) => plain(shown(option, field)) === plain(shown(answer, field));
 const listsIt = (option, answer, field) => { const parts = String(option).split(/\s*(?:\/|,|;|&|\bor\b|\band\b)\s*/i).filter((x) => x.trim()); return parts.length > 1 && parts.some((part) => exactly(part, answer, field)); };
 const within = (a, b) => !!a && !!b && ` ${a} `.includes(` ${b} `);
-export function resolveChoice(options, answer, field = null, { alternates = [], hints = [], listed = false } = {}) {
+// fallback: the owner's own second choice, saved with the answer, for when no option says the saved answer
+// ("Decline to self-identify", else "No"). Unlike alternates, it applies to protected questions too: the owner chose it.
+export function resolveChoice(options, answer, field = null, { alternates = [], hints = [], listed = false, fallback = '' } = {}) {
   const offered = [...new Set((options || []).map((o) => String(o)).filter((o) => o.trim()))];
   const said = String(answer ?? '').trim();
   const no = (reason, near = []) => ({ ok: false, reason, near });
@@ -139,11 +141,12 @@ export function resolveChoice(options, answer, field = null, { alternates = [], 
   if (!offered.length) return no('the field offered no choices');
   const q = { ...(field || {}), options: offered };
   const guarded = isProtected(q);
-  const forms = guarded ? [said] : [...new Set([said, ...(alternates || []).map((x) => String(x).trim()).filter(Boolean)])];
+  const second = String(fallback ?? '').trim();
+  const forms = [...new Set([said, ...(guarded ? [] : (alternates || []).map((x) => String(x).trim())), second].filter(Boolean))];
   for (const form of forms) {
     for (const says of [exactly, sameAnswer, ...(listed && !guarded ? [listsIt] : [])]) {
       const hits = offered.filter((o) => says(o, form, q));
-      if (hits.length === 1) return { ok: true, label: hits[0], via: form === said ? 'saved' : 'alternate' };
+      if (hits.length === 1) return { ok: true, label: hits[0], via: form === said ? 'saved' : form === second ? 'fallback' : 'alternate' };
       if (hits.length > 1) return no(`${hits.length} choices say "${form.slice(0, 40)}" (${hits.slice(0, 3).map((h) => `"${h.slice(0, 40)}"`).join(', ')}), and only one can be yours`, hits.slice(0, 3));
     }
   }
