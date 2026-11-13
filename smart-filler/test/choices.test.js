@@ -503,7 +503,7 @@ test('the claim check: what passes and what stops', () => {
 
 test('a blocked Sidley-style disclosure uses AI only to interpret a saved opt-out', async () => {
   const q = 'Race/Ethnicity (select all that apply):';
-  const decline = 'Wish not to answer (United States of America)';
+  const decline = 'I wish not to respond (United States of America)'; // a wording only the AI interprets
   const identity = 'White (United States of America)';
   const html = `<fieldset><legend>${q} *</legend>
     <input id="identity" type="checkbox" aria-required="true"><label for="identity">${identity}</label>
@@ -654,4 +654,13 @@ test('a required Yes/No Hispanic question is filled with the saved fallback and 
   const { r, seen } = await run(radios('hisp', 'Please indicate if you are Hispanic or Latino?', ['Yes', 'No']), { bank: b });
   assert.equal(r.status, 'ready', `${r.reason} ${JSON.stringify(r.review)}`);
   assert.deepEqual(seen.sent, { hisp: 'No' });
+});
+
+// Nasdaq (Nov 13): Workday's EEO options end in "(United States of America)", and the declines are worded
+// "I elect not to self-identify." and "Wish to not disclose".
+test('elect-not-to and wish-to-not declines are the same decline, display endings aside', () => {
+  assert.equal(pick(['Asian (Not Hispanic or Latino) (United States of America)', 'I do not wish to answer. (United States of America)'],
+    'I elect not to self-identify.', 'Race/Ethnicity:'), 'I do not wish to answer. (United States of America)');
+  assert.equal(pick(['Female', 'Male', 'Non Binary', 'Wish to not disclose'], 'Decline To Self Identify', 'Gender:'), 'Wish to not disclose');
+  assert.equal(pick(['Yes', 'No'], 'I elect not to self-identify.', 'Race/Ethnicity:'), null);
 });

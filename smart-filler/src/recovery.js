@@ -48,6 +48,10 @@ const OPT_OUTS = new Set([
   'i choose not to answer', 'i choose not to disclose', 'i choose not to self identify', 'i choose not to identify',
   'choose not to answer', 'choose not to disclose', 'choose not to self identify',
   'i would rather not say', 'i would rather not answer', 'rather not say', 'no answer', 'not disclosed', 'not declared',
+  // Nasdaq (Nov 13): "I elect not to self-identify." saved, "Wish to not disclose" offered.
+  'i elect not to self identify', 'elect not to self identify', 'i elect not to answer', 'i elect not to disclose', 'i elect not to identify',
+  'wish to not disclose', 'i wish to not disclose', 'wish not to disclose', 'i wish not to disclose', 'wish not to answer', 'i wish not to answer',
+  'i wish to not answer', 'wish to not answer', 'i wish not to self identify', 'i wish to not self identify',
 ]);
 
 // Words as an answer: case and punctuation don't matter; every word, qualifier and number does.
