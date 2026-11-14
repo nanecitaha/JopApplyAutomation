@@ -87,7 +87,7 @@ export async function resolveApplyLinks({ db, crawler, context, urls, options = 
   } finally {
     await page.close();
   }
-  console.log(`Apply links: ${counts.set} saved, ${counts.duplicate} already listed from another site, ${counts.easyApply} Easy Apply or none, ${counts.failed} couldn't be read.`);
+  console.log(`Apply links: ${counts.set} saved, ${counts.duplicate} already listed from another site, ${counts.easyApply} Easy Apply or none (kept the LinkedIn link), ${counts.failed} couldn't be read.`);
 }
 
 async function crawl({ url, crawler, context, values, config }) {

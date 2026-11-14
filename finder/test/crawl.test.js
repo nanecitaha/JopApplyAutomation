@@ -367,6 +367,6 @@ test('a LinkedIn job gets its application address and site type, unless that job
   const row = (id) => ({ ...db.prepare('SELECT apply_url AS applyUrl, ats FROM jobs WHERE url = ?').get(li(id).replace(/\/$/, '')) });
   assert.deepEqual(row(1), { applyUrl: 'https://meijer.wd5.myworkdayjobs.com/Meijer/job/Michigan/Senior-Software-Engineer---NET_R000717426-1', ats: 'workday' });
   assert.equal(row(2).ats, 'linkedin', 'the Greenhouse job is already listed, so the LinkedIn copy stays unfillable');
-  assert.equal(row(3).ats, 'linkedin');
+  assert.deepEqual(row(3), { applyUrl: 'https://www.linkedin.com/jobs/view/3', ats: 'linkedin' }, 'Easy Apply keeps the LinkedIn link');
   assert.equal(setApplyUrl(db, li(1).replace(/\/$/, ''), targets[li(1)]), 'same');
 });
