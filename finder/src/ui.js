@@ -88,6 +88,12 @@ const SORTS = {
   company: "COALESCE(j.company, j.board) COLLATE NOCASE, j.title COLLATE NOCASE, j.rowid",
 };
 
+// The sites the fillers apply on, in the dashboard's Site filter and sort order. Every other site is "uncommon".
+export const COMMON_SITES = ['workday', 'greenhouse', 'ashby', 'lever'];
+const SITE_IN = `(${COMMON_SITES.map((s) => `'${s}'`).join(', ')})`;
+const SITE_ORDER = `CASE j.ats ${COMMON_SITES.map((s, i) => `WHEN '${s}' THEN ${i}`).join(' ')} ELSE ${COMMON_SITES.length} END`;
+SORTS.site = `${SITE_ORDER}, ${SORTS.custom}`;
+
 const like = (text) => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
 
 export function listJobs(db, query) {
@@ -107,6 +113,12 @@ export function listJobs(db, query) {
   if (scope === 'manual') where.push('j.manual_only = 1');
   for (const [name, column] of [['region', 'j.region'], ['workplace', 'j.workplace']]) {
     if (query.get(name)) filter(`${column} = ?`, query.get(name));
+  }
+  const site = query.get('site');
+  if (site) {
+    if (site === 'uncommon') where.push(`j.ats NOT IN ${SITE_IN}`);
+    else if (COMMON_SITES.includes(site)) filter('j.ats = ?', site);
+    else throw fail(400, `Site must be one of: ${[...COMMON_SITES, 'uncommon'].join(', ')}.`);
   }
   const described = "(d.description IS NOT NULL AND d.description <> '')";
   if (query.get('described') === 'yes') where.push(described);

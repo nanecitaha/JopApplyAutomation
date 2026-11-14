@@ -248,10 +248,11 @@
       <select id="f-status"><option value="">Any status</option><option>New</option><option>ReadyToApply</option><option>Applying</option><option>Applied</option><option>NeedsHuman</option><option>Unconfirmed</option><option>Skipped</option></select>
       <select id="f-region"><option value="">Any region</option><option value="us">US</option><option value="global">Global</option><option value="non_us">Non-US</option><option value="unknown">Unknown</option></select>
       <select id="f-workplace"><option value="">Any workplace</option><option>remote</option><option>hybrid</option><option>onsite</option><option>unknown</option></select>
+      <select id="f-site"><option value="">Any site</option><option value="workday">Workday</option><option value="greenhouse">Greenhouse</option><option value="ashby">Ashby</option><option value="lever">Lever</option><option value="uncommon">Uncommon (other sites)</option></select>
       <select id="f-described"><option value="">Description: any</option><option value="yes">Has description</option><option value="no">Missing description</option></select>
       <button class="btn ghost" id="f-reset">Reset</button>
       <label class="muted">Sort <select id="f-sort">
-        <option value="custom">Custom (apply order)</option><option value="posted">Date posted</option><option value="found">Date found</option><option value="status">Status</option><option value="company">Company</option>
+        <option value="custom">Custom (apply order)</option><option value="posted">Date posted</option><option value="found">Date found</option><option value="status">Status</option><option value="company">Company</option><option value="site">Site</option>
       </select></label>
     </div>
     <div class="muted" id="order-hint"></div>
@@ -334,12 +335,12 @@ const attempt = (fn) => async (...args) => {
 const clock = (iso) => (iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'never');
 
 /* ---------- filters and tiles ---------- */
-const filters = { q: '', scope: '', status: '', region: '', workplace: '', described: '' };
+const filters = { q: '', scope: '', status: '', region: '', workplace: '', site: '', described: '' };
 let offset = 0;
 let sort = 'custom'; // not a filter: Reset and the tiles leave it alone
 
 function setFilters(patch) {
-  Object.assign(filters, { q: '', scope: '', status: '', region: '', workplace: '', described: '' }, patch);
+  Object.assign(filters, { q: '', scope: '', status: '', region: '', workplace: '', site: '', described: '' }, patch);
   for (const key of Object.keys(filters)) $(`#f-${key}`).value = filters[key];
   offset = 0;
   loadJobs();
@@ -832,7 +833,7 @@ for (const box of document.querySelectorAll('details[data-section]')) {
 /* ---------- wiring ---------- */
 let searchTimer;
 $('#f-q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { filters.q = $('#f-q').value; offset = 0; loadJobs(); }, 250); });
-for (const key of ['scope', 'status', 'region', 'workplace', 'described']) {
+for (const key of ['scope', 'status', 'region', 'workplace', 'site', 'described']) {
   $(`#f-${key}`).addEventListener('change', () => { filters[key] = $(`#f-${key}`).value; offset = 0; loadJobs(); renderTiles(); });
 }
 $('#f-reset').addEventListener('click', () => setFilters({}));

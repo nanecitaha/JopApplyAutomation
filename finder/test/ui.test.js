@@ -96,6 +96,27 @@ test('jobs can be filtered by queue, text, region and description, and paged', a
   f.close();
 });
 
+test('jobs can be filtered and sorted by site; any site outside the four is uncommon', async () => {
+  const f = await fixture();
+  const bigTech = JSON.parse(readFileSync(new URL('../bigTech.json', import.meta.url), 'utf8'));
+  recordCrawled(f.db, [
+    { url: 'https://acme.wd5.myworkdayjobs.com/Acme/job/Austin-TX/Dev_R1', title: 'Workday Dev', company: 'Acme', source: 'test', searchUrl: null },
+    { url: 'https://www.linkedin.com/jobs/view/123', title: 'LinkedIn Dev', company: 'Acme', source: 'linkedin', searchUrl: null },
+    { url: 'https://careers.example.com/job/9', title: 'Careers Dev', company: 'Example', source: 'test', searchUrl: null },
+  ], { now: new Date('2026-11-03T10:00:00Z'), bigTech });
+  const titles = async (query) => (await f.call(`/api/jobs?${query}`)).data.jobs.map((j) => j.title);
+  assert.deepEqual(await titles('site=workday'), ['Workday Dev']);
+  assert.deepEqual((await titles('site=greenhouse')).sort(), ['QA Engineer', 'SDET', 'Test Lead']);
+  assert.deepEqual(await titles('site=lever'), []);
+  assert.deepEqual((await titles('site=uncommon')).sort(), ['Careers Dev', 'LinkedIn Dev']);
+  const bySite = await titles('sort=site');
+  assert.equal(bySite[0], 'Workday Dev');
+  assert.deepEqual(bySite.slice(1, 4).sort(), ['QA Engineer', 'SDET', 'Test Lead']);
+  assert.deepEqual(bySite.slice(4).sort(), ['Careers Dev', 'LinkedIn Dev']);
+  assert.equal((await f.call('/api/jobs?site=bogus')).status, 400);
+  f.close();
+});
+
 test('job detail returns the description text; an unknown URL is a 404', async () => {
   const f = await fixture();
   const { data } = await f.call(`/api/job?url=${encodeURIComponent('https://job-boards.greenhouse.io/acme/jobs/1')}`);
