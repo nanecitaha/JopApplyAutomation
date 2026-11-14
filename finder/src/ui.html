@@ -185,7 +185,7 @@
         <b>Crawl a search page</b>
         <p id="crawl-sites"></p>
         <input type="text" id="crawl-keyword" placeholder="Greenhouse keywords, such as Senior Software Engineer">
-        <input type="url" id="crawl-url" placeholder="or paste a search URL">
+        <input type="url" id="crawl-url" placeholder="Paste a Greenhouse or LinkedIn job search URL">
         <div class="row">
           <label>Max jobs <input type="number" id="crawl-max" value="50" min="1" max="1000"></label>
           <button class="btn needs-idle" id="run-crawl">Run crawl</button>
@@ -211,7 +211,7 @@
     <form class="row" id="search-form" style="margin-top:12px">
       <input type="text" id="s-keyword" placeholder="Greenhouse keywords" size="26">
       <input type="text" id="s-label" placeholder="Label (optional)" size="18">
-      <input type="url" id="s-url" placeholder="or paste a search URL" size="34">
+      <input type="url" id="s-url" placeholder="Paste a Greenhouse or LinkedIn job search URL" size="34">
       <label>Max jobs <input type="number" id="s-max" value="50" min="1" max="1000"></label>
       <button class="btn" type="submit" id="s-save">Add search</button>
       <button class="btn ghost" type="button" id="s-cancel" hidden>Cancel edit</button>
@@ -267,7 +267,7 @@
 const $ = (selector) => document.querySelector(selector);
 const STATUSES = ['New', 'ReadyToApply', 'Applying', 'Applied', 'NeedsHuman', 'Unconfirmed', 'Skipped'];
 const searchUrlFor = (keywords) => `https://my.greenhouse.io/jobs/search?query=${encodeURIComponent(keywords.trim())}&date_posted=past_thirty_days`;
-const crawlUrl = () => ($('#crawl-keyword').value.trim() ? searchUrlFor($('#crawl-keyword').value) : $('#crawl-url').value);
+const crawlUrl = () => ($('#crawl-url').value.trim() || ($('#crawl-keyword').value.trim() ? searchUrlFor($('#crawl-keyword').value) : ''));
 const PAGE_SIZE = 50;
 
 const present = (kid) => kid != null && kid !== false;

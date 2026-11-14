@@ -64,8 +64,10 @@ test('findCrawler picks the crawler from the URL host and says so for unknown si
   assert.equal(findCrawler('https://my.greenhouse.io/jobs/search?query=QA%20'), greenhouseMy);
   assert.equal(findCrawler('https://example.com/jobs?q=qa'), null);
   assert.equal(findCrawler('https://my.greenhouse.io/users/sign_in'), null);
+  assert.equal(findCrawler('https://www.linkedin.com/jobs/search/?keywords=engineer').source, 'linkedin');
+  assert.equal(findCrawler('https://www.linkedin.com/jobs/view/123/'), null);
   assert.throws(() => findCrawler('not a url'), /Not a valid URL/);
-  assert.deepEqual(crawlerNames(), ['Greenhouse candidate portal']);
+  assert.deepEqual(crawlerNames(), ['Greenhouse candidate portal', 'LinkedIn Jobs']);
 });
 
 function fakeContext({ landOn, jobs = [] }) {
@@ -270,4 +272,18 @@ test('signInChrome treats closing every tab, or quitting Chrome, as done, and gi
   const idle = fakeChrome([[SIGN_IN]]);
   assert.equal(await signInChrome(signInArgs(idle, { timeoutMs: 30 })), 'timeout');
   assert.deepEqual(idle.signals ?? idle.child.signals, ['SIGTERM']);
+});
+
+test('pagination collects unique results across all available pages', async () => {
+  let page = 0;
+  const pages = [['1', '2'], ['2', '3'], ['4']];
+  const result = await scrollUntilEnd({
+    collect: async () => pages[page].map(url => ({ url, title: url })),
+    scroll: async () => {},
+    nextPage: async () => page + 1 < pages.length && Boolean(++page),
+    sleep: async () => {},
+    options: { idleRounds: 1 },
+  });
+  assert.equal(result.reason, 'end');
+  assert.deepEqual(result.jobs.map(job => job.url), ['1', '2', '3', '4']);
 });

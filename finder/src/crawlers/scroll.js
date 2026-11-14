@@ -10,7 +10,7 @@ const DEFAULTS = {
 // Keeps scrolling until the list stops growing or a limit is hit.
 //   collect() -> [{ url, title, ... }]   everything currently on the page
 //   scroll()                             asks the page for more
-export async function scrollUntilEnd({ collect, scroll, sleep, options = {}, now = Date.now, random = Math.random }) {
+export async function scrollUntilEnd({ collect, scroll, nextPage, sleep, options = {}, now = Date.now, random = Math.random }) {
   const opts = { ...DEFAULTS, ...options };
   const found = new Map();
   const started = now();
@@ -26,11 +26,16 @@ export async function scrollUntilEnd({ collect, scroll, sleep, options = {}, now
     }
     idle = found.size === before ? idle + 1 : 0;
     if (found.size >= opts.maxJobs) reason = 'max-jobs';
-    else if (idle >= opts.idleRounds) reason = 'end';
+    else if (!nextPage && idle >= opts.idleRounds) reason = 'end';
     else if (scrolls >= opts.maxScrolls) reason = 'max-scrolls';
     else if (now() - started > opts.maxMs) reason = 'time';
     if (reason) break;
-    await scroll();
+    if (idle >= opts.idleRounds) {
+      if (!nextPage || !await nextPage()) { reason = 'end'; break; }
+      idle = 0;
+    } else {
+      await scroll();
+    }
     scrolls++;
     await sleep(opts.minDelayMs + random() * (opts.maxDelayMs - opts.minDelayMs));
   }
