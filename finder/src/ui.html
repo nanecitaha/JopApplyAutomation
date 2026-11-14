@@ -235,6 +235,11 @@
 
   <details class="panel" data-section="jobs" open>
     <summary><h2>Jobs</h2></summary>
+    <form class="row" id="add-jobs">
+      <input id="add-urls" placeholder="Add jobs: paste one or more links, separated by commas" size="70" required>
+      <button class="btn" type="submit" id="add-go">Add</button>
+    </form>
+    <div class="muted" id="add-result"></div>
     <div class="row" id="filters">
       <input type="search" id="f-q" placeholder="Search title, company, location" size="30">
       <select id="f-scope">
@@ -285,6 +290,28 @@ function el(tag, props = {}, ...kids) {
   return node;
 }
 const safeHref = (url) => (/^https?:\/\//i.test(url ?? '') ? url : null);
+
+// Add jobs by link (one or more, comma separated): each is read and put in the list; the result says what happened.
+document.addEventListener('DOMContentLoaded', () => {
+  const form = $('#add-jobs');
+  if (!form) return;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const out = $('#add-result');
+    $('#add-go').disabled = true;
+    out.textContent = 'Reading the postings…';
+    try {
+      const r = await api('/api/jobs/add', { urls: $('#add-urls').value });
+      out.replaceChildren(el('div', {}, r.message), ...r.results.map((x) => el('div', {},
+        `${x.status}: ${x.title ? `${x.company ?? '?'} - ${x.title}` : x.link}${x.note ? ` (${x.note})` : ''}`)));
+      if (r.results.some((x) => x.status === 'added')) { $('#add-urls').value = ''; loadJobs(); }
+    } catch (e) {
+      out.textContent = `Couldn't add: ${e.message}`;
+    } finally {
+      $('#add-go').disabled = false;
+    }
+  });
+});
 
 async function api(path, body) {
   const res = await fetch(path, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

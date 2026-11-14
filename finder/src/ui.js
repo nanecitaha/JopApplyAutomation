@@ -3,6 +3,8 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFil
 import { createServer } from 'node:http';
 import { basename, dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { addJobs } from './addJobs.js';
+import { loadBigTech } from './config.js';
 import { crawlerNames } from './crawlers/index.js';
 import { boardLabel, platformName } from './boards.js';
 import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, STATUSES, touchSearches } from './db.js';
@@ -395,7 +397,7 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
 
 // The dashboard is a local tool with buttons that run commands and change statuses, so it only answers requests addressed to
 // localhost (blocks DNS rebinding), and POSTs must be same-origin JSON (a web page on another site cannot send those).
-export function createApp({ db, config, runner, schedule, readPage = () => readFileSync(PAGE, 'utf8'), now = () => new Date(),
+export function createApp({ db, config, runner, schedule, readPage = () => readFileSync(PAGE, 'utf8'), now = () => new Date(), fetchImpl = fetch,
   resumeDirs = [join(dirname(config.dbPath ?? '.'), 'resumes'), join(dirname(config.root ?? '.'), 'private')] }) {
   const routes = {
     'GET /api/summary': () => ({ ...summary(db, { now: now() }), runs: runner.recent() }),
@@ -464,6 +466,8 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     'POST /api/answer': ({ body }) => editAnswer(db, body, now()),
     'POST /api/reapply': ({ body }) => reapply(db, body),
     'POST /api/queue/move': ({ body }) => moveJob(db, body),
+    // Jobs added by hand: one or more links, separated by commas.
+    'POST /api/jobs/add': ({ body }) => addJobs(db, body.urls, { bigTech: loadBigTech(config), fetchImpl, now }),
     'GET /api/schedule': () => scheduleInfo(schedule),
     'POST /api/schedule': async ({ body }) => {
       if (!['on', 'off', 'set'].includes(body.action)) throw fail(400, 'Action must be on, off or set.');

@@ -26,6 +26,7 @@ const USAGE = `Usage:
                                                List open jobs. --new = your queue (status New, not manualOnly);
                                                --manual = your special-care companies; --status New|ReadyToApply|Applied|Skipped
   node src/cli.js status <job-url> <New|ReadyToApply|Applied|Skipped>   Set a job's status (the crawlers never change it)
+  node src/cli.js add <link>[,<link>...]       Add jobs by link (comma separated); each posting is read and the job goes in the queue
   node src/cli.js export [--out file.jsonl]    Write every job as a record (platform, company, title, jdText, status, ...)
   node src/cli.js <job-url> [options]
   node src/cli.js --file posting.txt [--url <job-url>] [options]
@@ -48,10 +49,14 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function runDatabaseCommand([command, sub, file], values, config) {
+async function runDatabaseCommand(args, values, config) {
+  const [command, sub, file] = args;
   const db = await openDb(config.dbPath);
   if (command === 'boards' && sub === 'list') {
     console.log(formatBoards(listBoards(db)));
+  } else if (command === 'add') {
+    const { addJobs, formatAdd } = await import('./addJobs.js');
+    console.log(formatAdd(await addJobs(db, args.slice(1).join(','), { bigTech: loadBigTech(config) })));
   } else if (command === 'discover') {
     console.log(`Discovery run at ${new Date().toLocaleString()}`);
     const outcome = await discover({ db, bigTech: loadBigTech(config), only: values.board });
@@ -130,7 +135,7 @@ async function main() {
     return;
   }
 
-  if (['boards', 'discover', 'jobs', 'describe', 'status', 'export'].includes(positionals[0])) {
+  if (['boards', 'discover', 'jobs', 'describe', 'status', 'export', 'add'].includes(positionals[0])) {
     await runDatabaseCommand(positionals, values, config);
     return;
   }
