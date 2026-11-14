@@ -78,7 +78,11 @@ const shown = (option, field) => {
   return s;
 };
 
-export const isOptOut = (s, field = null) => OPT_OUTS.has(plain(shown(s, field)));
+// Any whole answer that only withholds: "I don't wish to declare", "Prefer not to identify", "I elect not to answer",
+// "(I do not wish to answer.)". The whole answer must be the refusal, so "I prefer not to relocate" or "Male" never
+// match: only these verbs about answering or identifying.
+const WITHHOLD = /^(?:i )?(?:(?:do not|don t|dont) (?:wish|want) to|(?:wish|want) (?:not to|to not)|(?:would )?prefer (?:not to|to not)|(?:choose|elect) (?:not to|to not)|(?:would )?rather not|decline to) (?:answer|say|disclose|declare|identify|self identify|respond|state|specify|provide (?:this|that|my) (?:information|answer))(?: this(?: question)?)?$/;
+export const isOptOut = (s, field = null) => { const p = plain(shown(s, field)); return OPT_OUTS.has(p) || WITHHOLD.test(p); };
 
 // The model may interpret a saved decline, using only labels phrased as withholding a disclosure.
 const DISCLOSURE = /\b(race|racial|ethnic(?:ity)?|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit(?:y|ies)|disabled|veteran|military service)\b/i;

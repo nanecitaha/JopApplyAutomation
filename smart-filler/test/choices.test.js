@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M, bankAnswer, degreeNames } from '../src/answers.js';
 import { fillApplication } from '../src/engine.js';
-import { countryNamed, postingCountry, resolveChoice, statusFacts, statusScope, vetChoiceClaims, vetRepair } from '../src/recovery.js';
+import { countryNamed, isOptOut, postingCountry, resolveChoice, statusFacts, statusScope, vetChoiceClaims, vetRepair } from '../src/recovery.js';
 import { stepPage, startMock } from '../mock/mock-workday.js';
 
 let browser;
@@ -503,7 +503,7 @@ test('the claim check: what passes and what stops', () => {
 
 test('a blocked Sidley-style disclosure uses AI only to interpret a saved opt-out', async () => {
   const q = 'Race/Ethnicity (select all that apply):';
-  const decline = 'I wish not to respond (United States of America)'; // a wording only the AI interprets
+  const decline = 'Opt out (United States of America)'; // a wording only the AI interprets
   const identity = 'White (United States of America)';
   const html = `<fieldset><legend>${q} *</legend>
     <input id="identity" type="checkbox" aria-required="true"><label for="identity">${identity}</label>
@@ -673,4 +673,12 @@ test('the app\'s U.S. job record answers "the country of this job", unless the p
   assert.equal(statusScope(q, ['Yes', 'No'], 'locations Remote - Texas', 'us').ok, true);
   assert.equal(statusScope(q, ['Yes', 'No'], 'This role is based in Toronto, Canada.', 'us').ok, false);
   assert.equal(statusScope('Are you eligible to work in Canada?', ['Yes', 'No'], '', 'us').ok, false);
+});
+
+// Surescripts (Nov 13): "Prefer not to identify" saved, "(I don't wish to declare)" offered. Any whole refusal to
+// answer is a decline; an answer that only starts like one is not.
+test('any whole refusal to answer is a decline, and nothing else is', () => {
+  assert.equal(pick(['(I don\u2019t wish to declare)', 'Female', 'Male'], 'Prefer not to identify', 'Please select your Gender:'), '(I don\u2019t wish to declare)');
+  assert.equal(pick(['(I do not wish to answer.) (United States of America)', 'White (United States of America)'], 'I elect not to self-identify.', 'Race/Ethnicity'), '(I do not wish to answer.) (United States of America)');
+  for (const no of ['Male', 'White', 'I prefer not to relocate', 'Yes', 'No', 'I do not wish to work weekends']) assert.equal(isOptOut(no), false, no);
 });
