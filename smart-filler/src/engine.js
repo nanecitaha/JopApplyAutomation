@@ -20,8 +20,9 @@ const CLOSED = /no longer (available|accepting|open)|position has been filled|jo
 export const REPAIR_TRIES = 3;
 export const MAX_AI_CALLS = 40;
 export const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
-// Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…".
-const OOPS = /something went wrong[\s\S]{0,120}refresh the page|error code:\s*vps\|/i;
+// Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…", and its full-page
+// "An error occurred. Please contact Workday Support if the problem persists." (Humana, Abbott, Dimensional, Nov 13).
+const OOPS = /something went wrong[\s\S]{0,120}refresh the page|error code:\s*vps\||an error occurred\.?\s*please contact workday support/i;
 const YES = /^(yes|y|true|on|i agree|agree|checked)$/i;
 
 const look = (page) => page.evaluate(readPage);
@@ -1465,7 +1466,7 @@ async function recoverNavigation(page, ctx, state) {
   for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
     const buttons = state.buttons.slice(0, 30);
     if (!buttons.length) break;
-    const signInStep = /sign in|create account/i.test(state.step.name);
+    const signInStep = /sign in|create account/i.test(state.step.name) || (!state.step.n && buttons.some(emailSignIn));
     const controls = buttons.map((button) => ({ id: button.id, label: button.label.slice(0, 100),
       allowed: signInStep && emailSignIn(button) }));
     ctx.repairCalls++;
@@ -1563,11 +1564,13 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       state = await settle(page, state);
       continue;
     }
-    if (ctx.repair && /sign in|create account/i.test(state.step.name) && state.buttons.some(emailSignIn)) {
+    // Workday's sign-in chooser: inside the step bar, or (WellSky, ServiceTitan, Nov 13) on a page of its own after
+    // Create Account. Only "Sign in with email" is ever allowed.
+    if (ctx.repair && (/sign in|create account/i.test(state.step.name) || !state.step.n) && state.buttons.some(emailSignIn)) {
       const recovery = await recoverNavigation(page, ctx, state);
       state = recovery.state;
       if (recovery.progressed) continue;
-      return result('needs_human', `${state.step.name}: ${recovery.reason || 'could not open the email sign-in form'}.`);
+      return result('needs_human', `${state.step.name || 'Sign in'}: ${recovery.reason || 'could not open the email sign-in form'}.`);
     }
     // Not in the form yet: Apply or a guest path. A page header's own controls (a language picker, a search box) don't
     // make it a form: only a step bar, a required field, or other fields with no Apply button left to click do.

@@ -418,3 +418,42 @@ for (const mode of ['off', 'valid', 'missing', 'no progress']) test(`CCC-style s
     assert.equal(await page.evaluate(() => window.provider ?? null), ['valid', 'no progress'].includes(mode) ? 'email' : null);
   } finally { await page.close(); }
 });
+
+// WellSky, ServiceTitan (Nov 13): after Create Account, Workday showed its sign-in chooser on a page with no step bar.
+test('a sign-in chooser outside the step bar opens the email form, never Google or LinkedIn', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body: `
+      <h2>Sign In</h2>
+      <button onclick="window.provider = 'google'">Sign in with Google</button>
+      <button onclick="window.provider = 'linkedin'">Sign in with LinkedIn</button>
+      <button onclick="window.provider = 'email'; document.querySelector('form').hidden = false">Sign in with email</button>
+      <form hidden><label>Email<input type="email"></label><label>Password<input type="password"></label>
+        <button type="button">Sign In</button></form>` }));
+    let signInCalls = 0;
+    const repair = async ({ controls }) => {
+      const email = controls.find((control) => control.label === 'Sign in with email');
+      assert.ok(controls.filter((control) => control.allowed).every((control) => control.id === email.id));
+      return { action: 'click', target: email.id };
+    };
+    const result = await fillApplication(page, { url: 'http://test.local/apply', repair, signIn: async () => { signInCalls++; return { ok: false, reason: 'Reached the sign-in handler' }; } });
+    assert.match(result.reason, /Reached the sign-in handler/);
+    assert.equal(signInCalls, 1);
+    assert.equal(await page.evaluate(() => window.provider), 'email');
+  } finally { await page.close(); }
+});
+
+// Humana, Abbott, Dimensional (Nov 13): Workday's full-page "An error occurred." on opening the job, gone on reload.
+test("Workday's 'An error occurred' page is reloaded instead of ending the job", async () => {
+  const page = await browser.newPage();
+  try {
+    let loads = 0;
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body: ++loads === 1
+      ? '<h1>An error occurred.</h1><p>Please contact Workday Support if the problem persists.</p><p>Support ID: x</p>'
+      : '<div data-automation-id="progressBarActiveStep"><label>step 1 of 1</label><label>Review</label></div><button onclick="window.sent=1">Submit</button>' }));
+    const result = await fillApplication(page, { url: 'http://test.local/apply' });
+    assert.equal(result.status, 'ready', result.reason);
+    assert.equal(loads, 2);
+    assert.equal(await page.evaluate(() => window.sent ?? 0), 0);
+  } finally { await page.close(); }
+});
