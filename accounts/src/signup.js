@@ -16,6 +16,10 @@ const SUBMIT = /^(create( an| your| new)? account|sign ?up|register|submit|conti
 const EXISTS = /already (exists|registered|in use|been registered)|account (with|for) this email|email (address )?is (already )?(taken|in use|registered)/i;
 const CHECK_EMAIL = /verify your (email|account)|confirm your (email|account)|check your (email|inbox)|(sent|emailed) (you )?(an? )?(email|link|code)|(email|link|code) has been sent|confirmation (email|link)|activat(e|ion) (your account|email|link)/i;
 const TERMS = /agree|terms|privacy|consent|policy/i;
+// A box labeled only "I accept" / "I acknowledge", with the agreement written beside it (Evolent, Copeland on Workday).
+const SHORT_ACCEPT = /^(i )?(accept|agree|acknowledge|consent)( to (the )?(above|this|terms))?[.!]?$/i;
+const CONSENT_TEXT = /\b(terms|privacy|personal (data|information)|data protection|processing of my|notice|policy)\b/i;
+const NOT_TERMS = /marketing|newsletter|promotional|text messages?|\bsms\b|job alerts?|news and updates|special offers/i;
 const APPLY = /^apply( now| for (this )?job| to (this )?job)?$/i;
 const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account|guest apply)\b/i;
 const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
@@ -74,7 +78,7 @@ async function settle(page, before, ms = 8000) {
 }
 
 // Fills the sign-up form on the page. Returns null when filled, or the reason it can't be.
-async function fillSignup(page, state, { email, password, profile, acceptTerms, repair }) {
+async function fillSignup(page, state, { email, password, profile, acceptTerms, repair, log = () => {} }) {
   const passwords = state.inputs.filter((i) => i.type === 'password');
   const emailBox = state.inputs.find(isEmail);
   if (!emailBox || !passwords.length) return 'No sign-up form found on the page.';
@@ -86,7 +90,19 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms, 
     if (key && profile[key]) await act(page, i.id, (l) => l.fill(profile[key]));
   }
   for (const box of state.inputs.filter((i) => i.type === 'checkbox' && !i.value)) {
-    if (!TERMS.test(box.label)) {
+    const near = await page.locator(`[data-jaa="${box.id}"]`).evaluate((el) => {
+      const lab = (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label');
+      let node = el.parentElement, text = '';
+      for (let i = 0; node && i < 4; i++, node = node.parentElement) {
+        text = (node.innerText || '').trim();
+        if (text.length > 25) break;
+      }
+      return { label: (lab?.innerText || '').trim().slice(0, 120), context: text.slice(0, 900) };
+    }).catch(() => ({ label: '', context: '' }));
+    const shortConsent = acceptTerms && SHORT_ACCEPT.test(near.label) && CONSENT_TEXT.test(near.context) && !NOT_TERMS.test(near.context);
+    if (shortConsent) log(`Accepting the terms box "${near.label}": the text beside it is the site's terms and privacy notice.`);
+    // The words a person reads: the label's own text, not the box's id or name (an id like "agree" says nothing).
+    if (!TERMS.test(near.label || box.label) && !shortConsent) {
       // A short label such as "I accept" may have its explanation beside it.
       // Ask the same recovery service about only this checkbox's local text.
       if (!repair || !acceptTerms) {
@@ -117,6 +133,10 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms, 
       await l.check({ force: true }).catch(() => {});
       if (!(await l.isChecked().catch(() => false))) await l.evaluate((e) => { const lb = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (lb || e).click(); });
     });
+    // Create Account is only clicked with the box really ticked: a refused sign-up costs the job.
+    await sleep(400); // a redraw can untick it
+    const ticked = await page.locator(`[data-jaa="${box.id}"]`).isChecked().catch(() => false);
+    if (!ticked) return `Could not tick the box "${(near.label || box.label).slice(0, 80)}" on the sign-up form.`;
   }
   const after = await look(page);
   const blank = after.inputs.filter((i) => i.required && !i.value && i.type !== 'checkbox');
@@ -168,17 +188,20 @@ export async function createAccount(page, { url, email, password: given = null, 
   // recordDir: save what the site showed and answered around the Create Account click (see diagnose.js).
   const rec = recordDir ? signupRecorder(page, { dir: recordDir, password: () => password }) : null;
   for (let attempt = 1; ; attempt++) {
-    const problem = await fillSignup(page, state, { email, password, profile, acceptTerms, repair });
+    const problem = await fillSignup(page, state, { email, password, profile, acceptTerms, repair, log });
     if (problem) rec?.save();
     if (problem) return { status: problem.startsWith('No sign-up') ? 'failed' : 'needs_human', reason: problem, password: null };
     state = await look(page);
     const inForm = state.buttons.filter((b) => b.inForm);
     const submit = pick(inForm, CREATE, SIGN_IN) || inForm.find((b) => b.submit && !SIGN_IN.test(b.label)) || pick(state.buttons, CREATE, SIGN_IN) || pick(state.buttons, SUBMIT, SIGN_IN);
     if (!submit) return { status: 'needs_human', reason: 'Filled the sign-up form, but found no button to create the account.', password: null };
-    log(`Clicking "${submit.label}"`);
     if (rec) { await rec.stage(`before-${attempt}`, state); rec.listen(); }
+    const before = state;
     await act(page, submit.id, (l) => l.click());
     state = await settle(page, state, 12000);
+    // Say what the click did, not what was meant: a page that stays the same means the site never took the form.
+    const changed = state.url !== before.url || state.alerts !== before.alerts || state.inputs.map((i) => i.id).join() !== before.inputs.map((i) => i.id).join();
+    log(changed ? `Clicked "${submit.label}": the page changed` : `Clicked "${submit.label}", but the page did not change`);
     sent = true;
     if (rec) await rec.stage(`after-${attempt}`, state);
     // Refused because of the password: make one that fits what the error says, and send the form again.

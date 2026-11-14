@@ -58,6 +58,8 @@ async function run(path, opts = {}) {
     if (opts.ethnicityBoxes) await page.route('**/step/3', route => route.fulfill({ contentType: 'text/html', body: stepPage(3, { ethnicityBoxes: true }) }));
     if (opts.reactChecks) await page.route('**/step/4', route => route.fulfill({ contentType: 'text/html', body: stepPage(4, { reactChecks: true }) }));
     if (opts.savedHistory) await page.route('**/step/1', route => route.fulfill({ contentType: 'text/html', body: stepPage(1).replace('<h3>Work Experience</h3>', '<h3>Add a Job</h3>') + `<script>addWork();addWork();document.getElementById('work-1-title').value='Old title';document.getElementById('work-1-company').value='Old employer';document.getElementById('work-2-current').checked=true;</script>` }));
+    // routes: a page of the mock replaced for one test, { glob: (stepPage) => html }.
+    for (const [glob, html] of Object.entries(opts.routes || {})) await page.route(glob, (route) => route.fulfill({ contentType: 'text/html', body: html(stepPage) }));
     const r = await fillApplication(page, { url: mock.base + path, bank: testBank(), ai: fakeAi, resume, ...opts });
     return { r, log: mock.log };
   } finally {
@@ -104,6 +106,25 @@ test('with submit turned on it sends the application and sees the confirmation',
   const { r, log } = await run('/job', { submit: true });
   assert.equal(r.status, 'submitted', r.reason);
   assert.equal(log.submitted, 1);
+});
+
+test('an Auto batch submit is recorded with the app first, once, right before Submit', async () => {
+  let calls = 0;
+  let submittedWhenCalled = null;
+  const { r, log } = await run('/job', { submit: true, beforeSubmit: () => { calls++; submittedWhenCalled = mock.log.submitted; return true; } });
+  assert.equal(r.status, 'submitted', r.reason);
+  assert.equal(calls, 1);
+  assert.equal(submittedWhenCalled, 0, 'the app was told before the click');
+  assert.equal(log.submitted, 1);
+});
+
+test('if the app cannot record the submit, nothing is sent', async () => {
+  for (const beforeSubmit of [() => false, () => { throw new Error('server down'); }, async () => { throw new Error('timeout'); }]) {
+    const { r, log } = await run('/job', { submit: true, beforeSubmit });
+    assert.equal(r.status, 'needs_human');
+    assert.match(r.reason, /could not record the submit/);
+    assert.equal(log.submitted, 0);
+  }
 });
 
 test('experience configuration does not suppress disclosure fields when employment wording appears', async () => {
@@ -321,6 +342,39 @@ test("Alkami's ethnicity boxes: the question is read from the field's legend, an
   assert.match(row.question, /^Please select the ethnicity/);
 });
 
+test('a box the page never keeps gets 3 AI tries, is emptied, and stops the run for you', async () => {
+  const asked = [];
+  const lines = [];
+  // The salary box changes whatever is put in it (as MSK's digits-only pay box turned "90000-200000" into 90000200000).
+  const mangle = `<script>new MutationObserver(() => { const s = document.getElementById('salary'); if (s && !s.dataset.mangle) { s.dataset.mangle = 1; s.addEventListener('blur', () => setTimeout(() => { if (s.value) s.value = s.value + '9'; }, 30)); } }).observe(document.body, { childList: true, subtree: true })</script>`;
+  const { r, log } = await run('/job', {
+    log: (t) => lines.push(t),
+    repair: async (p) => {
+      if (/salary/i.test(p.question)) { asked.push(p.history.length); return { action: 'fill', target: p.target, value: ['150000', '150,000', '150000.00'][asked.length - 1] || '150000', reason: 'the saved amount' }; }
+      return { action: 'fill', target: p.target, value: p.original, reason: 'saved' };
+    },
+    routes: { '**/step/2': (stepPage) => stepPage(2) + mangle },
+  });
+  assert.equal(asked.length, 3, `the AI was asked ${asked.length} times`);
+  assert.equal(r.status, 'needs_human');
+  assert.match(r.reason, /salary expectations/);
+  assert.ok(lines.some((t) => /^Cleared "What are your salary expectations\?"/.test(t)), lines.join('\n'));
+  assert.equal(log.steps[2], undefined, 'Next was not pressed with the wrong value');
+});
+
+test('a year-first date from the AI (2026-11-30) goes into a Workday date box as 11/30/2026 (Streamline)', async () => {
+  const box = `<div data-automation-id="formField-startDate"><fieldset><legend><label id="startDate-l"><span>What is your desired start date?<abbr>*</abbr></span></label></legend>
+  <div id="startDate" name="startDate" role="group" data-automation-id="dateInputWrapper" aria-required="true">${['Month', 'Day', 'Year'].map((p) => `<input role="spinbutton" aria-label="${p}" data-automation-id="dateSection${p}-input" aria-required="true" size="4" value="">`).join('/')}</div></fieldset></div>`;
+  const ai = async (questions) => {
+    const out = await fakeAi(questions);
+    for (const q of questions) if (/desired start date/i.test(q.question)) out[q.id] = { status: 'answered', answer: '2026-11-30' };
+    return out;
+  };
+  const { r, log } = await run('/job', { ai, routes: { '**/step/2': (stepPage) => stepPage(2).replace('<div data-automation-id="formField-salary">', box + '<div data-automation-id="formField-salary">') } });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.steps[2].startDate, '11/30/2026');
+});
+
 test("a job field the AI repairs clears that job field's failure, and the run goes on", async () => {
   const experience = { jobs: [{ title: 'Senior Engineer', company: 'Acme', from: '07/2023', current: true }] };
   const asked = [];
@@ -362,5 +416,44 @@ for (const mode of ['off', 'valid', 'missing', 'no progress']) test(`CCC-style s
     assert.equal(signInCalls, mode === 'valid' ? 1 : 0);
     assert.equal(asked, { off: 0, valid: 1, missing: 1, 'no progress': 2 }[mode]);
     assert.equal(await page.evaluate(() => window.provider ?? null), ['valid', 'no progress'].includes(mode) ? 'email' : null);
+  } finally { await page.close(); }
+});
+
+// WellSky, ServiceTitan (Nov 13): after Create Account, Workday showed its sign-in chooser on a page with no step bar.
+test('a sign-in chooser outside the step bar opens the email form, never Google or LinkedIn', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body: `
+      <h2>Sign In</h2>
+      <button onclick="window.provider = 'google'">Sign in with Google</button>
+      <button onclick="window.provider = 'linkedin'">Sign in with LinkedIn</button>
+      <button onclick="window.provider = 'email'; document.querySelector('form').hidden = false">Sign in with email</button>
+      <form hidden><label>Email<input type="email"></label><label>Password<input type="password"></label>
+        <button type="button">Sign In</button></form>` }));
+    let signInCalls = 0;
+    const repair = async ({ controls }) => {
+      const email = controls.find((control) => control.label === 'Sign in with email');
+      assert.ok(controls.filter((control) => control.allowed).every((control) => control.id === email.id));
+      return { action: 'click', target: email.id };
+    };
+    const result = await fillApplication(page, { url: 'http://test.local/apply', repair, signIn: async () => { signInCalls++; return { ok: false, reason: 'Reached the sign-in handler' }; } });
+    assert.match(result.reason, /Reached the sign-in handler/);
+    assert.equal(signInCalls, 1);
+    assert.equal(await page.evaluate(() => window.provider), 'email');
+  } finally { await page.close(); }
+});
+
+// Humana, Abbott, Dimensional (Nov 13): Workday's full-page "An error occurred." on opening the job, gone on reload.
+test("Workday's 'An error occurred' page is reloaded instead of ending the job", async () => {
+  const page = await browser.newPage();
+  try {
+    let loads = 0;
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body: ++loads === 1
+      ? '<h1>An error occurred.</h1><p>Please contact Workday Support if the problem persists.</p><p>Support ID: x</p>'
+      : '<div data-automation-id="progressBarActiveStep"><label>step 1 of 1</label><label>Review</label></div><button onclick="window.sent=1">Submit</button>' }));
+    const result = await fillApplication(page, { url: 'http://test.local/apply' });
+    assert.equal(result.status, 'ready', result.reason);
+    assert.equal(loads, 2);
+    assert.equal(await page.evaluate(() => window.sent ?? 0), 0);
   } finally { await page.close(); }
 });

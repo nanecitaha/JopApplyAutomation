@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, STATUS_FACTS, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
+import { ACTION_FOR, STATUS_FACTS, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { runAudit } from './audit.js';
 import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
@@ -15,9 +15,14 @@ const SUBMIT = /^(submit( application)?|send application)$/i;
 const APPLY = /^(apply( now| for (this )?job)?|continue (my |your )?application)$/i;
 const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account)\b/i;
 const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
+// AI limits for one job: each field gets at most REPAIR_TRIES AI tries; MAX_AI_CALLS is only a brake for a bug or a
+// page that keeps changing (a real form never needs that many). Cost is capped separately by the app's spending limit.
+export const REPAIR_TRIES = 3;
+export const MAX_AI_CALLS = 40;
 export const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
-// Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…".
-const OOPS = /something went wrong[\s\S]{0,120}refresh the page|error code:\s*vps\|/i;
+// Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…", and its full-page
+// "An error occurred. Please contact Workday Support if the problem persists." (Humana, Abbott, Dimensional, Nov 13).
+const OOPS = /something went wrong[\s\S]{0,120}refresh the page|error code:\s*vps\||an error occurred\.?\s*please contact workday support/i;
 const YES = /^(yes|y|true|on|i agree|agree|checked)$/i;
 
 const look = (page) => page.evaluate(readPage);
@@ -129,7 +134,7 @@ async function put(page, field, answer, choice = {}, { refind = null, key = null
     }
     await sleep(attempt ? 700 : 120);
     const now = await locate().catch(() => null);
-    if (now && holds(field.kind, now.value, answer, { hints: choice.hints, alts: choice.alternates, listed: choice.listed, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
+    if (now && holds(field.kind, now.value, answer, { hints: choice.hints, alts: choice.alternates, listed: choice.listed, fallback: choice.fallback, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
       unresolved.delete(k);
       audit('verified');
       return true;
@@ -368,7 +373,7 @@ const squash1 = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
 
 // Whether a field's value (as the page reader reads it) is what was put in.
 // expect: what the fill did, when it knows: { picked: [option labels clicked] } or { checked: true/false }.
-export function holds(kind, value, answer, { hints = [], alts = [], listed = false, expect = null, question = '', type = '', maxLength = 0 } = {}) {
+export function holds(kind, value, answer, { hints = [], alts = [], listed = false, fallback = '', expect = null, question = '', type = '', maxLength = 0 } = {}) {
   const v = squash1(value);
   const want = squash1(answer);
   const digits = (x) => x.replace(/\D/g, '');
@@ -389,7 +394,8 @@ export function holds(kind, value, answer, { hints = [], alts = [], listed = fal
       return maxLength > 0 && String(value).length === maxLength && want.startsWith(v);
     }
     case 'date': {
-      const nums = (x) => (x.match(/\d+/g) || []).map(Number);
+      // A year-first answer (2026-11-30) is compared month first, the way the box shows it.
+      const nums = (x) => calendarParts(x) || (x.match(/\d+/g) || []).map(Number);
       const a = nums(want), b = nums(v);
       if (!a.length || !b.length) return false;
       // MM/YYYY into a month-year box, YYYY into a year box, or the full MM/DD/YYYY: the numbers match in order.
@@ -408,7 +414,7 @@ export function holds(kind, value, answer, { hints = [], alts = [], listed = fal
       const shown = String(value).split(/\s*;\s*/).map(squash1).filter(Boolean);
       // Every option the fill clicked is what the field now shows.
       if (expect?.picked?.length) return expect.picked.every((p) => shown.includes(squash1(p)));
-      return shown.some((part) => String(answer).split(/\s*;\s*/).some((a) => resolveChoice([part], a, { question }, { hints, alternates: alts, listed }).ok));
+      return shown.some((part) => String(answer).split(/\s*;\s*/).some((a) => resolveChoice([part], a, { question }, { hints, alternates: alts, listed, fallback }).ok));
     }
     default:
       return true;
@@ -440,10 +446,10 @@ async function operate(page, field, answer, choice = {}) {
     }
     case 'date': {
       // MM/DD/YYYY, MM/YYYY (work history) or YYYY (school years).
-      const a = String(answer).trim();
-      const full = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(a);
-      const month = /^(\d{1,2})[/.-](\d{4})$/.exec(a);
-      const digits = full ? full[1].padStart(2, '0') + full[2].padStart(2, '0') + full[3] : month ? month[1].padStart(2, '0') + month[2] : /^\d{4}$/.test(a) ? a : '';
+      // A year-first date (2026-11-30, 2026-11) is typed month first too.
+      const parts = calendarParts(answer);
+      const two = (n) => String(n).padStart(2, '0');
+      const digits = !parts ? '' : parts.length === 3 ? two(parts[0]) + two(parts[1]) + parts[2] : parts.length === 2 ? two(parts[0]) + parts[1] : String(parts[0]);
       if (!digits) return false;
       // The real inputs can be zero-size under a drawn MM/DD/YYYY: click the drawn section, then focus the month.
       await el.evaluate((e) => { (e.parentElement || e).click(); e.focus(); });
@@ -578,7 +584,7 @@ async function prefilledConflict(page, field, bank) {
   }
   const a = bankAnswer(f, bank);
   const saved = a && !a.skip ? String(a.answer || '') : '';
-  if (!saved || resolveChoice([String(f.value)], saved, f).ok) return null;
+  if (!saved || resolveChoice([String(f.value)], saved, f, { fallback: a.fallback }).ok) return null;
   return clash(saved);
 }
 
@@ -619,7 +625,7 @@ async function fillPage(page, state, ctx) {
     // The saved work-authorization answer is for the United States. A question about another country, or about the
     // role's country when the posting doesn't make it plain, is not answered from it: the missing fact is reported.
     if (a) {
-      const scope = statusScope(field.question, field.options || [], ctx.jobText || '');
+      const scope = statusScope(field.question, field.options || [], ctx.jobText || '', ctx.jobRegion);
       if (!scope.ok) {
         const u = { question: field.question, kind: field.kind, required: !!field.required, locate: () => current(page, field), code: 'no_match', choice: {}, saved: String(a.answer),
           reason: `your saved answer is for the United States, and this needs a fact you have not saved: ${scope.fact}` };
@@ -665,7 +671,7 @@ async function fillPage(page, state, ctx) {
       // "How did you hear": once a list made us pick something other than the saved answer (no Indeed, so LinkedIn),
       // give that same answer everywhere else in this application.
       if (alternates && ctx.heard) { answer = ctx.heard; alternates = [ctx.heard, ...alternates]; }
-      const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed }).catch(() => false);
+      const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed, fallback: a.fallback }).catch(() => false);
       // No option says the saved answer: the field is as it was, and the row says why. Required, it stops Next (the
       // blocker list has it); optional, it stays blank and is listed for review.
       const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
@@ -701,30 +707,40 @@ async function fillPage(page, state, ctx) {
   } else {
     for (const field of forAi) done.push({ question: field.question, status: 'unknown', reason: ctx.ai ? '' : 'The AI is off.', required: field.required });
   }
-  // The resume goes into the first empty upload box.
-  const upload = state.fields.find((f) => f.kind === 'file' && !f.value);
-  if (upload && ctx.resume) {
-    // Counts only when the site itself lists the file (Workday shows it once the upload is done), never because the
-    // file box holds the selection. An error in the box, or no listing after waiting, is a failed upload.
-    const name = ctx.resume.split('/').pop();
-    let state = 'selected';
-    for (let attempt = 0; attempt < 2 && state !== 'accepted' && !state.startsWith('rejected'); attempt++) {
-      await at(page, upload.id).setInputFiles(ctx.resume).catch(() => {});
-      for (let i = 0; i < 10; i++) {
-        await sleep(750);
-        state = await uploadState(page, upload, name);
-        if (state === 'accepted' || state.startsWith('rejected') || state === 'lost') break;
-      }
-      if (state === 'lost') break;
-    }
-    const why = { selected: 'The file was chosen, but the site never listed it as uploaded.', uploading: 'The upload did not finish.',
-      lost: 'The upload box could not be found again to check it.' };
-    if (state === 'accepted') unresolved.delete(`file|${upload.question}`);
-    else unresolved.set(`file|${upload.question}`, { question: upload.question, kind: 'file', required: !!upload.required, locate: () => current(page, upload), reason: why[state] || `the site refused the file (${state.slice(10, 150)})` });
-    done.push({ question: upload.question, answer: name, source: 'resume', status: state === 'accepted' ? 'filled' : 'failed', required: upload.required,
-      ...(state === 'accepted' ? {} : { reason: why[state] || `The site refused the file (${state.slice(10, 150)}).` }) });
-  }
+  // The cover letter goes into a box labelled for it; the resume into the first other empty upload box (never the
+  // cover letter's).
+  const empty = state.fields.filter((f) => f.kind === 'file' && !f.value);
+  const coverBox = empty.find((f) => COVER_BOX.test(f.question) && !RESUME_BOX.test(f.question));
+  const upload = empty.find((f) => f !== coverBox);
+  if (upload && ctx.resume) done.push(await attach(page, upload, ctx.resume, 'resume'));
+  if (coverBox && ctx.coverLetter) done.push(await attach(page, coverBox, ctx.coverLetter, 'cover letter'));
   return done;
+}
+
+const COVER_BOX = /cover/i;
+const RESUME_BOX = /resume|résumé|\bcv\b/i;
+
+// Puts one file in one upload box. Counts only when the site itself lists the file (Workday shows it once the upload
+// is done), never because the file box holds the selection. An error in the box, or no listing after waiting, is a
+// failed upload. what: 'resume' or 'cover letter'.
+async function attach(page, upload, file, what) {
+  const name = file.split('/').pop();
+  let state = 'selected';
+  for (let attempt = 0; attempt < 2 && state !== 'accepted' && !state.startsWith('rejected'); attempt++) {
+    await at(page, upload.id).setInputFiles(file).catch(() => {});
+    for (let i = 0; i < 10; i++) {
+      await sleep(750);
+      state = await uploadState(page, upload, name);
+      if (state === 'accepted' || state.startsWith('rejected') || state === 'lost') break;
+    }
+    if (state === 'lost') break;
+  }
+  const why = { selected: 'The file was chosen, but the site never listed it as uploaded.', uploading: 'The upload did not finish.',
+    lost: 'The upload box could not be found again to check it.' };
+  if (state === 'accepted') unresolved.delete(`file|${upload.question}`);
+  else unresolved.set(`file|${upload.question}`, { question: upload.question, kind: 'file', required: !!upload.required, locate: () => current(page, upload), reason: why[state] || `the site refused the file (${state.slice(10, 150)})` });
+  return { question: upload.question, answer: name, source: what, status: state === 'accepted' ? 'filled' : 'failed', required: upload.required,
+    ...(state === 'accepted' ? {} : { reason: why[state] || `The site refused the file (${state.slice(10, 150)}).` }) };
 }
 
 // Where a resume upload stands, from what the upload box shows: accepted (the site lists the file), rejected (an
@@ -746,22 +762,73 @@ async function uploadState(page, field, name) {
 
 // Workday puts a see-through layer over its buttons and redraws them, so a normal click can wait forever: try it
 // briefly, then force it.
-async function press(page, id) {
+async function press(page, id, audit = null) {
   const el = at(page, id);
-  try { await el.click({ timeout: 4000 }); } catch { await el.click({ force: true, timeout: 4000 }).catch(() => {}); }
+  const click = async (force) => {
+    if (audit) await el.evaluate((button) => {
+      const describe = (node) => node instanceof Element
+        ? { tag: node.localName, role: node.getAttribute('role'), automationId: node.getAttribute('data-automation-id') }
+        : null;
+      const rect = button.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      const trace = { hit: describe(hit), covered: hit ? !button.contains(hit) : null, events: [] };
+      const listen = (event) => trace.events.push({
+        type: event.type, reachedButton: event.composedPath().includes(button) || event.submitter === button,
+        target: describe(event.target),
+      });
+      for (const type of ['pointerdown', 'click', 'submit']) window.addEventListener(type, listen, true);
+      window.__sfSignInTrace = () => {
+        for (const type of ['pointerdown', 'click', 'submit']) window.removeEventListener(type, listen, true);
+        delete window.__sfSignInTrace;
+        return trace;
+      };
+    }, undefined, { timeout: 1000 }).catch(() => {});
+    let ok = false;
+    let reason;
+    try {
+      await el.click({ force, timeout: 4000 });
+      ok = true;
+    } catch (error) {
+      const message = String(error?.message || '');
+      reason = /intercepts pointer/i.test(message) ? 'another element intercepted the click'
+        : /not enabled|disabled/i.test(message) ? 'control disabled'
+        : /not visible|outside of the viewport/i.test(message) ? 'control not visible or outside viewport'
+        : /detached/i.test(message) ? 'control detached during redraw'
+        : error?.name === 'TimeoutError' ? 'click timed out' : 'browser rejected click';
+    }
+    if (audit) {
+      const trace = await page.evaluate(() => window.__sfSignInTrace?.()).catch(() => null);
+      audit({ type: 'signin.click', id, force, ok, reason, trace });
+    }
+    return ok;
+  };
+  return await click(false) || await click(true);
 }
 
 export const VERIFY_FIRST = /verify your (account|email)( address)? before|account (has )?not (yet )?been verified|account is not (yet )?verified|request a verification email/i;
 
 // Signs in with a saved account: email, password, then the sign-in button. Returns { ok, reason }, with
 // verify: true when the site wants the account confirmed by email first.
-export async function signInWith(page, state, email, password) {
+export async function signInWith(page, state, email, password, audit = () => {}) {
+  const target = async (button, stage) => {
+    const control = at(page, button.id);
+    audit({ type: 'signin.target', stage, id: button.id, label: button.label, automationId: button.auto,
+      visible: await control.isVisible().catch(() => false), enabled: await control.isEnabled({ timeout: 1000 }).catch(() => false) });
+    return press(page, button.id, audit);
+  };
+  const recordState = (stage, current) => audit({ type: 'signin.screen', stage, step: current.step?.name,
+    passwordFields: current.passwords.length, hasError: Boolean(current.errors),
+    verificationPrompt: VERIFY_FIRST.test(`${current.errors} ${current.body}`) });
+  recordState('initial', state);
   // A sign-up form (Workday's "Create Account", password twice): open its Sign In form first.
   if (state.passwords.length >= 2) {
     const link = state.buttons.find((b) => /signInLink/.test(b.auto)) || [...state.buttons].reverse().find((b) => /^sign ?in$/i.test(b.label));
     if (!link) return { ok: false, reason: 'Found a sign-up form but no way to its sign-in form.' };
-    await press(page, link.id);
+    await target(link, 'open_sign_in');
     state = await settle(page, state, 5000);
+    recordState('after_open_sign_in', state);
     if (state.passwords.length !== 1) return { ok: false, reason: 'Could not open the sign-in form.' };
   }
   const box = state.fields.find((f) => f.kind === 'text' && (f.type === 'email' || /e-?mail|user ?name/i.test(f.question)));
@@ -770,13 +837,19 @@ export async function signInWith(page, state, email, password) {
   await at(page, state.passwords[0]).fill(password);
   // Prefer the form's own button: Workday also has a Sign In button up in the page header.
   const go = state.buttons.find((b) => /signInSubmitButton/.test(b.auto)) || [...state.buttons].reverse().find((b) => /^(sign ?in|log ?in|continue)$/i.test(b.label));
-  if (go) await press(page, go.id);
-  else await at(page, state.passwords[0]).press('Enter');
+  if (go) await target(go, 'submit_sign_in');
+  else {
+    await at(page, state.passwords[0]).press('Enter');
+    audit({ type: 'signin.enter', stage: 'submit_sign_in', ok: true });
+  }
   let after = await settle(page, state);
+  recordState('after_submit_sign_in', after);
   // Nothing happened: press Enter in the password box, the way a person would.
   if (go && after.passwords.length && !after.errors && !VERIFY_FIRST.test(after.body)) {
-    await at(page, state.passwords[0]).press('Enter').catch(() => {});
+    const ok = await at(page, state.passwords[0]).press('Enter').then(() => true, () => false);
+    audit({ type: 'signin.enter', stage: 'fallback', ok });
     after = await settle(page, after);
+    recordState('after_enter', after);
   }
   if (VERIFY_FIRST.test(`${after.errors} ${after.body}`)) return { ok: false, verify: true, reason: 'The site wants the account verified by email before you sign in.' };
   if (after.passwords.length && after.errors) return { ok: false, reason: `Sign-in refused: ${after.errors}` };
@@ -1069,6 +1142,16 @@ async function identityOf(field) {
   return {};
 }
 
+// A text box still showing something other than what was meant ("90000200000" for "90000-200000") is emptied before the
+// run stops: a wrong value must not sit there to be saved with the draft or sent later. The report keeps what it showed.
+async function clearUnkept(page, list, ctx) {
+  for (const b of list) {
+    if (b.code !== 'not_kept' || !b.id || !['text', 'textarea'].includes(b.kind) || !b.shows) continue;
+    const cleared = await at(page, b.id).fill('').then(() => true, () => false);
+    ctx.log(`${cleared ? 'Cleared' : 'Could not clear'} "${b.question.slice(0, 60)}": it showed "${b.shows.slice(0, 40)}"`);
+  }
+}
+
 // Returns what it did: { attempted, resolved, failed, refused } (counts). Navigation never relies on this: it runs the same
 // blocker check as always (see guardedNext), so one repair that worked can't carry another that didn't.
 async function recoverFields(page, state, ctx, filled) {
@@ -1114,7 +1197,7 @@ async function recoverFields(page, state, ctx, filled) {
     // "Reference" boxes that both need "2" are two repairs, and one's history doesn't block the other.
     const key = `${ctx.step}:${field.entry || ''}|${field.kind}|${field.question}|${field.position || 1}`;
     const count = ctx.repairs.get(key) || 0;
-    if (count >= 2 || ctx.repairCalls >= 8) { skip(field, count >= 2 ? 'it was already repaired twice' : 'the run used all eight repairs'); continue; }
+    if (count >= REPAIR_TRIES || ctx.repairCalls >= MAX_AI_CALLS) { skip(field, count >= REPAIR_TRIES ? `the AI already tried ${REPAIR_TRIES} times` : `the job used all ${MAX_AI_CALLS} AI calls`); continue; }
     const story = journal(ctx, field);
     story.eligible = true; story.ineligible = '';
     ctx.repairs.set(key, count + 1); ctx.repairCalls++;
@@ -1140,7 +1223,7 @@ async function recoverFields(page, state, ctx, filled) {
       const guard = now && isProtected({ ...now, options: now.options || field.options }) ? protectedChoice(now, ctx.bank) : null;
       // The same other answers the normal fill had for this question (a failed fill remembers its own; else the bank's).
       const known = now ? await identityOf(now) : {};
-      const choice = known.key ? known.choice : saved && !saved.skip ? { hints: saved.hints, alternates: saved.alternates, listed: saved.listed } : {};
+      const choice = known.key ? known.choice : saved && !saved.skip ? { hints: saved.hints, alternates: saved.alternates, listed: saved.listed, fallback: saved.fallback } : {};
       const verdict = vetRepair(action, now, { target: field.id, original, guard, choice });
       // What the AI sent is kept only once it passed the checks (then it is a page option or the saved answer,
       // reshaped). A refused reply leaves its action kind and the reason, never its content.
@@ -1213,13 +1296,14 @@ function todo(b, e) {
     conflict: `Check ${q}: ${String(b.why).slice(0, 200)}. Set it yourself if it is wrong.`,
     no_match: `Choose ${q} yourself: ${String(b.why).slice(0, 200)}. To have it filled next time, save the site's own wording as your answer.`,
     not_found: `Find ${q} on the page and check it: it was redrawn and couldn't be found again.`,
-    upload_failed: `Upload your resume in ${q || 'the resume box'} by hand: the site never showed it as uploaded.`,
+    upload_failed: `Upload your ${/cover/i.test(q) && !/resume|cv/i.test(q) ? 'cover letter' : 'resume'} in ${q || 'the upload box'} by hand: the site never showed it as uploaded.`,
     invalid: `Fix ${q}: the site says "${String(b.why).slice(0, 100)}".`,
     field_error: `Fix ${q}: the site says "${String(b.why).slice(0, 100)}".`,
     page_error: `Read the message on the page: "${String(b.why).slice(0, 120)}".`,
     unreadable: 'Look at the page: the filler could not read it.',
   }[b.code] || `Check ${q}.`;
-  const last = e?.attempts?.[e.attempts.length - 1];
+  // The last try that ran: one skipped because the AI proposed a value already tried says nothing new.
+  const last = [...(e?.attempts || [])].reverse().find((a) => a.verdict !== 'skipped');
   const more = !e ? '' : e.eligible === false ? ` (Not sent to the AI: ${e.ineligible}.)`
     : last?.verdict === 'refused' ? ` (The AI's fix was refused: ${last.reason}.)`
       : last?.verdict === 'accepted' && !last.verified ? ` (The AI's fix "${last.value.slice(0, 40)}" didn't stay.)`
@@ -1264,7 +1348,7 @@ function protectedChoice(field, bank) {
   const options = field.options || [];
   // The same rule as the normal fill (resolveChoice). A group of boxes keeps its own, stricter one: exactly one box
   // that says the saved answer (savedOption).
-  const one = field.kind === 'checkgroup' ? savedOption(options, answer, field) : (resolveChoice(options, answer, field).label || null);
+  const one = field.kind === 'checkgroup' ? savedOption(options, answer, field) : (resolveChoice(options, answer, field, { fallback: a?.fallback }).label || null);
   if (one) return { label: one };
   if (!answer || field.kind === 'checkgroup') {
     const yes = options.filter((o) => { const b = bankAnswer({ question: o, kind: 'checkbox', options: [] }, bank); return b && !b.skip && b.kind === 'exact' && YES.test(String(b.answer).trim()); });
@@ -1306,7 +1390,14 @@ function guardSubmission() {
   if (window.__sfSubmissionGuard) return;
   window.__sfSubmissionGuard = true;
   document.addEventListener('submit', e => {
-    if (!window.__sfAllowSubmit && !window.__sfNextClick) { e.preventDefault(); e.stopImmediatePropagation(); }
+    if (window.__sfAllowSubmit || window.__sfNextClick) return;
+    const form = e.target;
+    const accountButton = form instanceof HTMLFormElement && form.querySelector(
+      'button[type="submit"][data-automation-id="signInSubmitButton"], button[type="submit"][data-automation-id="createAccountSubmitButton"]',
+    );
+    if (accountButton && form.querySelector('input[type="password"]') && (!e.submitter || e.submitter === accountButton)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
   }, true);
   document.addEventListener('click', e => {
     const el = e.target.closest('button, [role="button"], input[type="submit"]');
@@ -1349,7 +1440,14 @@ export async function fillApplication(page, opts) {
     try { result = await fillRun(page, opts); }
     catch (error) {
       if (!opts.diagnose) throw error;
-      result = { status: 'failed', reason: 'The browser or filler stopped unexpectedly.', pages: [], blockers: [] };
+      const message = String(error?.message || '');
+      const failure = page.isClosed() || /target page, context or browser has been closed|page crashed/i.test(message) ? 'the browser page closed or crashed'
+        : /execution context was destroyed|cannot find context/i.test(message) ? 'the page navigated while being read'
+        : /timeout/i.test(message) ? 'a browser operation timed out'
+        : 'an unexpected browser or filler error occurred';
+      const operation = /^(locator\.\w+|page\.\w+):/.exec(message)?.[1];
+      opts.auditEvent?.({ type: 'run.exception', at: new Date().toISOString(), failure, operation });
+      result = { status: 'failed', reason: `The filler stopped because ${failure}${operation ? ' (' + operation + ')' : ''}.`, pages: [], blockers: [] };
     }
     return await diagnoseStop(page, opts, result);
   } finally {
@@ -1365,10 +1463,10 @@ const emailSignIn = (button) => /^sign in with email$/i.test(button.label.trim()
 async function recoverNavigation(page, ctx, state) {
   const history = [];
   const outcome = (status, control) => ctx.audit.navigation(state.step.name, status, control);
-  for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < 8; attempt++) {
+  for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
     const buttons = state.buttons.slice(0, 30);
     if (!buttons.length) break;
-    const signInStep = /sign in|create account/i.test(state.step.name);
+    const signInStep = /sign in|create account/i.test(state.step.name) || (!state.step.n && buttons.some(emailSignIn));
     const controls = buttons.map((button) => ({ id: button.id, label: button.label.slice(0, 100),
       allowed: signInStep && emailSignIn(button) }));
     ctx.repairCalls++;
@@ -1410,12 +1508,12 @@ async function recoverNavigation(page, ctx, state) {
   return { state, reason: history.length ? 'the AI action did not advance the page' : '' };
 }
 
-async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, coverLetter = null, jobRegion = '', experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
-  const ctx = { bank, ai, log, resume, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, coverLetter, jobRegion, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
   ctx.audit = runAudit((event) => auditEvent?.(event));
   const auditPage = () => ctx.pageLabel;
   ctx.repair = ctx.audit.wrap('repair', repair, auditPage);
@@ -1466,11 +1564,13 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       state = await settle(page, state);
       continue;
     }
-    if (ctx.repair && /sign in|create account/i.test(state.step.name) && state.buttons.some(emailSignIn)) {
+    // Workday's sign-in chooser: inside the step bar, or (WellSky, ServiceTitan, Nov 13) on a page of its own after
+    // Create Account. Only "Sign in with email" is ever allowed.
+    if (ctx.repair && (/sign in|create account/i.test(state.step.name) || !state.step.n) && state.buttons.some(emailSignIn)) {
       const recovery = await recoverNavigation(page, ctx, state);
       state = recovery.state;
       if (recovery.progressed) continue;
-      return result('needs_human', `${state.step.name}: ${recovery.reason || 'could not open the email sign-in form'}.`);
+      return result('needs_human', `${state.step.name || 'Sign in'}: ${recovery.reason || 'could not open the email sign-in form'}.`);
     }
     // Not in the form yet: Apply or a guest path. A page header's own controls (a language picker, a search box) don't
     // make it a form: only a step bar, a required field, or other fields with no Apply button left to click do.
@@ -1570,9 +1670,14 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     // One list (blockersOf) decides what gets repaired and whether the page can go on. Repairs first, then read again.
     let { list } = await blockersOf(page, state);
     if (list.some((b) => !['required_empty', 'page_error'].includes(b.code)) || filled.some((f) => f.status === 'failed')) {
-      let repairResult = await recoverFields(page, state, ctx, filled);
-      if (repairResult.repeated && !repairResult.attempted) repairResult = await recoverFields(page, state, ctx, filled);
-      if (repairResult.attempted) ({ list, state } = await blockersOf(page));
+      // Up to REPAIR_TRIES rounds: a field the page didn't keep gets another try (each try is counted per field), and the
+      // rounds end as soon as nothing is left to try or nothing blocks.
+      for (let round = 0; round < REPAIR_TRIES; round++) {
+        const repairResult = await recoverFields(page, state, ctx, filled);
+        if (repairResult.attempted) ({ list, state } = await blockersOf(page));
+        if (!state || (!repairResult.attempted && !repairResult.repeated)) break;
+        if (!stopsNext(list).length && !repairResult.failed) break;
+      }
     }
     // Preset values (a Language dropdown, say) can arrive late: look again before calling a field blank, and only
     // then ask for a repair.
@@ -1585,7 +1690,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (!state) return result('needs_human', describe(label, list));
     // What still blocks stops the run before Next or Submit: the page could be sent with a wrong answer, a missing
     // resume, a field the site flags, or a field nobody checked.
-    if (stopsNext(list).length) return result('needs_human', describe(label, list));
+    if (stopsNext(list).length) {
+      await clearUnkept(page, list, ctx);
+      return result('needs_human', describe(label, list));
+    }
     // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
     // and the only place the engine ever clicks Submit.
     // Dry run (tests and probes): fill the first form page, then stop before anything is sent.
@@ -1602,6 +1710,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
         return result('needs_human', 'Review validation failed; application was not submitted.');
       const currentSend = pick(state.buttons, SUBMIT, /pageFooterSubmitButton/);
       if (!currentSend || !SUBMIT.test(currentSend.label)) return result('needs_human', 'No confirmed Submit action on the current page.');
+      // The app is told first (a batch marks the job as being sent, so a crash from here on never sends it twice).
+      // If it can't be told, nothing is sent.
+      if (beforeSubmit && !(await Promise.resolve().then(beforeSubmit).catch(() => false)))
+        return result('needs_human', 'Filled to Review, but the app could not record the submit, so it was not sent.');
       log('Submitting…');
       await page.evaluate(() => { window.__sfAllowSubmit = true; });
       try { await at(page, currentSend.id).click(); }

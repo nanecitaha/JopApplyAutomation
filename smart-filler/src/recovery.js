@@ -48,6 +48,10 @@ const OPT_OUTS = new Set([
   'i choose not to answer', 'i choose not to disclose', 'i choose not to self identify', 'i choose not to identify',
   'choose not to answer', 'choose not to disclose', 'choose not to self identify',
   'i would rather not say', 'i would rather not answer', 'rather not say', 'no answer', 'not disclosed', 'not declared',
+  // Nasdaq (Nov 13): "I elect not to self-identify." saved, "Wish to not disclose" offered.
+  'i elect not to self identify', 'elect not to self identify', 'i elect not to answer', 'i elect not to disclose', 'i elect not to identify',
+  'wish to not disclose', 'i wish to not disclose', 'wish not to disclose', 'i wish not to disclose', 'wish not to answer', 'i wish not to answer',
+  'i wish to not answer', 'wish to not answer', 'i wish not to self identify', 'i wish to not self identify',
 ]);
 
 // Words as an answer: case and punctuation don't matter; every word, qualifier and number does.
@@ -74,7 +78,11 @@ const shown = (option, field) => {
   return s;
 };
 
-export const isOptOut = (s, field = null) => OPT_OUTS.has(plain(shown(s, field)));
+// Any whole answer that only withholds: "I don't wish to declare", "Prefer not to identify", "I elect not to answer",
+// "(I do not wish to answer.)". The whole answer must be the refusal, so "I prefer not to relocate" or "Male" never
+// match: only these verbs about answering or identifying.
+const WITHHOLD = /^(?:i )?(?:(?:do not|don t|dont) (?:wish|want) to|(?:wish|want) (?:not to|to not)|(?:would )?prefer (?:not to|to not)|(?:choose|elect) (?:not to|to not)|(?:would )?rather not|decline to) (?:answer|say|disclose|declare|identify|self identify|respond|state|specify|provide (?:this|that|my) (?:information|answer))(?: this(?: question)?)?$/;
+export const isOptOut = (s, field = null) => { const p = plain(shown(s, field)); return OPT_OUTS.has(p) || WITHHOLD.test(p); };
 
 // The model may interpret a saved decline, using only labels phrased as withholding a disclosure.
 const DISCLOSURE = /\b(race|racial|ethnic(?:ity)?|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit(?:y|ies)|disabled|veteran|military service)\b/i;
@@ -131,7 +139,9 @@ export function savedOption(options, answer, field = null) {
 const exactly = (option, answer, field) => plain(shown(option, field)) === plain(shown(answer, field));
 const listsIt = (option, answer, field) => { const parts = String(option).split(/\s*(?:\/|,|;|&|\bor\b|\band\b)\s*/i).filter((x) => x.trim()); return parts.length > 1 && parts.some((part) => exactly(part, answer, field)); };
 const within = (a, b) => !!a && !!b && ` ${a} `.includes(` ${b} `);
-export function resolveChoice(options, answer, field = null, { alternates = [], hints = [], listed = false } = {}) {
+// fallback: the owner's own second choice, saved with the answer, for when no option says the saved answer
+// ("Decline to self-identify", else "No"). Unlike alternates, it applies to protected questions too: the owner chose it.
+export function resolveChoice(options, answer, field = null, { alternates = [], hints = [], listed = false, fallback = '' } = {}) {
   const offered = [...new Set((options || []).map((o) => String(o)).filter((o) => o.trim()))];
   const said = String(answer ?? '').trim();
   const no = (reason, near = []) => ({ ok: false, reason, near });
@@ -139,11 +149,12 @@ export function resolveChoice(options, answer, field = null, { alternates = [], 
   if (!offered.length) return no('the field offered no choices');
   const q = { ...(field || {}), options: offered };
   const guarded = isProtected(q);
-  const forms = guarded ? [said] : [...new Set([said, ...(alternates || []).map((x) => String(x).trim()).filter(Boolean)])];
+  const second = String(fallback ?? '').trim();
+  const forms = [...new Set([said, ...(guarded ? [] : (alternates || []).map((x) => String(x).trim())), second].filter(Boolean))];
   for (const form of forms) {
     for (const says of [exactly, sameAnswer, ...(listed && !guarded ? [listsIt] : [])]) {
       const hits = offered.filter((o) => says(o, form, q));
-      if (hits.length === 1) return { ok: true, label: hits[0], via: form === said ? 'saved' : 'alternate' };
+      if (hits.length === 1) return { ok: true, label: hits[0], via: form === said ? 'saved' : form === second ? 'fallback' : 'alternate' };
       if (hits.length > 1) return no(`${hits.length} choices say "${form.slice(0, 40)}" (${hits.slice(0, 3).map((h) => `"${h.slice(0, 40)}"`).join(', ')}), and only one can be yours`, hits.slice(0, 3));
     }
   }
@@ -200,7 +211,9 @@ const AUTH_Q = /\b(work authori[sz]ation|authori[sz]ed to work|legally (authori[
 // May the saved U.S. answers be used for this question? { ok: true } or { ok: false, fact: what would have to be saved }.
 // Work authorization needs the country to be the United States: named in the question, or (when the question names
 // none, or says "the country of this role") plain from the posting. Sponsorship stops only on a country it names.
-export function statusScope(question, options = [], jobText = '') {
+// jobRegion: where the app's own job record puts the job ('us' from its location). It counts only when the posting
+// doesn't name another country.
+export function statusScope(question, options = [], jobText = '', jobRegion = '') {
   const q = String(question || '');
   if (!STATUS_Q.test(q) && !AUTH_Q.test(q)) return { ok: true };
   const asksAuth = AUTH_Q.test(q);
@@ -210,6 +223,7 @@ export function statusScope(question, options = [], jobText = '') {
   if (named.kind === 'us' || !asksAuth) return { ok: true };
   const posted = postingCountry(jobText);
   if (posted === 'us') return { ok: true };
+  if (!posted && jobRegion === 'us') return { ok: true };
   if (posted) return { ok: false, fact: `${what} ${posted}? (The posting is for ${posted}; your saved answer is for the United States.)` };
   return { ok: false, fact: `${what} the country of this job? The question doesn't name it and the posting doesn't make it plain.` };
 }
@@ -353,8 +367,24 @@ function linkedInProfile(value) {
 //  - A phone field with one saved number: the same digits, with or without the US 1.
 //  - Anything else: only formatting (case, spaces, punctuation), with every number kept as the same signed number;
 //    two numbers never join into one ("12 34" is not "1234"), and a ZIP's "12345-6789" is not a range.
+// A date as [month, day, year] (or [month, year], or [year]). Year-first ISO dates (2026-11-30, 2026-11) are turned
+// around; slashed and dashed dates are month first (11/30/2026), as U.S. Workday forms write them. null: not a date.
+export function calendarParts(value) {
+  const s = String(value ?? '').trim();
+  let m;
+  if ((m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(s))) return [+m[2], +m[3], +m[1]];
+  if ((m = /^(\d{4})[-/.](\d{1,2})$/.exec(s))) return [+m[2], +m[1]];
+  if ((m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/.exec(s))) return [+m[1], +m[2], +m[3]];
+  if ((m = /^(\d{1,2})[-/.](\d{4})$/.exec(s))) return [+m[1], +m[2]];
+  if (/^\d{4}$/.test(s)) return [+s];
+  return null;
+}
+const sameDate = (a, b) => { const x = calendarParts(a), y = calendarParts(b); return !!x && !!y && x.length === y.length && x.every((n, i) => n === y[i]); };
+
 export function preserves(original, value, field = null) {
   if (!original || !value) return false;
+  // The same day written another way ("2026-11-30" and "11/30/2026") is the same answer.
+  if (sameDate(original, value)) return true;
   const savedProfile = linkedInProfile(original);
   if (savedProfile) {
     const proposed = linkedInProfile(value);

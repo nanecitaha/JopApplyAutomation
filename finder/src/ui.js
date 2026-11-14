@@ -143,7 +143,7 @@ export function jobDetail(db, url) {
 }
 
 /* ---------- applying: settings, spending, and what was answered ---------- */
-const AI_MODELS = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+const AI_MODELS = ['claude-haiku-5-5']; // Haiku only
 const SETTING_DEFAULTS = { title_include: [], title_exclude: [], spend_limit_usd: 5, ai_model: AI_MODELS[0], daily_limit: 50, per_company_daily_limit: 2, standard_answers: '', skip_citizen_required: false, skip_clearance_required: false };
 
 export function readSettings(db) {

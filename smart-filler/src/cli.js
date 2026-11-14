@@ -2,7 +2,8 @@
 // node smart-filler/src/cli.js fill <job or apply URL> [--submit] [--no-ai] [--resume file] [--headless] [--server URL]
 //
 // Fills the application page by page in your Chrome (its own profile, shared with the account creator) and stops at
-// Review. Nothing is submitted unless you pass --submit. A site that wants an account gets one from the account creator,
+// Review. Nothing is submitted unless you pass --submit. With --application-id (an Auto batch), the app is told right
+// before Submit is clicked, and nothing is sent if it can't be told. A site that wants an account gets one from the account creator,
 // or is signed in to with the account saved for it.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -13,14 +14,15 @@ import { createAccount } from '../../accounts/src/signup.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
 import { classifyUrl } from '../../finder/src/shared/ats.js';
 import { loadBank, serverApi } from './answers.js';
-import { LIKELY_EXISTS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
-import { DONE, fillApplication, signInWith } from './engine.js';
+import { LIKELY_EXISTS, VERIFY_EMAIL_WAIT_MS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
+import { DONE, MAX_AI_CALLS, fillApplication, signInWith } from './engine.js';
 import { readPage } from './page.js';
 import { offlineReview } from './review-export.js';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
-  resume: { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
+  resume: { type: 'string' }, 'job-region': { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
+  'application-id': { type: 'string' },
 } });
 const [command, inputUrl] = positionals;
 const url = plainUrl(inputUrl);
@@ -69,9 +71,21 @@ async function fill() {
     copyFileSync(resume, named);
     resume = named;
   }
+  // The same cover letter for every job, from the app; none set up just means none is attached.
+  let coverLetter = null;
+  try {
+    const res = await fetch(`${values.server}/cover-letter`, { signal: AbortSignal.timeout(150000) });
+    if (res.ok) {
+      const name = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(res.headers.get('content-disposition') || '')?.[1] || 'Cover_Letter.pdf';
+      const dir = resolve(reportsDir, 'upload');
+      mkdirSync(dir, { recursive: true });
+      coverLetter = resolve(dir, basename(decodeURIComponent(name)));
+      writeFileSync(coverLetter, Buffer.from(await res.arrayBuffer()));
+    }
+  } catch { /* the app is unreachable: the run goes on without a cover letter */ }
   const usageEvents = [];
   let writeUsage = (event) => usageEvents.push(event);
-  const api = serverApi(values.server, { budget: { calls: 20, tokens: 25000 }, onUsage: (event) => writeUsage(event) });
+  const api = serverApi(values.server, { budget: { calls: MAX_AI_CALLS }, onUsage: (event) => writeUsage(event) });
   // Jobs and schools for Work Experience / Education: private/experience.json (see smart-filler/experience.example.json).
   const expFile = config.experiencePath;
   const experience = existsSync(expFile) ? JSON.parse(readFileSync(expFile, 'utf8')) : null;
@@ -84,7 +98,7 @@ async function fill() {
     const siteKey = siteKeyOf(page.url());
     const saved = config.email && findAccount(db, siteKey, config.email);
     if (saved?.password) {
-      const r = await signInWith(page, state, config.email, saved.password);
+      const r = await signInWith(page, state, config.email, saved.password, (event) => auditEvent({ at: new Date().toISOString(), ...event }));
       if (r.ok) { saveAccount(db, { siteKey, email: config.email, status: 'verified', reason: 'Signed in successfully.' }); return r; }
       const exists = () => {
         saveAccount(db, { siteKey, email: config.email, status: 'exists', reason: LIKELY_EXISTS });
@@ -100,9 +114,9 @@ async function fill() {
         saveAccount(db, { ...where, status: 'needs_human', reason: 'Verify the account with the link in its email.' });
         return { ok: false, reason: `${siteKey} wants the account verified first. Click the link in its email, then run this again (or connect Gmail: node accounts/src/cli.js gmail-setup).` };
       }
-      say('The site wants the account verified: looking in Gmail for its email…');
+      say('The site wants the account verified: looking in Gmail for its email (up to 3 minutes)…');
       const since = new Date(new Date(saved.created_at).getTime() - 10 * 60_000);
-      const mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: 30_000, expectedHost: siteKey });
+      const mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: VERIFY_EMAIL_WAIT_MS, expectedHost: siteKey });
       if (!mail?.link) return likelyExisting(saved, r) ? exists() : { ok: false, reason: 'Sign-in was refused; no matching verification email was found. Account creation is unconfirmed; a wrong password or lock cannot be ruled out.' };
       say(`Opening the link in "${mail.subject}"`);
       await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
@@ -223,7 +237,13 @@ async function fill() {
   };
   writeUsage = (event) => auditEvent({ at: new Date().toISOString(), ...event });
   for (const event of usageEvents) writeUsage(event);
-  const r = await fillApplication(page, { url, bank, resume, experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn,
+  const applicationId = values['application-id'];
+  const beforeSubmit = values.submit && applicationId ? async () => {
+    if (!/^\d+$/.test(applicationId)) return false;
+    const r = await fetch(`${values.server}/applications/${applicationId}/submitting`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10000) });
+    return r.ok && (await r.json()).ok === true;
+  } : null;
+  const r = await fillApplication(page, { url, bank, resume, coverLetter, jobRegion: values['job-region'] || '', experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,
     repair: values['no-ai'] ? null : field => api.repair(field),
     choose: values['no-ai'] ? null : choice => api.choose(choice),
     diagnose: values['no-ai'] ? null : evidence => api.repair(evidence),
@@ -238,7 +258,7 @@ async function fill() {
   }
   console.log(`\n${r.status}: ${r.reason}`);
   const aiUsage = api.usage();
-  if (aiUsage.blockedRequests) console.log('AI budget reached. The report lists which calls were blocked.');
+  if (aiUsage.blockedRequests) console.log(`The AI call limit for one job (${MAX_AI_CALLS}) was reached. The report lists which calls were blocked.`);
   if (aiUsage.modelCalls) console.log(`AI usage: ${aiUsage.modelCalls} calls, ${aiUsage.inputTokens} input and ${aiUsage.outputTokens} output tokens, estimated $${aiUsage.estimatedUsd.toFixed(4)}`);
   if (r.diagnosis) console.log(`AI diagnosis: ${r.diagnosis}`);
   // The recovery report, short: what the AI repaired, and what is left for you.
@@ -275,7 +295,11 @@ async function fill() {
     writeFileSync(file.replace(/\.json$/, '.html'), await page.content().catch(() => ''));
   }
   const final = { status: r.status, reason: r.reason, report: file, resumeSource, pages: r.pages.map((p) => p.step), needsYou: r.needsYou || [], review: r.review || [], aiChoices: r.aiChoices || [], missingFacts: r.missingFacts || [] };
-  if (!values.headless && !['submitted', 'account_issue'].includes(r.status)) {
+  // An Auto batch moves on by itself: a job that needs you is recorded as such and its window closed (Workday keeps the
+  // draft). Manual, and the Fill button, leave the window open so you can finish it there.
+  const autoBatch = values.submit && !!values['application-id'];
+  if (autoBatch && r.status !== 'submitted') say(`Needs you: ${r.reason} The window is closed; Workday keeps the draft.`);
+  if (!values.headless && !autoBatch && !['submitted', 'account_issue'].includes(r.status)) {
     console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
     // Optional choices left blank (no option said the saved answer) are named, so they're looked at before Submit.
     const blank = (r.review || []).filter((v) => !v.required).map((v) => v.question.slice(0, 50));
@@ -283,12 +307,16 @@ async function fill() {
     const checkThese = status.length ? ` Check these answers the AI worded for you: ${status.slice(0, 3).map((c) => `${c.question.slice(0, 40)} = ${c.chose.slice(0, 40)}`).join('; ')}.` : '';
     progress({ state: 'waiting', ...final, message: r.status === 'ready' ? `Filled to Review.${look}${checkThese} Check it and click Submit in the filler window, or close the window to leave it.` : `Needs you: ${r.reason}` });
     // Watch the window: a confirmation page means you submitted it; a closed window means you left it.
+    // Every way out clears both timers: a timer left running keeps this process alive, and the server then refuses
+    // every later job as "already filling a job".
     const submitted = await new Promise((done) => {
-      const end = setTimeout(() => done(false), 30 * 60_000);
-      ctx.on('close', () => { clearTimeout(end); done(false); });
-      const watch = setInterval(async () => {
+      let watch = null;
+      const finish = (sent) => { clearInterval(watch); clearTimeout(end); done(sent); };
+      const end = setTimeout(() => finish(false), 30 * 60_000);
+      ctx.on('close', () => finish(false));
+      watch = setInterval(async () => {
         const body = await page.evaluate(() => document.body.innerText).catch(() => '');
-        if (DONE.test(body)) { clearInterval(watch); clearTimeout(end); done(true); }
+        if (DONE.test(body)) finish(true);
       }, 2000);
     });
     if (submitted) Object.assign(final, { status: 'submitted', reason: 'You submitted it in the filler window.' });
@@ -300,7 +328,8 @@ async function fill() {
 
 async function main() {
   if (command === 'fill') return fill();
-  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X]');
+  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X] [--application-id N]');
 }
 
-main().catch((e) => { console.error(e.message); progress({ state: 'done', status: 'failed', reason: e.message, message: e.message }); process.exit(1); });
+// Once the run has said it's done, the process ends, whatever handles are still open (Gmail, timers).
+main().then(() => process.exit(0), (e) => { console.error(e.message); progress({ state: 'done', status: 'failed', reason: e.message, message: e.message }); process.exit(1); });

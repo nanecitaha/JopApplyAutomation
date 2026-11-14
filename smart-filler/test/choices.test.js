@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M, bankAnswer, degreeNames } from '../src/answers.js';
 import { fillApplication } from '../src/engine.js';
-import { countryNamed, postingCountry, resolveChoice, statusFacts, statusScope, vetChoiceClaims, vetRepair } from '../src/recovery.js';
+import { countryNamed, isOptOut, postingCountry, resolveChoice, statusFacts, statusScope, vetChoiceClaims, vetRepair } from '../src/recovery.js';
 import { stepPage, startMock } from '../mock/mock-workday.js';
 
 let browser;
@@ -503,7 +503,7 @@ test('the claim check: what passes and what stops', () => {
 
 test('a blocked Sidley-style disclosure uses AI only to interpret a saved opt-out', async () => {
   const q = 'Race/Ethnicity (select all that apply):';
-  const decline = 'Wish not to answer (United States of America)';
+  const decline = 'Opt out (United States of America)'; // a wording only the AI interprets
   const identity = 'White (United States of America)';
   const html = `<fieldset><legend>${q} *</legend>
     <input id="identity" type="checkbox" aria-required="true"><label for="identity">${identity}</label>
@@ -632,4 +632,53 @@ test('a role-relative question: the saved U.S. answer is used only when the post
   assert.equal(statusScope(q, ['Yes', 'No'], 'Senior Engineer. Join us.').ok, false, '"us" is not the United States');
   assert.deepEqual([postingCountry('Remote - US'), postingCountry('London, UK'), postingCountry('')], ['us', 'UK', '']);
   assert.deepEqual([countryNamed('work in the United States').kind, countryNamed('work in Germany').kind, countryNamed('in the country of hire').kind, countryNamed('authorized to work').kind], ['us', 'other', 'role', '']);
+});
+
+// Arch and MasterCorp (Nov 12): a required "Hispanic or Latino?" with only Yes and No. The owner's rule: decline when
+// the site offers that, otherwise "No". The second choice is saved with the answer (fallback), never guessed.
+test('a protected question takes the saved decline when offered, else only the owner-saved fallback', () => {
+  const q = 'Please indicate if you are Hispanic or Latino?';
+  const hints = ['decline', 'prefer not', 'not wish'];
+  assert.equal(pick(['Yes', 'No', 'I decline to self-identify'], 'Decline To Self Identify', q, { hints, fallback: 'No' }), 'I decline to self-identify');
+  assert.equal(pick(['Yes', 'No'], 'Decline To Self Identify', q, { hints, fallback: 'No' }), 'No');
+  assert.equal(resolveChoice(['Yes', 'No'], 'Decline To Self Identify', { question: q }, { fallback: 'No' }).via, 'fallback');
+  // Without a saved fallback nothing is chosen, and alternates still never apply to a protected question.
+  assert.equal(pick(['Yes', 'No'], 'Decline To Self Identify', q, { hints }), null);
+  assert.equal(pick(['Yes', 'No'], 'Decline To Self Identify', q, { alternates: ['No'] }), null);
+});
+
+test('a required Yes/No Hispanic question is filled with the saved fallback and the run moves on', async () => {
+  const b = bank();
+  b.hispanic = { ...b.hispanic, answer: 'Decline To Self Identify', fallback: 'No' };
+  assert.equal(bankAnswer({ question: 'Please indicate if you are Hispanic or Latino?', kind: 'radio', options: ['Yes', 'No'] }, b).fallback, 'No');
+  const { r, seen } = await run(radios('hisp', 'Please indicate if you are Hispanic or Latino?', ['Yes', 'No']), { bank: b });
+  assert.equal(r.status, 'ready', `${r.reason} ${JSON.stringify(r.review)}`);
+  assert.deepEqual(seen.sent, { hisp: 'No' });
+});
+
+// Nasdaq (Nov 13): Workday's EEO options end in "(United States of America)", and the declines are worded
+// "I elect not to self-identify." and "Wish to not disclose".
+test('elect-not-to and wish-to-not declines are the same decline, display endings aside', () => {
+  assert.equal(pick(['Asian (Not Hispanic or Latino) (United States of America)', 'I do not wish to answer. (United States of America)'],
+    'I elect not to self-identify.', 'Race/Ethnicity:'), 'I do not wish to answer. (United States of America)');
+  assert.equal(pick(['Female', 'Male', 'Non Binary', 'Wish to not disclose'], 'Decline To Self Identify', 'Gender:'), 'Wish to not disclose');
+  assert.equal(pick(['Yes', 'No'], 'I elect not to self-identify.', 'Race/Ethnicity:'), null);
+});
+
+// Rockwell, Kansas, Beckett (Nov 13): "the country to which you have applied" on U.S. jobs whose Workday page shows
+// only "Remote - Texas". The app's own record knows the job is in the U.S.; it counts unless the posting names another.
+test('the app\'s U.S. job record answers "the country of this job", unless the posting names another country', () => {
+  const q = 'Are you eligible to work in the country to which you have applied?';
+  assert.equal(statusScope(q, ['Yes', 'No'], 'locations Remote - Texas').ok, false);
+  assert.equal(statusScope(q, ['Yes', 'No'], 'locations Remote - Texas', 'us').ok, true);
+  assert.equal(statusScope(q, ['Yes', 'No'], 'This role is based in Toronto, Canada.', 'us').ok, false);
+  assert.equal(statusScope('Are you eligible to work in Canada?', ['Yes', 'No'], '', 'us').ok, false);
+});
+
+// Surescripts (Nov 13): "Prefer not to identify" saved, "(I don't wish to declare)" offered. Any whole refusal to
+// answer is a decline; an answer that only starts like one is not.
+test('any whole refusal to answer is a decline, and nothing else is', () => {
+  assert.equal(pick(['(I don\u2019t wish to declare)', 'Female', 'Male'], 'Prefer not to identify', 'Please select your Gender:'), '(I don\u2019t wish to declare)');
+  assert.equal(pick(['(I do not wish to answer.) (United States of America)', 'White (United States of America)'], 'I elect not to self-identify.', 'Race/Ethnicity'), '(I do not wish to answer.) (United States of America)');
+  for (const no of ['Male', 'White', 'I prefer not to relocate', 'Yes', 'No', 'I do not wish to work weekends']) assert.equal(isOptOut(no), false, no);
 });

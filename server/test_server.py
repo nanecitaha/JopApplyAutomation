@@ -390,17 +390,22 @@ class Answers(Base):
         with mock.patch.object(ai, 'client_factory', lambda: client):
             return ai.answer_questions(self.conn, questions, RESUME, 'jd'), client
 
-    def test_what_the_first_model_leaves_unknown_gets_one_try_on_the_stronger_model(self):
-        client = fake_client(answers_reply(('1', 'answered', 'I build .NET services.'), ('2', 'unknown', '')), answers_reply(('2', 'answered', 'No')))
+    def test_only_haiku_is_called_and_unknowns_are_not_retried(self):
+        store.set_setting(self.conn, 'ai_model', 'claude-sonnet-5-5')  # an old saved choice is ignored
+        client = fake_client(answers_reply(('1', 'answered', 'I build .NET services.'), ('2', 'unknown', '')))
         with mock.patch.object(ai, 'client_factory', lambda: client):
             r = ai.answer_questions(self.conn, [{'id': '1', 'question': 'Describe your backend experience', 'kind': 'text'},
                                                 {'id': '2', 'question': 'Still Student?', 'kind': 'check1'}], RESUME, 'jd')
-        self.assertEqual((r['1']['answer'], r['2']['answer']), ('I build .NET services.', 'No'))
-        second = client.messages.create.call_args_list[1].kwargs
-        self.assertEqual(second['model'], ai.RETRY_MODEL)
-        self.assertNotIn('backend experience', second['messages'][0]['content'])  # only the unanswered one is sent again
-        models = [row[0] for row in self.conn.execute('SELECT model FROM ai_usage ORDER BY id')]
-        self.assertEqual(models, [store.get_settings(self.conn)['ai_model'], ai.RETRY_MODEL])
+        self.assertEqual((r['1']['answer'], r['2']['status']), ('I build .NET services.', 'unknown'))
+        self.assertEqual(client.messages.create.call_count, 1)
+        self.assertEqual(client.messages.create.call_args.kwargs['model'], 'claude-haiku-5-5')
+        self.assertEqual([row[0] for row in self.conn.execute('SELECT model FROM ai_usage')], ['claude-haiku-5-5'])
+
+    def test_a_caller_asking_for_another_model_still_gets_haiku(self):
+        client = fake_client(reply('ok'))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            ai.call_model(self.conn, 'test', 'sys', 'user', 10, 'low', model='claude-opus-5-5')
+        self.assertEqual(client.messages.create.call_args.kwargs['model'], 'claude-haiku-5-5')
 
     def test_the_rules_ask_for_inference_and_favorable_opinions(self):
         self.assertIn('not a student', ai.SYSTEM_TEMPLATE)
@@ -648,12 +653,83 @@ setTimeout(() => fs.writeFileSync(file, JSON.stringify({ state: 'done', status: 
             self.assertTrue(start['ok'], start)
             busy = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/2'}).get_json()
             self.assertFalse(busy['ok'])  # one run at a time: one browser profile
+            self.assertTrue(busy['busy'])  # the panel puts the job back instead of marking it Needs you
             for _ in range(50):
                 s = self.web.get(f"/smart-fill/{start['id']}").get_json()
                 if s.get('state') == 'done':
                     break
                 time.sleep(0.1)
             self.assertEqual((s['state'], s['status'], s['url']), ('done', 'submitted', 'https://acme.wd5.myworkdayjobs.com/job/1'))
+
+    def stubborn_filler(self, writes_done):
+        """A filler that ignores a polite stop, and optionally says it's done but never exits (a leftover timer)."""
+        fake = os.path.join(TMP, 'stubborn-filler.js')
+        with open(fake, 'w') as f:
+            f.write("""const fs = require('fs'); const a = process.argv; const file = a[a.indexOf('--status-file') + 1];
+process.on('SIGTERM', () => {});
+fs.writeFileSync(file, JSON.stringify(%s));
+setInterval(() => {}, 1000);""" % ("{ state: 'done', status: 'needs_human', reason: 'Window closed.' }" if writes_done else "{ state: 'running', message: 'Filling' }"))
+        return fake
+
+    def test_stop_ends_a_filler_that_ignores_it(self):
+        with mock.patch.object(server, 'SMART_CLI', self.stubborn_filler(False)), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')):
+            start = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/4'}).get_json()
+            time.sleep(0.5)  # let it install its handler
+            self.web.post(f"/smart-fill/{start['id']}/stop", json={})
+            self.assertIsNotNone(server.smart_runs[start['id']].poll())
+            self.assertTrue(self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/5'}).get_json()['ok'])
+            server.end_run(server.smart_runs[server.smart_running()])
+
+    def test_a_filler_stuck_after_saying_done_does_not_block_the_next_job(self):
+        with mock.patch.object(server, 'SMART_CLI', self.stubborn_filler(True)), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')), \
+                mock.patch.object(server, 'DONE_GRACE_S', 0.5):
+            start = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/6'}).get_json()
+            time.sleep(0.3)
+            self.assertTrue(self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/7'}).get_json()['busy'])  # still in its grace time
+            time.sleep(1)
+            second = self.web.post('/smart-fill/start', json={'url': 'https://acme.wd5.myworkdayjobs.com/job/7'}).get_json()
+            self.assertTrue(second['ok'], second)
+            self.assertIsNotNone(server.smart_runs[start['id']].poll())
+            server.end_run(server.smart_runs[second['id']])
+
+    def started_with(self, body):
+        """The arguments the filler was started with, for one /smart-fill/start request."""
+        fake = os.path.join(TMP, 'args-filler.js')
+        with open(fake, 'w') as f:
+            f.write("""const fs = require('fs'); const a = process.argv; const file = a[a.indexOf('--status-file') + 1];
+fs.writeFileSync(file, JSON.stringify({ state: 'done', status: 'ready', args: a.slice(2) }));""")
+        with mock.patch.object(server, 'SMART_CLI', fake), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')):
+            start = self.web.post('/smart-fill/start', json=body).get_json()
+            self.assertTrue(start['ok'], start)
+            server.smart_runs[start['id']].wait(10)
+            return self.web.get(f"/smart-fill/{start['id']}").get_json()['args']
+
+    def batch_job(self, n, mode):
+        url = add_job(self.conn, n, ats='workday')
+        self.conn.execute('UPDATE jobs SET apply_url = ? WHERE url = ?', (f'https://acme.wd5.myworkdayjobs.com/careers/job/X_R{n}', url))
+        self.conn.commit()
+        run = self.web.post('/batch/start', json={'count': 1, 'mode': mode}).get_json()
+        return self.web.post('/batch/next', json={'runId': run['runId'], 'mode': mode}).get_json()
+
+    def test_only_an_auto_batch_job_is_submitted_by_the_filler(self):
+        job = self.batch_job(1, 'auto')
+        args = self.started_with({'url': job['applyUrl'], 'applicationId': job['applicationId']})
+        self.assertIn('--submit', args)
+        self.assertEqual(args[args.index('--application-id') + 1], str(job['applicationId']))
+
+    def test_a_manual_batch_job_and_the_fill_button_stop_at_review(self):
+        job = self.batch_job(2, 'manual')
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': job['applicationId']}))
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl']}))  # the Fill button sends no id
+
+    def test_auto_submit_needs_that_job_still_in_progress_at_its_own_address(self):
+        job = self.batch_job(3, 'auto')
+        self.assertNotIn('--submit', self.started_with({'url': 'https://other.wd5.myworkdayjobs.com/careers/job/X_R9', 'applicationId': job['applicationId']}))
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': str(job['applicationId'])}))
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': True}))
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': job['applicationId'] + 99}))
+        self.web.post(f"/applications/{job['applicationId']}/finish", json={'outcome': 'needs_human', 'reason': 'x'})
+        self.assertNotIn('--submit', self.started_with({'url': job['applyUrl'], 'applicationId': job['applicationId']}))
 
     def test_a_run_that_dies_is_reported_as_failed(self):
         fake = os.path.join(TMP, 'dead-filler.js')
@@ -715,6 +791,34 @@ class ResumeLocation(unittest.TestCase):
 
 
 class JobLocationRoute(Base):
+    def test_an_ai_answer_never_claims_residence_other_than_this_applications_location(self):
+        # Hasbro: the form said Renton, WA (the hybrid job's city), and the AI wrote "I am a California resident".
+        hybrid = add_job(self.conn, 1)
+        self.conn.execute("UPDATE jobs SET workplace = 'hybrid', location = 'Renton, Washington' WHERE url = ?", (hybrid,))
+        remote = add_job(self.conn, 2)
+        self.conn.execute("UPDATE jobs SET workplace = 'remote', location = 'Remote, USA' WHERE url = ?", (remote,))
+        self.conn.commit()
+        server.HOME_LOCATION = 'Irvine, CA'
+        notes = []
+        def fake_answers(conn, questions, resume, jd, job_url=None, style='', location_note=''):
+            notes.append(location_note)
+            return {'1': {'status': 'answered', 'answer': 'I am a California resident. I agree to the Applicant Privacy Notice.'},
+                    '2': {'status': 'answered', 'answer': 'Yes'}}
+        questions = [{'id': '1', 'question': 'If you are a California resident, please review our privacy notice.', 'kind': 'text'},
+                     {'id': '2', 'question': 'Are you willing to work onsite?', 'kind': 'text'}]
+        with mock.patch.object(ai, 'answer_questions', fake_answers), mock.patch.object(ai, 'read_resume_text', lambda _: RESUME):
+            here = self.web.post('/ai/answer', json={'url': hybrid, 'questions': questions}).get_json()['answers']
+            home = self.web.post('/ai/answer', json={'url': remote, 'questions': questions}).get_json()['answers']
+        self.assertEqual(here['1']['status'], 'unknown')
+        self.assertEqual(here['1']['answer'], '')
+        self.assertIn('Renton, WA', here['1']['reason'])
+        self.assertEqual(here['2'], {'status': 'answered', 'answer': 'Yes'})
+        self.assertIn('you live in Renton, WA', notes[0])
+        self.assertIn('residency', notes[0])
+        # A remote job keeps your home, Irvine, CA: the same answer is true there.
+        self.assertEqual(home['1']['status'], 'answered')
+        self.assertEqual(notes[1], '')
+
     def test_in_person_jobs_give_the_form_the_resume_city_and_remote_jobs_give_nothing(self):
         hybrid = add_job(self.conn, 1)
         self.conn.execute("UPDATE jobs SET workplace = 'hybrid', location = 'Tysons, Virginia' WHERE url = ?", (hybrid,))
@@ -747,7 +851,7 @@ class SavedAiAnswers(Base):
 
     def test_a_retry_of_the_same_job_reuses_the_answers_without_paying(self):
         first, client = self.ask(self.Q, ('1', 'answered', 'I build .NET services.'), ('2', 'unknown', ''))
-        self.assertEqual(client.messages.create.call_count, 2)  # the unknown one got a second try on the stronger model
+        self.assertEqual(client.messages.create.call_count, 1)  # Haiku only: no second try on a bigger model
         again, client = self.ask([dict(q, id='f' + q['id']) for q in self.Q])  # new field ids after a reload
         client.messages.create.assert_not_called()
         self.assertEqual(again['f1'], {'status': 'answered', 'answer': 'I build .NET services.', 'reason': None, 'reused': True})
@@ -854,3 +958,68 @@ class SavedResumes(Base):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CoverLetter(Base):
+    """One cover letter for every job, served to the fillers; a .docx is turned into a PDF once."""
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.mkdtemp()
+        self.made = 0
+
+        def fake_soffice(args, **kwargs):  # stands in for LibreOffice: writes the PDF into --outdir
+            self.made += 1
+            out = args[args.index('--outdir') + 1]
+            src = args[args.index('--convert-to') + 2]
+            with open(os.path.join(out, os.path.splitext(os.path.basename(src))[0] + '.pdf'), 'wb') as f:
+                f.write(b'%PDF-1.4 cover')
+        for patch in (mock.patch.object(server, 'OUTPUT_DIR', os.path.join(self.dir, 'out')),
+                      mock.patch.object(server.subprocess, 'run', fake_soffice)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def use(self, *names):
+        paths = [os.path.join(self.dir, n) for n in names]
+        patch = mock.patch.object(server, 'COVER_LETTER_PATHS', paths)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return paths
+
+    def test_no_cover_letter_says_where_to_put_it(self):
+        self.use('cover-letter.pdf', 'cover-letter.docx')
+        r = self.web.get('/cover-letter')
+        self.assertEqual(r.status_code, 404)
+        self.assertIn('private/cover-letter.pdf', r.get_json()['message'])
+
+    def test_a_pdf_is_sent_as_it_is_named_after_the_resume(self):
+        pdf, _ = self.use('cover-letter.pdf', 'cover-letter.docx')
+        with open(pdf, 'wb') as f:
+            f.write(b'%PDF-1.4 mine')
+        r = self.web.get('/cover-letter')
+        self.assertEqual((r.status_code, r.data), (200, b'%PDF-1.4 mine'))
+        self.assertIn('R_Cover_Letter.pdf', r.headers['Content-Disposition'])
+        self.assertEqual(self.made, 0)
+
+    def test_a_docx_is_turned_into_a_pdf_once(self):
+        _, docx = self.use('cover-letter.pdf', 'cover-letter.docx')
+        with open(docx, 'wb') as f:
+            f.write(b'docx')
+        for _ in range(2):
+            r = self.web.get('/cover-letter')
+            self.assertEqual((r.status_code, r.data), (200, b'%PDF-1.4 cover'))
+        self.assertEqual(self.made, 1)
+
+
+class JobRegionForFiller(Base):
+    def test_a_us_job_tells_the_filler_its_region(self):
+        url = add_job(self.conn, 1)
+        self.conn.execute("UPDATE jobs SET region = 'us' WHERE url = ?", (url,))
+        self.conn.commit()
+        seen = {}
+        class Fake:
+            def __init__(self, args, **kw): seen['args'] = args
+            def poll(self): return None
+        self.addCleanup(server.smart_runs.clear)
+        with mock.patch.object(server.subprocess, 'Popen', Fake), mock.patch.object(server, 'SMART_DIR', os.path.join(TMP, 'runs')):
+            self.web.post('/smart-fill/start', json={'url': url})
+        self.assertEqual(seen['args'][seen['args'].index('--job-region') + 1], 'us')

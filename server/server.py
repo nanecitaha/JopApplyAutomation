@@ -12,7 +12,8 @@ from docx.shared import Pt, RGBColor
 
 import ai
 import store
-from resume_location import job_location
+from platform_tools import find_libreoffice
+from resume_location import job_location, residency_conflict
 
 app = Flask(__name__)
 # The server holds your answers and can start applications, so only the filler extension may call it from a browser.
@@ -51,6 +52,9 @@ PLACEHOLDER = config.get("placeholder", "{{JOB_DETAILS}}")
 FONT_SIZE = config.get("font_size_pt", 11)
 FONT_COLOR = config.get("font_color_hex", "000000")
 FILE_NAME = config.get("file_name", "Resume.docx")
+# One cover letter for every job (it isn't tailored). config cover_letter_path, else private/cover-letter.pdf or .docx.
+COVER_LETTER_PATHS = [project_path(p) for p in ([config["cover_letter_path"]] if config.get("cover_letter_path")
+                      else ["private/cover-letter.pdf", "private/cover-letter.docx"])]
 # Where you live, for remote-only jobs. In-person jobs put their own city in the template's {{LOCATION}} instead.
 LOCATION_PLACEHOLDER = config.get("location_placeholder", "{{LOCATION}}")
 HOME_LOCATION = config.get("home_location", "")
@@ -140,6 +144,9 @@ def fill_location(doc, value):
             replace_keeping_style(paragraph, LOCATION_PLACEHOLDER, value)
 
 def copy_to_clipboard(text):
+    if os.name == 'nt':
+        subprocess.run(['clip.exe'], input=text.encode('utf-16'), check=False)
+        return
     process = subprocess.Popen('pbcopy', env={'LANG': 'en_US.UTF-8'}, stdin=subprocess.PIPE)
     process.communicate(text.encode('utf-8'))
 
@@ -178,8 +185,10 @@ def generate_doc():
     doc.save(temp_docx_path)
 
     # 5. Convert to PDF using LibreOffice (Headless Mode)
-    libreoffice_path = '/Applications/LibreOffice.app/Contents/MacOS/soffice'
+    libreoffice_path = find_libreoffice()
     try:
+        if not libreoffice_path:
+            raise FileNotFoundError('LibreOffice was not found.')
         subprocess.run([
             libreoffice_path, 
             '--headless', 
@@ -269,8 +278,16 @@ def ai_answer():
     jd = (job['description'] if job else '') or data.get('jd', '')
     try:
         place = job_location(job, HOME_LOCATION)
-        location_note = f"For this job, give your location as {place['location']} (it's what this job's resume shows)." if place['inPerson'] else ''
+        location_note = (f"For this application you live in {place['location']}: it's what this job's resume and form show. "
+                         f"Use it for every question about where you live, reside or are based, state residency included; "
+                         f"the resume's other address does not apply.") if place['inPerson'] else ''
         answers = ai.answer_questions(conn, questions, ai.read_resume_text(BACKUP_RESUME), jd, job_url=job['url'] if job else None, style=ai.read_style(STYLE_PATH), location_note=location_note)
+        # Never a claim to live somewhere other than this application's location ("I am a California resident" on a
+        # form that says Renton, WA): the question is left for you.
+        for qid, result in list(answers.items()):
+            other = result.get('status') == 'answered' and residency_conflict(result.get('answer'), place['location'])
+            if other:
+                answers[qid] = {'status': 'unknown', 'answer': '', 'reason': f"It said you live in {other}, but this application gives your location as {place['location']}."}
     except ai.AiUnavailable as e:
         return jsonify({"ok": False, "message": str(e), "answers": {}})
     return jsonify({"ok": True, "answers": answers})
@@ -295,7 +312,7 @@ def job_check():
 def spend():
     conn = db()
     settings = store.get_settings(conn)
-    return jsonify({"spent": round(store.spent(conn), 4), "limit": settings['spend_limit_usd'], "model": settings['ai_model']})
+    return jsonify({"spent": round(store.spent(conn), 4), "limit": settings['spend_limit_usd'], "model": ai.ONLY_MODEL})
 
 # The filler's answer bank lives in the database; the extension keeps a copy for matching.
 @app.route('/bank', methods=['GET'])
@@ -434,6 +451,42 @@ def tailor():
         return send_resume(pdf, os.path.basename(pdf), 'tailored', '', data, shown_location)
     return send_backup(data, job_url, company, role, jd, 'The tailored PDF was not created.')
 
+def cover_letter_pdf():
+    """The cover letter as a file to attach: a PDF as it is, a .docx turned into a PDF once (and again when it
+    changes). Returns (path, name) or (None, reason)."""
+    source = next((p for p in COVER_LETTER_PATHS if os.path.isfile(p)), None)
+    if not source:
+        return None, 'No cover letter is set up. Save it as private/cover-letter.pdf (or .docx), or set cover_letter_path in private/config.json.'
+    base = os.path.splitext(FILE_NAME)[0]
+    name = (re.sub(r'resume|cv', 'Cover_Letter', base, flags=re.I) if re.search(r'resume|cv', base, re.I) else base + '_Cover_Letter') + '.pdf'
+    if source.lower().endswith('.pdf'):
+        return source, name
+    out_dir = os.path.join(OUTPUT_DIR, '_cover-letter')
+    pdf = os.path.join(out_dir, os.path.splitext(os.path.basename(source))[0] + '.pdf')
+    if not (os.path.isfile(pdf) and os.path.getmtime(pdf) >= os.path.getmtime(source)):
+        os.makedirs(out_dir, exist_ok=True)
+        try:
+            soffice = find_libreoffice()
+            if not soffice:
+                raise FileNotFoundError('LibreOffice was not found')
+            subprocess.run([soffice, '--headless', '--convert-to', 'pdf', source, '--outdir', out_dir], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        except Exception as e:
+            print(f"Cover letter PDF conversion failed: {e}")
+    if os.path.isfile(pdf):
+        return pdf, name
+    return source, os.path.splitext(name)[0] + '.docx'  # the original, if it couldn't be turned into a PDF
+
+
+# For the filler: the cover letter, the same file for every job.
+@app.route('/cover-letter', methods=['GET'])
+def cover_letter():
+    path, name = cover_letter_pdf()
+    if not path:
+        return jsonify({"status": "none", "message": name}), 404
+    return send_file(path, as_attachment=True, download_name=name)
+
+
 @app.route('/test', methods=['GET'])
 def test():
     return jsonify({"status": "success"})
@@ -465,13 +518,51 @@ def node_path():
     return None
 
 
+DONE_GRACE_S = 15  # a run that said it's done has this long to exit before it's stopped
+
+
+def finished_but_alive(run_id):
+    """A filler that wrote its final status a while ago but is still running is stuck, not busy."""
+    path = os.path.join(SMART_DIR, f'{run_id}.json')
+    try:
+        with open(path) as f:
+            done = json.load(f).get('state') == 'done'
+        return done and time.time() - os.path.getmtime(path) > DONE_GRACE_S
+    except (OSError, ValueError):
+        return False
+
+
+def end_run(proc):
+    """Ask a filler to stop, and make it stop if it doesn't."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(5)
+
+
 def smart_running():
+    for rid, p in smart_runs.items():
+        if p.poll() is None and finished_but_alive(rid):
+            end_run(p)
     return next((rid for rid, p in smart_runs.items() if p.poll() is None), None)
 
 
 @app.route('/filler-for', methods=['POST'])
 def which_filler():
     return jsonify({"filler": filler_for((request.json or {}).get('url', ''))})
+
+
+def auto_submit_allowed(application_id, url):
+    if isinstance(application_id, bool) or not isinstance(application_id, int):
+        return False
+    row = db().execute("""SELECT a.mode, a.status, a.apply_url, j.ats FROM applications a JOIN jobs j ON j.url = a.job_url
+                          WHERE a.id = ?""", (application_id,)).fetchone()
+    return bool(row) and row['mode'] == 'auto' and row['status'] == 'in_progress' \
+        and url in (row['apply_url'], store.form_url(row['ats'], row['apply_url']))
 
 
 @app.route('/smart-fill/start', methods=['POST'])
@@ -482,7 +573,7 @@ def smart_fill_start():
         return jsonify({"ok": False, "message": "No job address to fill."})
     busy = smart_running()
     if busy:
-        return jsonify({"ok": False, "message": "The page-by-page filler is already filling a job. Finish or close that window first."})
+        return jsonify({"ok": False, "busy": True, "message": "The page-by-page filler is already filling a job. Finish or close that window first."})
     node = node_path()
     if not node:
         return jsonify({"ok": False, "message": "Node.js was not found, so the page-by-page filler can't run."})
@@ -494,8 +585,16 @@ def smart_fill_start():
         args += ['--company', str(data['company'])]
     if os.environ.get('SMART_FILL_HEADLESS'):  # tests only: no window to wait on
         args.append('--headless')
+    # Submit only for a job an Auto batch is applying to right now, at that job's own address. Everything else (Manual
+    # batches, the panel's Fill button) stops at Review, and you submit in the filler's window.
+    # Where the app's own record puts this job (from its location): a question about "the country of this job" can
+    # then use the saved U.S. answers even when the page doesn't spell the country out.
+    row = db().execute('SELECT region FROM jobs WHERE url = ? OR apply_url = ? LIMIT 1', (url, url)).fetchone()
+    if row and row['region'] == 'us':
+        args += ['--job-region', 'us']
+    if auto_submit_allowed(data.get('applicationId'), url):
+        args += ['--submit', '--application-id', str(int(data['applicationId']))]
     log = open(os.path.join(SMART_DIR, f'{run_id}.log'), 'w')
-    # Fill only: the filler stops at Review and you submit in its window. Submitting for you is not offered here.
     # Same process group as the server: quitting the app (the launcher stops the whole group) also stops the filler
     # and closes its Chrome window.
     smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
@@ -529,8 +628,8 @@ def smart_fill_status(run_id):
 @app.route('/smart-fill/<run_id>/stop', methods=['POST'])
 def smart_fill_stop(run_id):
     proc = smart_runs.get(run_id)
-    if proc and proc.poll() is None:
-        proc.terminate()
+    if proc:
+        end_run(proc)
     return jsonify({"ok": True})
 
 

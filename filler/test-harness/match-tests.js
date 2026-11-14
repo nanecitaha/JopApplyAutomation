@@ -31,6 +31,9 @@ const MUST = [
   ['Are you eighteen years of age or older?', 'over_18'],
   ['Please insert your LinkedIn profile link here.', 'linkedin'],
   ['What are your desired base salary expectations in your local currency?', 'salary'],
+  ['Desired Annual Pay:', 'salary'],  // MSK (Workday)
+  ['Expected yearly pay', 'salary'],
+  ['What is your target base pay?', 'salary'],
   ['When would you be available to start?', 'start_date'],
   ['Are you open to relocation for this role?', 'relocate'],
   ['Where did you hear about this opening?', 'how_heard'],
@@ -66,6 +69,7 @@ const MUST_NOT = [
   ['(Job 1) Employer Website', ['l_site_feedback', 'website']],
   ['If yes, please provide the full name of the person who referred you.', ['l_referred']],
   ['What is your target hourly rate for this contract position (in USD)?', ['salary']],
+  ['Desired hourly pay', ['salary']],
   ['Where are you previously employed? (Company Name)', ['l_former']],
   ['What is your current immigration status in the United States?', ['sponsorship']],
   ['GridUnity does not provide Visa sponsorship.', ['sponsorship']],

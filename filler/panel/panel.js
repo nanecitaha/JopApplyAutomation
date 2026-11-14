@@ -21,13 +21,24 @@ function h(tag, attrs = {}, ...kids) {
 const bg = msg => chrome.runtime.sendMessage(msg).then(r => { if (r && r.error) throw new Error(r.error); return r; });
 const status = t => { $('status').textContent = t; };
 
+// How long a page has to answer one message. A page that never answers (a frozen frame, a script stuck in a loop) must
+// not hold a batch forever: the message counts as unanswered and is recorded in `stalled`.
+const PAGE_WAIT_MS = { fill: 120000, upload: 90000, fillAi: 60000 };
+const PAGE_WAIT_DEFAULT_MS = 30000;
+let stalled = []; // { frameId, type } of messages a page never answered, since the last fillPage started
 async function sendFrame(frameId, msg) {
+  // pageTimeoutSec: tests only, to stall a page quickly.
+  const limit = settings.pageTimeoutSec ? settings.pageTimeoutSec * 1000 : PAGE_WAIT_MS[msg.type] || PAGE_WAIT_DEFAULT_MS;
+  let timer;
   try {
-    const r = await chrome.tabs.sendMessage(tabId, { ...msg, target: 'content' }, { frameId });
+    const late = new Promise(resolve => { timer = setTimeout(() => resolve(STALLED), limit); });
+    const r = await Promise.race([chrome.tabs.sendMessage(tabId, { ...msg, target: 'content' }, { frameId }), late]);
+    if (r === STALLED) { stalled.push({ frameId, type: msg.type }); return null; }
     if (r && r.error) throw new Error(r.error);
     return r;
-  } catch (e) { return null; }
+  } catch (e) { return null; } finally { clearTimeout(timer); }
 }
+const STALLED = Symbol('stalled');
 async function sendAll(msg) {
   const frames = await chrome.webNavigation.getAllFrames({ tabId }) || [{ frameId: 0 }];
   const res = await Promise.all(frames.map(async f => ({ frameId: f.frameId, res: await sendFrame(f.frameId, msg) })));
@@ -117,6 +128,7 @@ let fillOverrides = {}; // bank answers replaced for this page only, like the lo
 async function fillPage(tab) {
   ['blockers', 'resume', 'summary', 'fuzzy', 'ai', 'ask'].forEach(id => { $(id).textContent = ''; });
   items = [];
+  stalled = [];
   if (!tab || !/^https?:/.test(tab.url || '')) throw new Error('Open a job application page (http/https) first.');
   tabId = tab.id;
   currentPageUrl = tab.url;
@@ -136,6 +148,11 @@ async function fillPage(tab) {
 
   const blockers = scans.flatMap(s => s.res.blockers || []);
   const fieldCount = scans.reduce((n, s) => n + (s.res.fieldCount || 0), 0);
+  // A frame holding the form that stops answering ends this job here: nothing more is filled, and nothing is submitted.
+  const formFrames = new Set(scans.filter(s => s.res.fieldCount || s.res.resumeInput || s.res.coverInput).map(s => s.frameId));
+  const checkStalled = () => {
+    if (stalled.some(x => formFrames.has(x.frameId))) throw Object.assign(new Error('The page stopped answering while it was being filled, so nothing was submitted. Reload it and press Fill to try again.'), { stalled: true });
+  };
   const uploadFrame = scans.find(s => s.res.resumeInput);
   if (!fieldCount && !uploadFrame) blockers.push({ level: 'block', text: "No form fields found. Click the site's Apply button first, then press Fill again." });
   renderBlockers(blockers);
@@ -145,6 +162,10 @@ async function fillPage(tab) {
   let resume = { attempted: false };
   if (uploadFrame && settings.resumeMode !== 'off' && !blocked) resume = await doResume(uploadFrame.frameId);
   else if (settings.resumeMode !== 'off' && fieldCount && !uploadFrame) $('resume').append(h('div', { class: 'muted' }, 'No resume upload field on this page.'));
+  checkStalled();
+  const coverFrame = scans.find(s => s.res.coverInput);
+  if (coverFrame && !blocked) await doCoverLetter(coverFrame.frameId);
+  checkStalled();
 
   status('Filling fields…');
   // An in-person job's resume shows that job's city; the form's location questions must say the same.
@@ -152,7 +173,9 @@ async function fillPage(tab) {
   fillOverrides = place && place.inPerson && place.formLocation ? { location: place.formLocation } : {};
   const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides });
   items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
+  checkStalled();
   await fillAgainIfNeeded();
+  checkStalled();
   // Before paying for AI answers: a form this person can't qualify for gets skipped in a batch.
   if (currentJob) {
     const check = await jobApi('/job-check', { questions: items.map(i => i.question) });
@@ -162,6 +185,7 @@ async function fillPage(tab) {
     await askAi();
     // An answer can reveal a follow-up question, so look once more.
     if (await fillAgainIfNeeded()) await askAi();
+    checkStalled();
   }
   renderResults();
   refreshSpend();
@@ -280,6 +304,30 @@ async function doResume(frameId) {
   } catch (e) {
     box.append(h('div', { class: 'blocker' }, `Resume: ${e.message} Attach it manually.`));
     return { attempted: true, ok: false, source: null };
+  }
+}
+
+// The same cover letter for every job, from the app (GET /cover-letter), into the page's cover letter box.
+async function doCoverLetter(frameId) {
+  const box = $('resume');
+  try {
+    status('Attaching the cover letter…');
+    const base = settings.tailorUrl.replace(/\/+$/, '');
+    let res;
+    try { res = await fetch(base + '/cover-letter'); } catch (e) { throw new Error(`The app isn't reachable at ${base}.`); }
+    if (res.status === 404) {
+      const body = await res.json().catch(() => ({}));
+      box.append(h('div', { class: 'blocker warn' }, `⚠ Cover letter: ${body.message || 'none is set up.'}`));
+      return { attempted: true, ok: false };
+    }
+    if (!res.ok) throw new Error(`The app returned HTTP ${res.status}.`);
+    const file = await blobToFile(await res.blob(), nameFromDisposition(res) || 'Cover_Letter.pdf');
+    const up = await sendFrame(frameId, { type: 'upload', file, slot: 'cover' });
+    box.append(h('div', { class: up && up.ok ? 'ok' : 'blocker' }, up ? `Cover letter: ${up.detail}` : 'Cover letter upload failed: attach it manually.'));
+    return { attempted: true, ok: !!(up && up.ok) };
+  } catch (e) {
+    box.append(h('div', { class: 'blocker' }, `Cover letter: ${e.message} Attach it manually.`));
+    return { attempted: true, ok: false };
   }
 }
 
@@ -535,8 +583,9 @@ async function markApplied() {
 
 // ---------- adapters: which filler a site gets ----------
 // Most application forms are one page and are filled here, in your tab. Multi-page sites that need an account
-// (Workday) go to the page-by-page filler, which the server runs in its own Chrome window. It stops at Review: you
-// check it and click Submit in that window, and this panel sees the result.
+// (Workday) go to the page-by-page filler, which the server runs in its own Chrome window. In an Auto batch it
+// submits once nothing on Review blocks it; otherwise it stops at Review: you check it and click Submit in that
+// window, and this panel sees the result.
 const ADAPTERS = [
   { name: 'Page-by-page filler', hosts: /\.(myworkdayjobs|myworkdaysite)\.com$/i, apply: applyWithSmartFiller },
 ];
@@ -550,7 +599,21 @@ const SMART_OUTCOME = { submitted: 'applied', closed: 'closed', skipped: 'skippe
 
 // Runs the page-by-page filler on one job and waits for it. Returns { outcome, reason, submitted }.
 async function applyWithSmartFiller(job) {
-  const start = await jobApi('/smart-fill/start', { url: job.applyUrl, company: job.company || '' });
+  // A batch job carries its application id: in an Auto batch the server lets the filler submit it. Without one (the
+  // Fill button) it stops at Review.
+  const body = { url: job.applyUrl, company: job.company || '', ...(job.applicationId ? { applicationId: job.applicationId } : {}) };
+  let start = await jobApi('/smart-fill/start', body);
+  // The last run may still be closing its window (after Skip, say): give it a moment rather than failing this job.
+  for (let i = 0; i < 10 && start.busy; i++) {
+    await sleep(2000);
+    start = await jobApi('/smart-fill/start', body);
+  }
+  if (start.busy && batch) {
+    // Still busy: this job was never tried, so it goes back in the queue and the batch stops.
+    batch.stop = true;
+    batchMsg('The page-by-page filler is still busy with an earlier job. Close its window, then start the batch again.');
+    return { outcome: 'stopped' };
+  }
   if (!start.ok) return { outcome: 'needs_human', reason: start.message || 'The page-by-page filler could not start.' };
   const say = t => (batch ? batchMsg : status)(t);
   manualChoice = null;
@@ -628,6 +691,8 @@ async function batchLoop() {
     } else {
       const tab = await openAndWait(batch.tabId, job.applyUrl);
       outcome = await applyToCurrent(tab);
+      // A frozen page can't load the next job either: carry on in a new tab, and leave that one for you to look at.
+      if (outcome.stalled) batch.tabId = (await chrome.tabs.create({ url: 'about:blank', active: true })).id;
     }
     if (outcome.outcome === 'stopped') continue; // never sent: stopping the batch puts it back in the queue
     await jobApi(`/applications/${job.applicationId}/finish`, { outcome: outcome.outcome, reason: outcome.reason, answers: batch.answers || [], resumeSource: batch.resumeSource });
@@ -664,7 +729,7 @@ async function formState() {
 async function applyToCurrent(tab) {
   let result;
   try { result = await fillPage(tab); }
-  catch (e) { return { outcome: 'needs_human', reason: e.message }; }
+  catch (e) { return { outcome: 'needs_human', reason: e.message, stalled: !!e.stalled }; }
   batch.resumeSource = result.resume.source;
   batch.answers = await formState();
 

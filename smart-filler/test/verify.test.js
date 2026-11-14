@@ -89,7 +89,7 @@ test('a resume the site refuses counts as failed, with the site\'s reason', asyn
 test('a value the site swaps for another (Springfield to Wrongville) fails and stops the run before Next', async () => {
   const { r, rows, values } = await fill(`<label for=city>City</label><input id=city>
     <script>document.getElementById('city').addEventListener('blur', (e) => setTimeout(() => { e.target.value = 'Wrongville'; }, 50));</script>`);
-  assert.equal(values.city, 'Wrongville');
+  assert.equal(values.city, '', 'the wrong value is cleared before the run stops');
   assert.equal(row(rows, 'City').status, 'failed');
   assert.equal(r.status, 'needs_human');
   assert.match(r.reason, /City \(shows "Wrongville"\)/);
@@ -257,4 +257,25 @@ test('after the run stops at Review, the person\'s own Submit click works (one-p
     await page.getByRole('button', { name: 'Submit' }).click();
     assert.equal(await page.evaluate(() => !!window.__submitted), true, 'the person\'s click went through');
   } finally { await page.close(); }
+});
+
+// A Workday page with its own Cover Letter box above the resume's: each file goes in its own box, and the resume never
+// goes into the cover letter's (it used to take the first empty box).
+const listed = (id, label) => `<div data-automation-id="formField-${id}"><label>${label}</label><input type=file id=${id}
+  onchange="document.getElementById('${id}-files').innerHTML='<div data-automation-id=file-upload-item>'+this.files[0].name+'</div>'"><div id=${id}-files></div></div>`;
+
+test('a cover letter box gets the cover letter, and the resume goes into its own box', async () => {
+  const coverLetter = join(mkdtempSync(join(tmpdir(), 'sf-cover-')), 'Testy_Tester_Cover_Letter.pdf');
+  writeFileSync(coverLetter, '%PDF-1.4 cover');
+  const { rows } = await fill(listed('cover', 'Cover Letter') + listed('cv', 'Resume/CV *'), { coverLetter });
+  assert.equal(rows.find((f) => f.source === 'cover letter')?.status, 'filled', JSON.stringify(rows));
+  assert.equal(rows.find((f) => f.source === 'cover letter').answer, 'Testy_Tester_Cover_Letter.pdf');
+  assert.equal(rows.find((f) => f.source === 'resume')?.status, 'filled', JSON.stringify(rows));
+  assert.notEqual(rows.find((f) => f.source === 'resume').question, rows.find((f) => f.source === 'cover letter').question);
+});
+
+test('without a cover letter set up, the cover letter box is left alone and the resume still goes in its box', async () => {
+  const { rows } = await fill(listed('cover', 'Cover Letter') + listed('cv', 'Resume/CV *'));
+  assert.equal(rows.some((f) => f.source === 'cover letter'), false);
+  assert.match(rows.find((f) => f.source === 'resume')?.question || '', /resume/i);
 });

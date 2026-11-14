@@ -4,9 +4,10 @@
 Double-click "Job Apply.command" to use it. For developers:
     python3 launcher.py [--stop] [--no-browser] [--server-port N] [--dashboard-port N] [--data-dir DIR] [--config FILE]
 
-Standard library only, so it runs before anything is installed. macOS and Linux.
+Standard library only, so it runs before anything is installed.
 """
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -16,16 +17,27 @@ import subprocess
 import sys
 import time
 import webbrowser
+from urllib.parse import urlparse
+
+from server.platform_tools import find_libreoffice
+
+WINDOWS = sys.platform == 'win32'
+if WINDOWS:
+    import msvcrt
+    import windows_process
+else:
+    import fcntl
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-VENV_PYTHON = os.path.join(ROOT, 'server', 'venv', 'bin', 'python')
+VENV_PYTHON = os.path.join(ROOT, 'server', 'venv', *
+                           (('Scripts', 'python.exe') if WINDOWS else ('bin', 'python')))
+STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM) + (() if WINDOWS else (signal.SIGHUP,))
 MIN_NODE = (22, 13)
 POLL_SECONDS = 2
 MAX_RESTARTS = 3         # in RESTART_WINDOW: more than this means it's broken, and restarting forever hides that
 RESTART_WINDOW = 120
 STOP_GRACE_SECONDS = 6
 MAX_LOG_BYTES = 5_000_000
-LIBREOFFICE = '/Applications/LibreOffice.app/Contents/MacOS/soffice'
 
 
 def write_json(path, data):
@@ -37,6 +49,8 @@ def write_json(path, data):
 
 
 def pid_alive(pid):
+    if WINDOWS:
+        return windows_process.pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -46,6 +60,38 @@ def pid_alive(pid):
     return True
 
 
+def process_started(pid):
+    """When the system started the process. A process number gets reused, but the new process has a different start,
+    so the number and the start together name one process. None if it's gone or can't be read."""
+    if WINDOWS:
+        return windows_process.process_started(pid)
+    try:
+        out = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True, timeout=5,
+                             env={**os.environ, 'LC_ALL': 'C'}).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out or None
+
+
+@contextlib.contextmanager
+def exclusive(path):
+    """One process at a time. The system holds this file lock, so it is let go even if the process holding it dies."""
+    with open(path, 'a+b') as f:
+        if WINDOWS:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # waits up to 10 seconds; it is only ever held for a moment
+        else:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if WINDOWS:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(f, fcntl.LOCK_UN)
+
+
 def port_in_use(port):
     with socket.socket() as s:
         s.settimeout(0.5)
@@ -53,6 +99,8 @@ def port_in_use(port):
 
 
 def who_uses_port(port):
+    if WINDOWS:
+        return 'another program'
     try:
         out = subprocess.run(['lsof', '-nP', f'-iTCP:{port}', '-sTCP:LISTEN', '-Fpc'], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
@@ -67,6 +115,7 @@ class Service:
     def __init__(self, name, command, log_path, port=None, cwd=ROOT, env=None, clock=time.time):
         self.name, self.command, self.log_path, self.port, self.cwd, self.env, self.clock = name, command, log_path, port, cwd, env or {}, clock
         self.process = None
+        self.job = None
         self.restarts = []
         self.total_restarts = 0
         self.failed = False
@@ -75,12 +124,32 @@ class Service:
     def start(self):
         if os.path.exists(self.log_path) and os.path.getsize(self.log_path) > MAX_LOG_BYTES:
             os.replace(self.log_path, f'{self.log_path}.old')
-        log = open(self.log_path, 'ab')
-        log.write(f'\n--- started {time.ctime()} ---\n'.encode())
-        log.flush()
-        self.process = subprocess.Popen(self.command, cwd=self.cwd, env={**os.environ, **self.env}, stdout=log, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, start_new_session=True)
-        log.close()
+        if self.job:
+            self.job.close()
+            self.job = None
+        with open(self.log_path, 'ab') as log:
+            log.write(f'\n--- started {time.ctime()} ---\n'.encode())
+            log.flush()
+            job = windows_process.Job() if WINDOWS else None
+            try:
+                self.process = subprocess.Popen(
+                    self.command, cwd=self.cwd, env={**os.environ, **self.env}, stdout=log,
+                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=not WINDOWS,
+                )
+                if job:
+                    try:
+                        job.add(self.process.pid)
+                    except OSError:
+                        # A service that exited immediately will be handled by the normal restart logic.
+                        if self.process.poll() is None:
+                            self.process.kill()
+                            self.process.wait()
+                            raise
+                self.job = job
+            except BaseException:
+                if job:
+                    job.close()
+                raise
         self.started_at = self.clock()
 
     def running(self):
@@ -104,12 +173,18 @@ class Service:
     def signal_group(self, sig):
         if self.process is None:
             return
+        if WINDOWS:
+            if self.job:
+                self.job.close()
+            return
         try:
             os.killpg(self.process.pid, sig)  # the process leads its own group, so its children are included
         except (ProcessLookupError, PermissionError):
             pass
 
     def group_alive(self):
+        if WINDOWS:
+            return self.running()
         if self.process is None:
             return False
         try:
@@ -139,7 +214,7 @@ def stop_all(services, sleep=time.sleep, grace=STOP_GRACE_SECONDS):
     forced = [s.name for s in services if s.group_alive()]
     for service in services:
         if service.group_alive():
-            service.signal_group(signal.SIGKILL)
+            service.signal_group(getattr(signal, 'SIGKILL', signal.SIGTERM))
     for service in services:
         if service.process is not None:
             try:
@@ -149,28 +224,59 @@ def stop_all(services, sleep=time.sleep, grace=STOP_GRACE_SECONDS):
     return forced
 
 
+class UnknownIdentity(Exception):
+    """This process's own start time couldn't be read, so a lock it wrote could never be told from a stale one."""
+
+
 class Lock:
-    """Only one copy at a time. A lock left by a crash, whose process is gone, doesn't count."""
+    """Only one copy at a time. The lock names its launcher by process number and start time, so a lock left by a
+    crash doesn't count, even after another program has been given the same number."""
 
     def __init__(self, path):
         self.path = path
 
-    def holder(self):
+    def read(self):
         try:
             with open(self.path, encoding='utf-8') as f:
                 data = json.load(f)
         except (OSError, ValueError):
             return None
-        return data if pid_alive(data.get('pid', -1)) else None
+        return data if isinstance(data, dict) else None
 
-    def take(self, **extra):
-        write_json(self.path, {'pid': os.getpid(), **extra})
+    def holder(self):
+        data = self.read()
+        if not data:
+            return None
+        pid, started = data.get('pid'), data.get('started')
+        if not isinstance(pid, int) or started is None or not pid_alive(pid) or process_started(pid) != started:
+            return None
+        return data
+
+    def acquire(self, **extra):
+        """Returns None when the lock is now ours, or the record of the launcher that is running.
+        The check and the write happen under a file lock, so of several launchers started together only one gets it.
+        A stale lock is only overwritten; whatever process has its old number now is left alone.
+        Raises UnknownIdentity, writing nothing, if this process can't be identified."""
+        started = process_started(os.getpid())
+        if started is None:
+            raise UnknownIdentity('Job Apply could not read its own process start time, so it cannot tell whether another copy is running. '
+                                  'Nothing was started. Open Job Apply again; if this keeps happening, restart the computer.')
+        with exclusive(f'{self.path}.guard'):
+            holder = self.holder()
+            if holder:
+                return holder
+            write_json(self.path, {'pid': os.getpid(), 'started': started, **extra})
+        return None
 
     def release(self):
-        try:
-            os.remove(self.path)
-        except FileNotFoundError:
-            pass
+        """Removes the lock only if it is this process's."""
+        with exclusive(f'{self.path}.guard'):
+            if (self.read() or {}).get('pid') != os.getpid():
+                return
+            try:
+                os.remove(self.path)
+            except FileNotFoundError:
+                pass
 
 
 def tell(message, dialog):
@@ -206,15 +312,18 @@ def first_run_setup():
         subprocess.run([VENV_PYTHON, '-m', 'pip', 'install', '-q', '-r', requirements], check=True)
         with open(stamp, 'w', encoding='utf-8'):
             pass
+    npm = shutil.which('npm.cmd' if WINDOWS else 'npm')
+    if not npm:
+        raise FileNotFoundError('npm was not found. Install Node.js with npm and reopen Job Apply.')
     if not os.path.isdir(os.path.join(ROOT, 'finder', 'node_modules')):
         print('Installing the job finder...', flush=True)
-        subprocess.run(['npm', 'ci', '--silent'], cwd=os.path.join(ROOT, 'finder'), check=True)
+        subprocess.run([npm, 'ci', '--silent'], cwd=os.path.join(ROOT, 'finder'), check=True)
     if not os.path.isdir(os.path.join(ROOT, 'accounts', 'node_modules')):
         print('Installing the account creator...', flush=True)
-        subprocess.run(['npm', 'ci', '--silent'], cwd=os.path.join(ROOT, 'accounts'), check=True)
+        subprocess.run([npm, 'ci', '--silent'], cwd=os.path.join(ROOT, 'accounts'), check=True)
     if not os.path.isdir(os.path.join(ROOT, 'smart-filler', 'node_modules')):
         print('Installing the page-by-page filler...', flush=True)
-        subprocess.run(['npm', 'ci', '--silent'], cwd=os.path.join(ROOT, 'smart-filler'), check=True)
+        subprocess.run([npm, 'ci', '--silent'], cwd=os.path.join(ROOT, 'smart-filler'), check=True)
     os.makedirs(os.path.join(ROOT, 'private'), exist_ok=True)
     config = os.path.join(ROOT, 'private', 'config.json')
     if not os.path.exists(config):
@@ -239,7 +348,7 @@ def setup_checks(config_path):
         {'name': 'Anthropic API key', 'ok': has_key, 'help': 'Add ANTHROPIC_API_KEY=your-key to private/.env, then close and reopen the app'},
         {'name': 'Home location', 'ok': bool(str(config.get('home_location') or '').strip()),
          'help': 'Set home_location in private/config.json to where you live, like "Irvine, CA". Remote-only jobs show it on your resume'},
-        {'name': 'LibreOffice (makes PDFs)', 'ok': os.path.exists(LIBREOFFICE) or bool(shutil.which('soffice')), 'help': 'Install it from https://www.libreoffice.org'},
+        {'name': 'LibreOffice (makes PDFs)', 'ok': bool(find_libreoffice()), 'help': 'Install it from https://www.libreoffice.org'},
     ]
 
 
@@ -265,6 +374,8 @@ def is_our_process(pid):
 
 def stop_leftovers(status_path, sleep=time.sleep):
     """If the launcher was killed outright, its servers are still running and would block the ports. Returns how many it stopped."""
+    if WINDOWS:
+        return 0  # Windows closes the jobs when their launcher exits.
     try:
         with open(status_path, encoding='utf-8') as f:
             pids = [s['pid'] for s in json.load(f).get('services', []) if s.get('pid')]
@@ -302,7 +413,11 @@ def stop_running(lock):
     if not holder:
         print('Job Apply is not running.')
         return 0
-    os.kill(holder['pid'], signal.SIGTERM)
+    if WINDOWS:
+        with open(os.path.join(os.path.dirname(lock.path), 'app-close-request'), 'w', encoding='utf-8'):
+            pass
+    else:
+        os.kill(holder['pid'], signal.SIGTERM)
     for _ in range(int((STOP_GRACE_SECONDS + 5) / 0.2)):
         if not pid_alive(holder['pid']):
             print('Job Apply is closed.')
@@ -310,6 +425,26 @@ def stop_running(lock):
         time.sleep(0.2)
     print('Job Apply did not close in time.')
     return 1
+
+
+def prepare(args, status_path, dialog):
+    """Everything before the servers start. Returns False, having said why, if they can't be started."""
+    problem = node_problem()
+    if problem:
+        tell(problem, dialog)
+        return False
+    try:
+        first_run_setup()
+    except (OSError, subprocess.SubprocessError) as e:
+        tell(f'Setup could not finish: {e}. Check your internet connection and try again.', dialog)
+        return False
+
+    stop_leftovers(status_path)
+    for name, port in (('The server', args.server_port), ('The dashboard', args.dashboard_port)):
+        if port_in_use(port):
+            tell(f'{name} needs port {port}, but {who_uses_port(port)} is using it. Close that program, then open Job Apply again.', dialog)
+            return False
+    return True
 
 
 def main(argv=None):
@@ -333,34 +468,35 @@ def main(argv=None):
     if args.stop:
         return stop_running(lock)
 
-    holder = lock.holder()
+    # Taken before setup: a first run installs for minutes, and a second launch then must not install alongside it.
+    try:
+        holder = lock.acquire(url=dashboard_url)
+    except UnknownIdentity as e:
+        tell(str(e), dialog)
+        return 1
     if holder:
-        print('Job Apply is already running. Opening it.')
-        if not args.no_browser:
-            webbrowser.open(holder.get('url', dashboard_url))
+        url = holder.get('url', dashboard_url)
+        if port_in_use(urlparse(url).port or args.dashboard_port):
+            print('Job Apply is already running. Opening it.')
+            if not args.no_browser:
+                webbrowser.open(url)
+        else:
+            print('Job Apply is already starting in its other window. The dashboard opens from there when it is ready.')
         return 0
 
-    problem = node_problem()
-    if problem:
-        tell(problem, dialog)
-        return 1
+    ready = False
     try:
-        first_run_setup()
-    except (OSError, subprocess.SubprocessError) as e:
-        tell(f'Setup could not finish: {e}. Check your internet connection and try again.', dialog)
+        try:
+            os.remove(close_request)
+        except FileNotFoundError:
+            pass
+        ready = prepare(args, status_path, dialog)
+    finally:
+        if not ready:
+            lock.release()
+    if not ready:
         return 1
 
-    stop_leftovers(status_path)
-    for name, port in (('The server', args.server_port), ('The dashboard', args.dashboard_port)):
-        if port_in_use(port):
-            tell(f'{name} needs port {port}, but {who_uses_port(port)} is using it. Close that program, then open Job Apply again.', dialog)
-            return 1
-
-    lock.take(url=dashboard_url)
-    try:
-        os.remove(close_request)
-    except FileNotFoundError:
-        pass
     logs = os.path.join(data_dir, 'logs')
     services = [
         Service('Server', [VENV_PYTHON, os.path.join(ROOT, 'server', 'server.py')], os.path.join(logs, 'server.log'), port=args.server_port,
@@ -372,7 +508,7 @@ def main(argv=None):
     stopping = {'reason': None}
     def request_stop(signum, _frame):
         stopping['reason'] = signal.Signals(signum).name
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for sig in STOP_SIGNALS:
         signal.signal(sig, request_stop)  # Ctrl+C, the Stop script, or the terminal window being closed
 
     started = time.time()
@@ -402,7 +538,7 @@ def main(argv=None):
             time.sleep(POLL_SECONDS)
     finally:
         print('Closing Job Apply...', flush=True)
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        for sig in STOP_SIGNALS:
             signal.signal(sig, signal.SIG_IGN)  # a second Ctrl+C mustn't leave things half closed
         forced = stop_all(services)
         if forced:

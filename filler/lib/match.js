@@ -105,7 +105,7 @@
     ['github', 'GitHub', n => /\bgithub\b/.test(n)],
     ['website', 'Website / portfolio', n => /\b(portfolio|personal website|blog)\b|^(other )?website( url| link)?$/.test(n) &&
       !/\b(employer|experience on)\b/.test(n)],
-    ['salary', 'Salary', n => /\b(salary|compensation|pay expectations?|desired pay)\b/.test(n) &&
+    ['salary', 'Salary', n => /\b(salary|compensation|pay expectations?|(desired|expected|requested|target)( annual| yearly| base)? pay)\b/.test(n) &&
       !/\b(comfortable|okay|ok with|acceptable|aligns?|within|meet|hourly|rate)\b/.test(n)],
     ['start_date', 'Start date', n => /\b(start date|when can you start|available to start|availability to start|notice period|how soon can you)\b|\bearliest\b.*\bstart\b/.test(n) &&
       !/\b(month|year)\b/.test(n)],
