@@ -77,7 +77,7 @@ export function summary(db, { now = new Date() } = {}) {
   };
 }
 
-// Custom is the apply order batches follow (ReadyToApply, then New, each by queue position); everything else comes
+// Custom (shown as "Queue") is the apply order batches follow (ReadyToApply, then New, each by queue position); everything else comes
 // after it, newest found first. The other sorts only change what you see.
 const QUEUE_GROUP = "CASE j.status WHEN 'ReadyToApply' THEN 0 WHEN 'New' THEN 1 ELSE 2 END";
 const STATUS_ORDER = `CASE j.status ${STATUSES.map((s, i) => `WHEN '${s}' THEN ${i}`).join(' ')} ELSE ${STATUSES.length} END`;
@@ -494,7 +494,7 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
       const query = new URLSearchParams(Object.entries(body.filters ?? {}).filter(([, v]) => v).map(([k, v]) => [k, String(v)]));
       query.set('sort', String(body.sort ?? 'custom'));
       const selection = jobSelection(query);
-      if (selection.sort === 'custom' && ![...query.keys()].some((k) => k !== 'sort')) throw fail(400, 'Choose a sort or a filter first: the queue is already in custom order.');
+      if (selection.sort === 'custom' && ![...query.keys()].some((k) => k !== 'sort')) throw fail(400, 'Choose a sort or a filter first: the list is already in Queue order.');
       return applySortToQueue(db, { ...selection, label: String(body.label ?? selection.sort).slice(0, 200) }, now());
     },
     // Jobs added by hand: one or more links, separated by commas.

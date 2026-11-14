@@ -108,7 +108,7 @@ test('a job that joins a group (Needs you set back to New, New set to ReadyToApp
   assert.deepEqual(order(db, 'ReadyToApply'), [3, 1]);
 });
 
-test('the job list: Custom is the apply order, other sorts only change the view; moves save through the API', async () => {
+test('the job list: Queue (custom) is the apply order, other sorts only change the view; moves save through the API', async () => {
   const db = await queueOf(3, 5, 1);
   setStatus(db, url(3), 'Applied');
   setStatus(db, url(1), 'ReadyToApply');

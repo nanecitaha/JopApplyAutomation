@@ -252,7 +252,7 @@
       <select id="f-described"><option value="">Description: any</option><option value="yes">Has description</option><option value="no">Missing description</option></select>
       <button class="btn ghost" id="f-reset">Reset</button>
       <label class="muted">Sort <select id="f-sort">
-        <option value="custom">Custom (apply order)</option><option value="posted">Date posted</option><option value="found">Date found</option><option value="status">Status</option><option value="company">Company</option><option value="site">Site</option>
+        <option value="custom">Queue (apply order)</option><option value="posted">Date posted</option><option value="found">Date found</option><option value="status">Status</option><option value="company">Company</option><option value="site">Site</option>
       </select></label>
       <button class="btn" id="f-apply-queue" hidden title="Reorder the queue by this list's filters and sort. Your current order is saved first.">Apply to queue</button>
     </div>
@@ -404,8 +404,8 @@ async function loadJobs() {
   $('#order-hint').textContent = drag
     ? 'This is the order batches apply in: ReadyToApply jobs first, then New. Drag a row by ⠿ to move it, or use Move to top on a job.'
     : sort === 'custom'
-      ? 'Custom order is the order batches apply in. To drag rows, clear the filters (Reset), or use Apply to queue to put these jobs on top.'
-      : 'This sort only changes what you see. Batches follow Custom order; use Apply to queue to make it the apply order (your order is saved first).';
+      ? 'Queue order is the order batches apply in. To drag rows, clear the filters (Reset), or use Apply to queue to put these jobs on top.'
+      : 'This sort only changes what you see. Batches follow Queue order; use Apply to queue to make it the apply order (your order is saved first).';
   const rows = data.jobs.map((job, i) => {
     const row = el('tr', { onclick: () => showDetail(job.url) },
     el('td', { class: 'pos' },
