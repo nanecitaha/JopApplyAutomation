@@ -56,6 +56,8 @@ def migrate(conn):
         conn.execute('ALTER TABLE resumes ADD COLUMN context_key TEXT')
     if 'queue_position' not in [r[1] for r in conn.execute('PRAGMA table_info(jobs)')]:
         conn.execute('ALTER TABLE jobs ADD COLUMN queue_position REAL')
+    if 'apply_checked_at' not in [r[1] for r in conn.execute('PRAGMA table_info(jobs)')]:
+        conn.execute('ALTER TABLE jobs ADD COLUMN apply_checked_at TEXT')
     with open(os.path.join(ROOT, 'db', 'migrate.sql'), encoding='utf-8') as f:
         conn.executescript(f.read())
     # Gives every job without a queue position its place (on an older database: the whole starting order).

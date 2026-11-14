@@ -25,7 +25,12 @@ export async function runCrawl({ url, crawler, context, options, sleep = (ms) =>
   try {
     const { jobs, reason, scrolls } = await scrollUntilEnd({
       collect: () => page.evaluate(crawler.collect),
-      scroll: () => page.evaluate(scrollStep),
+      scroll: () => page.evaluate(crawler.scroll ?? scrollStep),
+      nextPage: crawler.nextPage && (async () => {
+        const advanced = await crawler.nextPage(page);
+        if (crawler.needsLogin?.(page.url())) throw new LoginRequiredError(crawler.name, page.url());
+        return advanced;
+      }),
       sleep,
       options,
     });

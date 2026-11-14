@@ -7,12 +7,13 @@ import { scrollStep } from '../src/shared/page.js';
 import { loadBigTech, loadConfig } from '../src/config.js';
 import { EventEmitter } from 'node:events';
 import { openChrome, signInChrome } from '../src/crawlers/browser.js';
-import { crawlCommand, SIGN_IN_LINE } from '../src/crawl.js';
+import { crawlCommand, resolveApplyLinks, SIGN_IN_LINE } from '../src/crawl.js';
 import { greenhouseMy, normalize, parsePosted } from '../src/crawlers/greenhouseMy.js';
+import { linkedin, readApplyLink } from '../src/crawlers/linkedin.js';
 import { crawlerNames, findCrawler } from '../src/crawlers/index.js';
 import { LoginRequiredError, runCrawl } from '../src/crawlers/run.js';
 import { describeReason, scrollUntilEnd } from '../src/crawlers/scroll.js';
-import { openDb, recordCrawled } from '../src/db.js';
+import { openDb, recordCrawled, setApplyUrl, uncheckedApplyLinks } from '../src/db.js';
 
 const config = loadConfig();
 const ctx = { bigTech: loadBigTech(config) };
@@ -64,8 +65,11 @@ test('findCrawler picks the crawler from the URL host and says so for unknown si
   assert.equal(findCrawler('https://my.greenhouse.io/jobs/search?query=QA%20'), greenhouseMy);
   assert.equal(findCrawler('https://example.com/jobs?q=qa'), null);
   assert.equal(findCrawler('https://my.greenhouse.io/users/sign_in'), null);
+  assert.equal(findCrawler('https://www.linkedin.com/jobs/search/?keywords=engineer').source, 'linkedin');
+  assert.equal(findCrawler('https://www.linkedin.com/jobs/search-results/?currentJobId=4456192375&keywords=Software%20Engineer%20C%23%20.Net&f_TPR=r86400').source, 'linkedin');
+  assert.equal(findCrawler('https://www.linkedin.com/jobs/view/123/'), null);
   assert.throws(() => findCrawler('not a url'), /Not a valid URL/);
-  assert.deepEqual(crawlerNames(), ['Greenhouse candidate portal']);
+  assert.deepEqual(crawlerNames(), ['Greenhouse candidate portal', 'LinkedIn Jobs']);
 });
 
 function fakeContext({ landOn, jobs = [] }) {
@@ -270,4 +274,117 @@ test('signInChrome treats closing every tab, or quitting Chrome, as done, and gi
   const idle = fakeChrome([[SIGN_IN]]);
   assert.equal(await signInChrome(signInArgs(idle, { timeoutMs: 30 })), 'timeout');
   assert.deepEqual(idle.signals ?? idle.child.signals, ['SIGTERM']);
+});
+
+test('pagination collects unique results across all available pages', async () => {
+  let page = 0;
+  const pages = [['1', '2'], ['2', '3'], ['4']];
+  const result = await scrollUntilEnd({
+    collect: async () => pages[page].map(url => ({ url, title: url })),
+    scroll: async () => {},
+    nextPage: async () => page + 1 < pages.length && Boolean(++page),
+    sleep: async () => {},
+    options: { idleRounds: 1 },
+  });
+  assert.equal(result.reason, 'end');
+  assert.deepEqual(result.jobs.map(job => job.url), ['1', '2', '3', '4']);
+});
+
+// LinkedIn's newer /jobs/search-results/ page (structure read from the real page, Nov 2026): the list scrolls inside
+// its own box, result cards are buttons with the job id in componentkey and no links, the open job's link sits in the
+// detail pane, and pages are "Page N" buttons. 12 cards a page, 2 pages.
+test('real Chrome: LinkedIn search-results layout is scrolled, paged and collected without the detail-pane job', { skip: !chromeInstalled && 'Google Chrome not installed' }, async () => {
+  const html = `<body style="margin:0"><div componentkey="SearchResultsMainContent" style="height:300px;overflow-y:auto"><div id="list"></div></div>
+    <div id="detail"><a href="https://www.linkedin.com/jobs/view/999/?trackingId=x">Open job</a></div>
+    <button aria-label="Page 1" aria-current="true" id="p1">1</button><button aria-label="Page 2" aria-current="false" id="p2">2</button>
+    <script>
+      function draw(page) {
+        list.innerHTML = '';
+        for (let i = 1; i <= 12; i++) {
+          const id = 4400000000 + page * 100 + i;
+          list.insertAdjacentHTML('beforeend', '<div style="height:100px"><div role="button" componentkey="job-card-component-ref-' + id + '"><div componentkey="job-card-component-ref-' + id + '">'
+            + '<p><span>Engineer ' + page + '-' + i + ' (Verified job)</span><span aria-hidden="true">Engineer ' + page + '-' + i + '<span> </span></span></p>'
+            + '<div><p>Acme ' + i + '</p></div><p>Irvine, CA (' + (i % 2 ? 'Remote' : 'On-site') + ')</p><span>' + i + ' hours ago</span></div></div></div>');
+        }
+        document.querySelector('[componentkey=SearchResultsMainContent]').scrollTop = 0;
+      }
+      draw(1);
+      p2.onclick = () => { draw(2); p1.setAttribute('aria-current', 'false'); p2.setAttribute('aria-current', 'true'); };
+    </script></body>`;
+  const session = await openChrome({ profileDir: mkdtempSync(join(tmpdir(), 'auto-apply-chrome-')), headless: true });
+  try {
+    const page = await session.context.newPage();
+    await page.setContent(html);
+    const result = await scrollUntilEnd({
+      collect: () => page.evaluate(linkedin.collect),
+      scroll: () => page.evaluate(linkedin.scroll),
+      nextPage: () => linkedin.nextPage(page),
+      sleep: (ms) => page.waitForTimeout(ms),
+      options: { minDelayMs: 200, maxDelayMs: 200, idleRounds: 2, maxJobs: 500 },
+    });
+    assert.equal(result.jobs.length, 24, JSON.stringify(result.jobs.map((j) => j.title)));
+    assert.ok(!result.jobs.some((j) => j.url.includes('/999/')), 'the job open in the detail pane is not a search result');
+    assert.deepEqual(result.jobs[0], { url: 'https://www.linkedin.com/jobs/view/4400000101/', title: 'Engineer 1-1', company: 'Acme 1',
+      location: 'Irvine, CA (Remote)', workMode: 'Remote', posted: '1 hours ago', postedDate: null });
+    assert.equal(result.jobs.at(-1).title, 'Engineer 2-12');
+    assert.equal(linkedin.normalize(result.jobs[1], new Date('2026-11-14T12:00:00Z')).workplace, 'onsite');
+  } finally {
+    await session.close();
+  }
+});
+
+// A LinkedIn job page (structure read from a real one, Nov 2026): the Apply button is a link labelled "Apply on company
+// website" that LinkedIn wraps as /safety/go/?url=..., and the description has safety/go links of its own.
+test('real Chrome: the Apply link is read from its label, never from links in the description; Easy Apply has none', { skip: !chromeInstalled && 'Google Chrome not installed' }, async () => {
+  const go = (target) => 'https://www.linkedin.com/safety/go/?url=' + encodeURIComponent(target) + '&urlhash=x';
+  const workday = 'https://meijer.wd5.myworkdayjobs.com/Meijer/job/Michigan/Senior-Software-Engineer---NET_R000717426-1?source=LinkedIn';
+  const session = await openChrome({ profileDir: mkdtempSync(join(tmpdir(), 'auto-apply-chrome-')), headless: true });
+  try {
+    const page = await session.context.newPage();
+    await page.setContent(`<div id="description"><a href="${go('https://careers.example.com/pay')}" aria-label="Open https://careers.example.com/pay">pay</a></div>
+      <a href="${go(workday)}" aria-label="Apply on company website" target="_blank">Apply</a>`);
+    assert.deepEqual(await page.evaluate(readApplyLink), { applyUrl: workday });
+    await page.setContent(`<div id="description"><a href="${go('https://careers.example.com/pay')}">https://careers.example.com/pay</a></div><button>Easy Apply</button>`);
+    assert.deepEqual(await page.evaluate(readApplyLink), { applyUrl: null });
+  } finally {
+    await session.close();
+  }
+});
+
+test('a LinkedIn job gets its application address and site type, unless that job is already listed', async () => {
+  const db = await openDb(':memory:');
+  const li = (id) => `https://www.linkedin.com/jobs/view/${id}/`;
+  recordCrawled(db, [1, 2, 3].map((id) => ({ url: li(id), title: `Job ${id}`, company: 'Acme', source: 'linkedin', searchUrl: null })), ctx);
+  recordCrawled(db, [{ url: 'https://job-boards.greenhouse.io/acme/jobs/22', title: 'Job 2', company: 'Acme', source: 'test', searchUrl: null }], ctx);
+  const targets = {
+    [li(1)]: 'https://meijer.wd5.myworkdayjobs.com/Meijer/job/Michigan/Senior-Software-Engineer---NET_R000717426-1?source=LinkedIn',
+    [li(2)]: 'https://job-boards.greenhouse.io/acme/jobs/22',
+    [li(3)]: null, // Easy Apply
+  };
+  const crawler = { applyLink: async (_page, url) => targets[url + '/'] };
+  const context = { newPage: async () => ({ close: async () => {} }) };
+  await resolveApplyLinks({ db, crawler, context, urls: Object.keys(targets).map((u) => u.replace(/\/$/, '')), sleep: noSleep });
+  const row = (id) => ({ ...db.prepare('SELECT apply_url AS applyUrl, ats FROM jobs WHERE url = ?').get(li(id).replace(/\/$/, '')) });
+  assert.deepEqual(row(1), { applyUrl: 'https://meijer.wd5.myworkdayjobs.com/Meijer/job/Michigan/Senior-Software-Engineer---NET_R000717426-1', ats: 'workday' });
+  assert.equal(row(2).ats, 'linkedin', 'the Greenhouse job is already listed, so the LinkedIn copy stays unfillable');
+  assert.deepEqual(row(3), { applyUrl: 'https://www.linkedin.com/jobs/view/3', ats: 'linkedin' }, 'Easy Apply keeps the LinkedIn link');
+  assert.equal(setApplyUrl(db, li(1).replace(/\/$/, ''), targets[li(1)]), 'same');
+});
+
+test('Apply links a crawl did not get to are left unchecked, so the next crawl finishes them first; a sign-out stops it', async () => {
+  const db = await openDb(':memory:');
+  const li = (id) => `https://www.linkedin.com/jobs/view/${id}`;
+  recordCrawled(db, [1, 2, 3, 4].map((id) => ({ url: li(id), title: `Job ${id}`, company: 'Acme', source: 'linkedin', searchUrl: null })), ctx);
+  assert.deepEqual(uncheckedApplyLinks(db, 'linkedin'), [1, 2, 3, 4].map(li), 'jobs found before links were read are picked up too');
+  const context = { newPage: async () => ({ close: async () => {}, url: () => 'https://www.linkedin.com/jobs/view/x' }) };
+  const answers = { [li(1)]: 'https://job-boards.greenhouse.io/acme/jobs/7', [li(2)]: null, [li(3)]: new Error('page timed out') };
+  const crawler = { source: 'linkedin', applyLink: async (_p, u) => { const a = answers[u]; if (a instanceof Error) throw a; return a; } };
+  // The crawl was closed before job 4: jobs 1-3 were tried.
+  await quietly(() => resolveApplyLinks({ db, crawler, context, urls: [1, 2, 3].map(li), sleep: noSleep }));
+  assert.deepEqual(uncheckedApplyLinks(db, 'linkedin'), [li(3), li(4)], 'Workday/Greenhouse link saved and Easy Apply both count as checked; a failed read is retried');
+
+  const signedOut = { ...crawler, name: 'LinkedIn Jobs', needsLogin: linkedin.needsLogin, applyLink: async () => null };
+  const loginPage = { newPage: async () => ({ close: async () => {}, url: () => 'https://www.linkedin.com/login' }) };
+  await assert.rejects(resolveApplyLinks({ db, crawler: signedOut, context: loginPage, urls: [li(3), li(4)], sleep: noSleep }), LoginRequiredError);
+  assert.deepEqual(uncheckedApplyLinks(db, 'linkedin'), [li(3), li(4)], 'a signed-out page is never taken as Easy Apply');
 });

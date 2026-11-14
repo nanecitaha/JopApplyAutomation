@@ -5,7 +5,8 @@ import { openChrome, signInChrome } from './crawlers/browser.js';
 import { crawlerNames, findCrawler } from './crawlers/index.js';
 import { LoginRequiredError, inspectSearch, runCrawl } from './crawlers/run.js';
 import { describeReason } from './crawlers/scroll.js';
-import { openDb, recordCrawled } from './db.js';
+import { markApplyChecked, openDb, recordCrawled, setApplyUrl, uncheckedApplyLinks } from './db.js';
+import { canonicalUrl } from './shared/capture.js';
 
 const USAGE = `Usage:
   node src/cli.js crawl --login "<search URL>"     Sign in ahead of time (a crawl also opens the sign-in page itself when needed)
@@ -64,6 +65,35 @@ async function inspect({ url, crawler, context, config }) {
   console.log(`Saved ${path}\n  ${report.before.anchorCount} links, ${report.before.jobLike.length} job-like links sampled; ${report.afterOneScroll.anchorCount} links after one scroll.`);
 }
 
+// For sites that only list jobs (LinkedIn): open each given job, read where its Apply button goes, and save that, so the
+// fillers can apply. Each job is marked checked as soon as it's read. Paced like the crawl itself; at most maxJobs pages.
+export async function resolveApplyLinks({ db, crawler, context, urls, options = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const pending = urls.slice(0, options.maxJobs ?? 200);
+  if (!pending.length) return;
+  console.log(`Reading the Apply link of ${pending.length} job${pending.length === 1 ? '' : 's'}…`);
+  const counts = { set: 0, duplicate: 0, easyApply: 0, failed: 0 };
+  const page = await context.newPage();
+  try {
+    for (const jobUrl of pending) {
+      try {
+        const applyUrl = await crawler.applyLink(page, jobUrl);
+        const landed = page.url?.() ?? '';
+        if (crawler.needsLogin?.(landed)) throw new LoginRequiredError(crawler.name, landed);
+        if (!applyUrl) counts.easyApply++;
+        else { const r = setApplyUrl(db, jobUrl, applyUrl); if (r === 'set') counts.set++; else if (r === 'duplicate') counts.duplicate++; }
+        markApplyChecked(db, jobUrl); // saved as it goes, so a crawl closed midway loses nothing it already read
+      } catch (e) {
+        if (e instanceof LoginRequiredError) throw e; // signed out: the crawl's sign-in step takes over
+        counts.failed++; // left unchecked, so the next crawl tries it again
+      }
+      await sleep((options.minDelayMs ?? 1500) + Math.random() * ((options.maxDelayMs ?? 3000) - (options.minDelayMs ?? 1500)));
+    }
+  } finally {
+    await page.close();
+  }
+  console.log(`Apply links: ${counts.set} saved, ${counts.duplicate} already listed from another site, ${counts.easyApply} Easy Apply or none (kept the LinkedIn link), ${counts.failed} couldn't be read.`);
+}
+
 async function crawl({ url, crawler, context, values, config }) {
   const options = {
     ...config.crawl,
@@ -71,13 +101,22 @@ async function crawl({ url, crawler, context, values, config }) {
     ...(values['max-scrolls'] && { maxScrolls: Number(values['max-scrolls']) }),
   };
   console.log(`Crawl run at ${new Date().toLocaleString()}\n${crawler.name}: ${url}`);
+  const db = await openDb(config.dbPath);
+  // First, the Apply links an earlier crawl didn't get to (it was closed, or a page couldn't be read).
+  const leftover = crawler.applyLink ? uncheckedApplyLinks(db, crawler.source, options.maxJobs ?? 200) : [];
+  if (leftover.length) {
+    console.log(`Finishing ${leftover.length} Apply link${leftover.length === 1 ? '' : 's'} left from an earlier crawl.`);
+    await resolveApplyLinks({ db, crawler, context, urls: leftover, options });
+  }
   const { jobs, reason, scrolls } = await runCrawl({ url, crawler, context, options });
   console.log(`Found ${jobs.length} jobs in ${scrolls} scrolls (${describeReason(reason)}).`);
   for (const job of jobs.slice(0, 3)) console.log(`  e.g. ${job.title} | ${job.company ?? '?'} | ${job.location ?? '?'} | ${job.workMode ?? '?'} | ${job.postedAt?.slice(0, 10) ?? '?'}\n       from: ${job.raw ?? job.url}`);
 
-  const db = await openDb(config.dbPath);
+  const known = db.prepare('SELECT 1 FROM jobs WHERE url = ?');
+  const fresh = jobs.map((j) => canonicalUrl(j.url)).filter((u) => !known.get(u));
   const result = recordCrawled(db, jobs, { bigTech: loadBigTech(config) });
   console.log(`${result.added} new, ${result.existing} already known.`);
+  if (crawler.applyLink) await resolveApplyLinks({ db, crawler, context, urls: fresh, options });
   if (!jobs.length) console.log('No jobs matched. If the page loaded, its markup may differ from what this crawler expects: run with --inspect.');
 
   if (values.json) {
