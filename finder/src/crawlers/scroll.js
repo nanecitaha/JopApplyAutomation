@@ -34,7 +34,8 @@ export async function scrollUntilEnd({ collect, scroll, nextPage, sleep, options
       if (!nextPage || !await nextPage()) { reason = 'end'; break; }
       idle = 0;
     } else {
-      await scroll();
+      const movement = await scroll();
+      if (movement?.advanced) idle = 0;
     }
     scrolls++;
     await sleep(opts.minDelayMs + random() * (opts.maxDelayMs - opts.minDelayMs));
