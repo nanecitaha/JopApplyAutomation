@@ -7,13 +7,13 @@ import { scrollStep } from '../src/shared/page.js';
 import { loadBigTech, loadConfig } from '../src/config.js';
 import { EventEmitter } from 'node:events';
 import { openChrome, signInChrome } from '../src/crawlers/browser.js';
-import { crawlCommand, SIGN_IN_LINE } from '../src/crawl.js';
+import { crawlCommand, resolveApplyLinks, SIGN_IN_LINE } from '../src/crawl.js';
 import { greenhouseMy, normalize, parsePosted } from '../src/crawlers/greenhouseMy.js';
-import { linkedin } from '../src/crawlers/linkedin.js';
+import { linkedin, readApplyLink } from '../src/crawlers/linkedin.js';
 import { crawlerNames, findCrawler } from '../src/crawlers/index.js';
 import { LoginRequiredError, runCrawl } from '../src/crawlers/run.js';
 import { describeReason, scrollUntilEnd } from '../src/crawlers/scroll.js';
-import { openDb, recordCrawled } from '../src/db.js';
+import { openDb, recordCrawled, setApplyUrl } from '../src/db.js';
 
 const config = loadConfig();
 const ctx = { bigTech: loadBigTech(config) };
@@ -331,4 +331,42 @@ test('real Chrome: LinkedIn search-results layout is scrolled, paged and collect
   } finally {
     await session.close();
   }
+});
+
+// A LinkedIn job page (structure read from a real one, Nov 2026): the Apply button is a link labelled "Apply on company
+// website" that LinkedIn wraps as /safety/go/?url=..., and the description has safety/go links of its own.
+test('real Chrome: the Apply link is read from its label, never from links in the description; Easy Apply has none', { skip: !chromeInstalled && 'Google Chrome not installed' }, async () => {
+  const go = (target) => 'https://www.linkedin.com/safety/go/?url=' + encodeURIComponent(target) + '&urlhash=x';
+  const workday = 'https://meijer.wd5.myworkdayjobs.com/Meijer/job/Michigan/Senior-Software-Engineer---NET_R000717426-1?source=LinkedIn';
+  const session = await openChrome({ profileDir: mkdtempSync(join(tmpdir(), 'auto-apply-chrome-')), headless: true });
+  try {
+    const page = await session.context.newPage();
+    await page.setContent(`<div id="description"><a href="${go('https://careers.example.com/pay')}" aria-label="Open https://careers.example.com/pay">pay</a></div>
+      <a href="${go(workday)}" aria-label="Apply on company website" target="_blank">Apply</a>`);
+    assert.deepEqual(await page.evaluate(readApplyLink), { applyUrl: workday });
+    await page.setContent(`<div id="description"><a href="${go('https://careers.example.com/pay')}">https://careers.example.com/pay</a></div><button>Easy Apply</button>`);
+    assert.deepEqual(await page.evaluate(readApplyLink), { applyUrl: null });
+  } finally {
+    await session.close();
+  }
+});
+
+test('a LinkedIn job gets its application address and site type, unless that job is already listed', async () => {
+  const db = await openDb(':memory:');
+  const li = (id) => `https://www.linkedin.com/jobs/view/${id}/`;
+  recordCrawled(db, [1, 2, 3].map((id) => ({ url: li(id), title: `Job ${id}`, company: 'Acme', source: 'linkedin', searchUrl: null })), ctx);
+  recordCrawled(db, [{ url: 'https://job-boards.greenhouse.io/acme/jobs/22', title: 'Job 2', company: 'Acme', source: 'test', searchUrl: null }], ctx);
+  const targets = {
+    [li(1)]: 'https://meijer.wd5.myworkdayjobs.com/Meijer/job/Michigan/Senior-Software-Engineer---NET_R000717426-1?source=LinkedIn',
+    [li(2)]: 'https://job-boards.greenhouse.io/acme/jobs/22',
+    [li(3)]: null, // Easy Apply
+  };
+  const crawler = { applyLink: async (_page, url) => targets[url + '/'] };
+  const context = { newPage: async () => ({ close: async () => {} }) };
+  await resolveApplyLinks({ db, crawler, context, urls: Object.keys(targets).map((u) => u.replace(/\/$/, '')), sleep: noSleep });
+  const row = (id) => ({ ...db.prepare('SELECT apply_url AS applyUrl, ats FROM jobs WHERE url = ?').get(li(id).replace(/\/$/, '')) });
+  assert.deepEqual(row(1), { applyUrl: 'https://meijer.wd5.myworkdayjobs.com/Meijer/job/Michigan/Senior-Software-Engineer---NET_R000717426-1', ats: 'workday' });
+  assert.equal(row(2).ats, 'linkedin', 'the Greenhouse job is already listed, so the LinkedIn copy stays unfillable');
+  assert.equal(row(3).ats, 'linkedin');
+  assert.equal(setApplyUrl(db, li(1).replace(/\/$/, ''), targets[li(1)]), 'same');
 });

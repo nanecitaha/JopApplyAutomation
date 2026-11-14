@@ -270,6 +270,20 @@ export function saveDescription(db, url, posting, now = new Date()) {
   storeDescription(db, url, posting.text, { updatedAt: posting.updatedAt, now });
 }
 
+// A job found on one site (LinkedIn) whose application is on another (Workday, Greenhouse...): the application address
+// becomes its apply_url and its site type follows it, so the fillers can apply. When that address is already a job in the
+// list (found another way), nothing changes: the same job is never queued twice. Returns 'set' | 'duplicate' | 'same'.
+export function setApplyUrl(db, url, applyUrl) {
+  const apply = canonicalUrl(applyUrl);
+  const job = db.prepare('SELECT apply_url FROM jobs WHERE url = ?').get(url);
+  if (!job) return 'missing';
+  if (job.apply_url === apply) return 'same';
+  const other = db.prepare('SELECT url FROM jobs WHERE (url = ? OR apply_url = ?) AND url <> ?').get(apply, apply, url);
+  if (other) return 'duplicate';
+  db.prepare('UPDATE jobs SET apply_url = ?, ats = ? WHERE url = ?').run(apply, classifyUrl(apply)?.ats ?? 'other', url);
+  return 'set';
+}
+
 export function saveDescribeError(db, url, message, now = new Date()) {
   db.prepare(
     `INSERT INTO job_details (url, describe_error, described_at) VALUES (?, ?, ?)

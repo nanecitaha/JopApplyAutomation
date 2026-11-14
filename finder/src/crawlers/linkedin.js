@@ -60,6 +60,25 @@ export function scrollLinkedInJobs() {
   return { advanced: false };
 }
 
+// On a LinkedIn job page, the company's own application address: the link labelled "Apply on company website" (text
+// "Apply"), which LinkedIn wraps as /safety/go/?url=<address>. Job descriptions carry safety/go links too, so only that
+// label counts. Easy Apply jobs have no such link: { applyUrl: null }.
+export function readApplyLink() {
+  for (const a of document.querySelectorAll('a[href]')) {
+    const label = (a.getAttribute('aria-label') || a.innerText || '').trim();
+    if (!/^apply( on company website)?$/i.test(label)) continue;
+    let target;
+    try {
+      const href = new URL(a.href);
+      target = new URL(/(^|\.)linkedin\.com$/.test(href.hostname) ? href.searchParams.get('url') ?? '' : href.href);
+    } catch {
+      continue;
+    }
+    if (/^https?:$/.test(target.protocol) && !/(^|\.)linkedin\.com$/.test(target.hostname)) return { applyUrl: target.href };
+  }
+  return { applyUrl: null };
+}
+
 export const linkedin = {
   name: 'LinkedIn Jobs',
   source: 'linkedin',
@@ -70,6 +89,13 @@ export const linkedin = {
   },
   signedIn: (url) => linkedinHost(new URL(url).hostname) && /^\/(feed|jobs)(\/|$)/.test(new URL(url).pathname),
   scroll: scrollLinkedInJobs,
+  // Opens the job's own page and reads where its Apply button goes (null for Easy Apply).
+  async applyLink(page, jobUrl) {
+    await page.goto(jobUrl, { waitUntil: 'domcontentloaded' });
+    await page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {});
+    await page.locator('a[aria-label="Apply on company website"]').first().waitFor({ timeout: 5000 }).catch(() => {});
+    return (await page.evaluate(readApplyLink)).applyUrl;
+  },
   async nextPage(page) {
     // Newer layout: numbered page buttons ("Page 1", "Page 2"...), the current one marked aria-current="true".
     const current = await page.locator('button[aria-label^="Page "][aria-current="true"]').first().getAttribute('aria-label', { timeout: 1000 }).catch(() => null);
