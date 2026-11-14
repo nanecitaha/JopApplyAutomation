@@ -170,3 +170,18 @@ CREATE TABLE IF NOT EXISTS accounts (
   verified_at TEXT,
   UNIQUE (site_key, email)
 );
+
+-- Saved queue orders: a copy of the apply order (each queued job's queue_position) to go back to later. "saved" ones
+-- are made by the person; a "backup" is made by itself just before a sort is applied to the queue or an order restored.
+CREATE TABLE IF NOT EXISTS queue_orders (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'saved', -- saved | backup
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS queue_order_items (
+  order_id INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  position REAL NOT NULL,
+  PRIMARY KEY (order_id, url)
+);

@@ -10,6 +10,7 @@ import { boardLabel, platformName } from './boards.js';
 import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, STATUSES, touchSearches } from './db.js';
 import { importBoards } from './discover.js';
 import { moveJob, placeByDate } from './queue.js';
+import { applySortToQueue, deleteQueueOrder, listQueueOrders, restoreQueueOrder, saveQueueOrder } from './queueOrders.js';
 import { buildArgs, createRunner } from './runner.js';
 import { scheduleCommand } from './schedule.js';
 import '../../filler/lib/match.js'; // the filler's question normalizer, so approved answers match on the form
@@ -96,7 +97,8 @@ SORTS.site = `${SITE_ORDER}, ${SORTS.custom}`;
 
 const like = (text) => `%${text.replace(/[\\%_]/g, '\\$&')}%`;
 
-export function listJobs(db, query) {
+// The dashboard list's filters and sort as SQL: listJobs pages through it, and Apply to queue reorders the queue by it.
+export function jobSelection(query) {
   const where = ['j.closed_at IS NULL'];
   const params = [];
   const filter = (clause, ...values) => {
@@ -130,14 +132,19 @@ export function listJobs(db, query) {
   }
   const sort = query.get('sort') || 'custom';
   if (!SORTS[sort]) throw fail(400, `Sort must be one of: ${Object.keys(SORTS).join(', ')}.`);
+  return { from: `FROM jobs j LEFT JOIN job_details d ON d.url = j.url WHERE ${where.join(' AND ')}`, params, sort, orderBy: SORTS[sort], described };
+}
+
+// What the dashboard's list shows (its filters and sort), one page at a time.
+export function listJobs(db, query) {
+  const { from, params, sort, orderBy, described } = jobSelection(query);
   const limit = Math.min(Math.max(Number(query.get('limit')) || 50, 1), PAGE_LIMIT);
   const offset = Math.max(Number(query.get('offset')) || 0, 0);
-  const from = `FROM jobs j LEFT JOIN job_details d ON d.url = j.url WHERE ${where.join(' AND ')}`;
   const total = db.prepare(`SELECT COUNT(*) AS n ${from}`).get(...params).n;
   const rows = db
     .prepare(
       `SELECT j.url, j.ats, j.board, j.company, j.title, j.location, j.region, j.workplace, j.status, j.manual_only AS manualOnly, j.first_seen AS firstSeen,
-         j.posted_at AS postedAt, ${described} AS described, ${QUEUE_GROUP} < 2 AS queued ${from} ORDER BY ${SORTS[sort]} LIMIT ? OFFSET ?`,
+         j.posted_at AS postedAt, ${described} AS described, ${QUEUE_GROUP} < 2 AS queued ${from} ORDER BY ${orderBy} LIMIT ? OFFSET ?`,
     )
     .all(...params, limit, offset)
     .map((r) => ({ ...r, platform: platformName(r.ats), manualOnly: Boolean(r.manualOnly), described: Boolean(r.described), queued: Boolean(r.queued) }));
@@ -478,6 +485,18 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     'POST /api/answer': ({ body }) => editAnswer(db, body, now()),
     'POST /api/reapply': ({ body }) => reapply(db, body),
     'POST /api/queue/move': ({ body }) => moveJob(db, body),
+    // Saved queue orders: save the apply order, put it back, or reorder the queue by the list's filters and sort.
+    'GET /api/queue/orders': () => listQueueOrders(db),
+    'POST /api/queue/orders/save': ({ body }) => saveQueueOrder(db, body, now()),
+    'POST /api/queue/orders/restore': ({ body }) => restoreQueueOrder(db, body.id, now()),
+    'POST /api/queue/orders/delete': ({ body }) => deleteQueueOrder(db, body.id),
+    'POST /api/queue/apply-sort': ({ body }) => {
+      const query = new URLSearchParams(Object.entries(body.filters ?? {}).filter(([, v]) => v).map(([k, v]) => [k, String(v)]));
+      query.set('sort', String(body.sort ?? 'custom'));
+      const selection = jobSelection(query);
+      if (selection.sort === 'custom' && ![...query.keys()].some((k) => k !== 'sort')) throw fail(400, 'Choose a sort or a filter first: the queue is already in custom order.');
+      return applySortToQueue(db, { ...selection, label: String(body.label ?? selection.sort).slice(0, 200) }, now());
+    },
     // Jobs added by hand: one or more links, separated by commas.
     'POST /api/jobs/add': ({ body }) => addJobs(db, body.urls, { bigTech: loadBigTech(config), fetchImpl, now }),
     'GET /api/schedule': () => scheduleInfo(schedule),

@@ -254,8 +254,15 @@
       <label class="muted">Sort <select id="f-sort">
         <option value="custom">Custom (apply order)</option><option value="posted">Date posted</option><option value="found">Date found</option><option value="status">Status</option><option value="company">Company</option><option value="site">Site</option>
       </select></label>
+      <button class="btn" id="f-apply-queue" hidden title="Reorder the queue by this list's filters and sort. Your current order is saved first.">Apply to queue</button>
     </div>
     <div class="muted" id="order-hint"></div>
+    <details id="queue-orders">
+      <summary>Saved queue orders</summary>
+      <div class="row"><button class="btn small" id="save-order">Save current order</button>
+        <span class="muted">Applying a sort or restoring an order saves the order it replaces first, as a backup.</span></div>
+      <div id="order-list"></div>
+    </details>
     <div class="scroll">
       <table>
         <thead><tr><th>#</th><th>Title</th><th>Company</th><th>Location</th><th>Tags</th><th>Status</th></tr></thead>
@@ -393,11 +400,12 @@ async function loadJobs() {
   for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
   const data = await api(`/api/jobs?${params}`);
   const drag = canDrag();
+  $('#f-apply-queue').hidden = drag || (sort === 'custom' && Object.values(filters).every((v) => !v));
   $('#order-hint').textContent = drag
     ? 'This is the order batches apply in: ReadyToApply jobs first, then New. Drag a row by ⠿ to move it, or use Move to top on a job.'
     : sort === 'custom'
-      ? 'Custom order is the order batches apply in. To drag rows, clear the filters (Reset).'
-      : 'This sort only changes what you see. Batches follow Custom order; choose it to drag rows.';
+      ? 'Custom order is the order batches apply in. To drag rows, clear the filters (Reset), or use Apply to queue to put these jobs on top.'
+      : 'This sort only changes what you see. Batches follow Custom order; use Apply to queue to make it the apply order (your order is saved first).';
   const rows = data.jobs.map((job, i) => {
     const row = el('tr', { onclick: () => showDetail(job.url) },
     el('td', { class: 'pos' },
@@ -830,6 +838,53 @@ for (const box of document.querySelectorAll('details[data-section]')) {
   box.querySelector('summary').addEventListener('click', (e) => { if (e.target.closest('button, select, input, a')) e.preventDefault(); });
 }
 
+/* ---------- saved queue orders ---------- */
+// Describes the list's sort and filters in words, for the confirm box and the backup's name.
+function listLabel() {
+  const parts = Object.entries(filters).filter(([, v]) => v).map(([k]) => {
+    const node = $(`#f-${k}`);
+    return node.tagName === 'SELECT' ? node.selectedOptions[0].textContent : `"${filters.q}"`;
+  });
+  const by = $('#f-sort').selectedOptions[0].textContent;
+  return parts.length ? `${by}, only ${parts.join(', ')}` : by;
+}
+
+async function loadOrders() {
+  const orders = await api('/api/queue/orders');
+  $('#queue-orders > summary').textContent = `Saved queue orders (${orders.length})`;
+  fill($('#order-list'), orders.length ? orders.map((o) => el('div', { class: 'row' },
+    el('span', {}, o.name),
+    el('span', { class: 'muted' }, `${o.kind === 'backup' ? 'backup · ' : ''}${o.jobs} jobs · ${clock(o.createdAt)}`),
+    el('button', { class: 'btn small', onclick: attempt(async () => {
+      if (!confirm(`Put the queue back in "${o.name}"? Jobs added since are placed by posting date. The current order is saved first as a backup.`)) return;
+      const r = await api('/api/queue/orders/restore', { id: o.id });
+      toast(`Queue restored: ${r.restored} jobs back in place, ${r.placedByDate} newer ones placed by date.`);
+      sort = 'custom'; $('#f-sort').value = 'custom'; setFilters({}); loadOrders();
+    }) }, 'Restore'),
+    el('button', { class: 'btn small ghost', onclick: attempt(async () => {
+      if (!confirm(`Delete the saved order "${o.name}"? The queue itself doesn't change.`)) return;
+      await api('/api/queue/orders/delete', { id: o.id });
+      loadOrders();
+    }) }, 'Delete'))) : el('div', { class: 'muted' }, 'No saved orders yet.'));
+}
+
+$('#save-order').addEventListener('click', attempt(async () => {
+  const name = prompt('Name for this order:', `My order, ${new Date().toLocaleDateString()}`);
+  if (name === null) return;
+  const r = await api('/api/queue/orders/save', { name });
+  toast(`Saved "${r.name}".`);
+  loadOrders();
+}));
+
+$('#f-apply-queue').addEventListener('click', attempt(async () => {
+  const label = listLabel();
+  const filtered = Object.values(filters).some((v) => v);
+  if (!confirm(`Reorder the queue by ${label}?${filtered ? ' The matching jobs go to the top; the rest keep their order below them.' : ''} Your current order is saved first, so you can restore it under Saved queue orders.`)) return;
+  const r = await api('/api/queue/apply-sort', { filters, sort, label });
+  toast(`Queue reordered: ${r.moved} jobs placed by ${label}. Batches now follow this order.`);
+  sort = 'custom'; $('#f-sort').value = 'custom'; setFilters({}); loadOrders();
+}));
+
 /* ---------- wiring ---------- */
 let searchTimer;
 $('#f-q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { filters.q = $('#f-q').value; offset = 0; loadJobs(); }, 250); });
@@ -843,7 +898,7 @@ $('#next').addEventListener('click', () => { offset += PAGE_SIZE; loadJobs(); })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#detail').hidden = true; });
 
 (async function init() {
-  await attempt(async () => { await Promise.all([loadSummary(), loadJobs(), renderSchedule(), loadSearches(), loadBoards(), loadApply(), loadApplications(), loadReview(), loadApp()]); })();
+  await attempt(async () => { await Promise.all([loadSummary(), loadJobs(), renderSchedule(), loadSearches(), loadBoards(), loadApply(), loadApplications(), loadReview(), loadApp(), loadOrders()]); })();
   let tick = 0;
   const loop = async () => {
     if (appClosing) return;
