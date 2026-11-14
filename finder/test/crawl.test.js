@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { scrollStep } from '../src/shared/page.js';
 import { loadBigTech, loadConfig } from '../src/config.js';
 import { EventEmitter } from 'node:events';
-import { openChrome, signInChrome } from '../src/crawlers/browser.js';
+import { chromePath, openChrome, signInChrome } from '../src/crawlers/browser.js';
 import { crawlCommand, resolveApplyLinks, SIGN_IN_LINE } from '../src/crawl.js';
 import { greenhouseMy, normalize, parsePosted } from '../src/crawlers/greenhouseMy.js';
 import { linkedin, readApplyLink } from '../src/crawlers/linkedin.js';
@@ -254,7 +254,7 @@ function fakeChrome(tabLists) {
 
 const signInArgs = (fake, extra = {}) => ({
   profileDir: mkdtempSync(join(tmpdir(), 'auto-apply-signin-')), url: SIGN_IN, isSignedIn: greenhouseMy.signedIn, needsLogin: greenhouseMy.needsLogin,
-  pollMs: 1, settleMs: 0, spawnImpl: fake.spawnImpl, fetchImpl: fake.fetchImpl, ...extra,
+  pollMs: 1, settleMs: 0, spawnImpl: fake.spawnImpl, fetchImpl: fake.fetchImpl, chrome: '/fake/chrome', ...extra,
 });
 
 test('signInChrome waits for the sign-in page first, so the search page Chrome opens on is not taken as signed in', async () => {
@@ -387,4 +387,17 @@ test('Apply links a crawl did not get to are left unchecked, so the next crawl f
   const loginPage = { newPage: async () => ({ close: async () => {}, url: () => 'https://www.linkedin.com/login' }) };
   await assert.rejects(resolveApplyLinks({ db, crawler: signedOut, context: loginPage, urls: [li(3), li(4)], sleep: noSleep }), LoginRequiredError);
   assert.deepEqual(uncheckedApplyLinks(db, 'linkedin'), [li(3), li(4)], 'a signed-out page is never taken as Easy Apply');
+});
+
+test('chromePath finds Chrome where each system installs it, and says plainly when it is missing', () => {
+  const on = (...paths) => (p) => paths.includes(p);
+  assert.equal(chromePath({ platform: 'darwin', env: {}, exists: on('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome') }),
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+  const winEnv = { PROGRAMFILES: 'C:\\Program Files', 'PROGRAMFILES(X86)': 'C:\\Program Files (x86)', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' };
+  const perUser = chromePath({ platform: 'win32', env: winEnv, exists: (p) => p.startsWith('C:\\Users') && p.endsWith('chrome.exe') });
+  assert.match(perUser, /^C:\\Users\\me\\AppData\\Local[\\/]Google[\\/]Chrome[\\/]Application[\\/]chrome\.exe$/);
+  const system = chromePath({ platform: 'win32', env: winEnv, exists: (p) => p.startsWith('C:\\Program Files') });
+  assert.match(system, /^C:\\Program Files[\\/]Google/, 'Program Files is tried first');
+  assert.throws(() => chromePath({ platform: 'win32', env: winEnv, exists: () => false }), /Google Chrome wasn't found\. Install it/);
+  assert.throws(() => chromePath({ platform: 'sunos', env: {}, exists: () => true }), /doesn't know where Chrome goes on sunos/);
 });

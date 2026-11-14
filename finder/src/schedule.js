@@ -62,27 +62,16 @@ const USAGE = `Usage:
   node src/cli.js schedule status       Show on/off, time, and the last run
   node src/cli.js schedule run          Run discovery now (same as: discover)`;
 
-// Everything that touches the machine is injectable so the logic can be tested without launchd.
-export async function scheduleCommand(args, {
-  config,
-  label = LABEL,
-  platform = process.platform,
-  home = homedir(),
-  uid = process.getuid?.(),
-  launchctl = (a) => execFileSync('launchctl', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
-  nodePath = stableNodePath(process.execPath),
-}) {
-  const [sub, timeArg] = args;
-  if (!['on', 'off', 'set', 'status'].includes(sub)) return USAGE;
-  if (platform !== 'darwin') throw new Error('The scheduler uses macOS launchd. On other systems, run `node src/cli.js discover` from cron.');
+// Windows: Task Scheduler runs this small script every day. It sits beside the database, so the task's command stays short.
+export const TASK_NAME = 'JobApply\\Discover';
+export function renderTaskScript({ nodePath, cliPath, workingDir, logPath }) {
+  return ['@echo off', `cd /d "${workingDir}"`, 'set NODE_NO_WARNINGS=1', `"${nodePath}" "${cliPath}" discover >> "${logPath}" 2>&1`, ''].join('\r\n');
+}
 
-  const dataDir = dirname(config.dbPath);
-  const statePath = join(dataDir, 'schedule.json');
-  const logPath = join(dataDir, 'discover.log');
+// Each system's way to run discovery daily: install(time), remove(), isOn(), and a note for the ON message.
+function macScheduler({ label, home, uid, launchctl, nodePath, config, logPath }) {
   const plistPath = join(home, 'Library', 'LaunchAgents', `${label}.plist`);
   const domain = `gui/${uid}`;
-  const saved = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
-
   const isLoaded = () => {
     try {
       launchctl(['print', `${domain}/${label}`]);
@@ -94,37 +83,99 @@ export async function scheduleCommand(args, {
   const unload = () => {
     if (isLoaded()) launchctl(['bootout', `${domain}/${label}`]);
   };
-  const install = (time) => {
+  return {
+    installed: () => existsSync(plistPath),
+    isOn: () => existsSync(plistPath) && isLoaded(),
+    broken: () => existsSync(plistPath) && !isLoaded() ? 'The plist exists but launchd has not loaded it; run `schedule on` to repair.' : null,
+    install(time) {
+      mkdirSync(dirname(plistPath), { recursive: true });
+      writeFileSync(plistPath, renderPlist({ label, nodePath, cliPath: join(config.root, 'src', 'cli.js'), workingDir: config.root, logPath, hour: time.hour, minute: time.minute }));
+      unload();
+      launchctl(['bootstrap', domain, plistPath]);
+    },
+    remove() {
+      const was = existsSync(plistPath) || isLoaded();
+      unload();
+      if (existsSync(plistPath)) unlinkSync(plistPath);
+      return was;
+    },
+    note: 'If the Mac is asleep then, it runs when the Mac wakes.',
+  };
+}
+
+function windowsScheduler({ schtasks, nodePath, config, logPath, dataDir }) {
+  const scriptPath = join(dataDir, 'discover-task.cmd');
+  const exists = () => {
+    try {
+      schtasks(['/Query', '/TN', TASK_NAME]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    installed: exists,
+    isOn: exists,
+    broken: () => null,
+    install(time) {
+      writeFileSync(scriptPath, renderTaskScript({ nodePath, cliPath: join(config.root, 'src', 'cli.js'), workingDir: config.root, logPath }));
+      schtasks(['/Create', '/TN', TASK_NAME, '/SC', 'DAILY', '/ST', time.text, '/TR', `"${scriptPath}"`, '/F']);
+    },
+    remove() {
+      if (!exists()) return false;
+      schtasks(['/Delete', '/TN', TASK_NAME, '/F']);
+      return true;
+    },
+    note: 'It runs while you are signed in to Windows (a disconnected Remote Desktop session counts; signing out does not).',
+  };
+}
+
+// Everything that touches the machine is injectable so the logic can be tested without launchd or Task Scheduler.
+export async function scheduleCommand(args, {
+  config,
+  label = LABEL,
+  platform = process.platform,
+  home = homedir(),
+  uid = process.getuid?.(),
+  launchctl = (a) => execFileSync('launchctl', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }),
+  schtasks = (a) => execFileSync('schtasks', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }),
+  nodePath = stableNodePath(process.execPath),
+}) {
+  const [sub, timeArg] = args;
+  if (!['on', 'off', 'set', 'status'].includes(sub)) return USAGE;
+  if (!['darwin', 'win32'].includes(platform)) throw new Error('The daily run uses macOS launchd or Windows Task Scheduler. On other systems, run `node src/cli.js discover` from cron.');
+
+  const dataDir = dirname(config.dbPath);
+  const statePath = join(dataDir, 'schedule.json');
+  const logPath = join(dataDir, 'discover.log');
+  const saved = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
+  const scheduler = platform === 'win32'
+    ? windowsScheduler({ schtasks, nodePath, config, logPath, dataDir })
+    : macScheduler({ label, home, uid, launchctl, nodePath, config, logPath });
+  const remember = (time) => {
     mkdirSync(dataDir, { recursive: true });
-    mkdirSync(dirname(plistPath), { recursive: true });
     writeFileSync(statePath, `${JSON.stringify({ time: time.text })}\n`);
-    writeFileSync(plistPath, renderPlist({ label, nodePath, cliPath: join(config.root, 'src', 'cli.js'), workingDir: config.root, logPath, hour: time.hour, minute: time.minute }));
-    unload();
-    launchctl(['bootstrap', domain, plistPath]);
   };
 
   if (sub === 'on' || sub === 'set') {
     if (sub === 'set' && !timeArg) throw new Error('Usage: node src/cli.js schedule set HH:MM');
     const time = parseTime(timeArg ?? saved.time ?? DEFAULT_TIME);
-    if (sub === 'set' && !existsSync(plistPath)) {
-      mkdirSync(dataDir, { recursive: true });
-      writeFileSync(statePath, `${JSON.stringify({ time: time.text })}\n`);
+    if (sub === 'set' && !scheduler.installed()) {
+      remember(time);
       return `Saved ${time.text}. The schedule is OFF; turn it on with: node src/cli.js schedule on`;
     }
-    install(time);
-    return `Daily discovery is ON at ${time.text}. Log: ${logPath}\nIf the Mac is asleep then, it runs when the Mac wakes.`;
+    remember(time);
+    scheduler.install(time);
+    return `Daily discovery is ON at ${time.text}. Log: ${logPath}\n${scheduler.note}`;
   }
 
   if (sub === 'off') {
-    const was = existsSync(plistPath) || isLoaded();
-    unload();
-    if (existsSync(plistPath)) unlinkSync(plistPath);
-    return was ? `Daily discovery is OFF. The time (${saved.time ?? DEFAULT_TIME}) is remembered for next time.` : 'Daily discovery was already OFF.';
+    return scheduler.remove() ? `Daily discovery is OFF. The time (${saved.time ?? DEFAULT_TIME}) is remembered for next time.` : 'Daily discovery was already OFF.';
   }
 
-  const loaded = isLoaded();
-  const lines = [`Daily discovery: ${existsSync(plistPath) && loaded ? 'ON' : 'OFF'} (time ${saved.time ?? DEFAULT_TIME})`];
-  if (existsSync(plistPath) && !loaded) lines.push('The plist exists but launchd has not loaded it; run `schedule on` to repair.');
+  const lines = [`Daily discovery: ${scheduler.isOn() ? 'ON' : 'OFF'} (time ${saved.time ?? DEFAULT_TIME})`];
+  const broken = scheduler.broken();
+  if (broken) lines.push(broken);
   const last = existsSync(logPath) ? lastRun(readFileSync(logPath, 'utf8')) : null;
   lines.push(last ? `Last run: ${last}` : 'Last run: none logged yet', `Log: ${logPath}`);
   return lines.join('\n');

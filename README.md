@@ -18,7 +18,7 @@ Paths below are relative to this folder.
 | Folder | What it is |
 |---|---|
 | `finder/` | Node: finds jobs and runs the dashboard. Written to be moved to Python later. |
-| `launcher.py` | Starts, watches and closes everything. `Job Apply.command` and `Close Job Apply.command` run it. |
+| `launcher.py` | Starts, watches and closes everything. `Job Apply.command` and `Close Job Apply.command` run it on macOS, `Job Apply.cmd` and `Close Job Apply.cmd` on Windows. |
 | `server/` | Python (Flask): queue, batches, resume, AI, answer bank. |
 | `filler/` | Chrome extension: side panel, form filling, Manual/Auto switch. |
 | `db/schema.sql` | The tables. Both Node and Python read this file. |
@@ -28,9 +28,9 @@ Paths below are relative to this folder.
 
 ## Setup
 
-You need Python 3, Node.js 22.13 or newer, Google Chrome and LibreOffice (it makes the PDFs). The app runs on macOS. Its launcher should also work on Linux, but that hasn't been tested, and Windows isn't supported yet.
+You need Python 3, Node.js 22.13 or newer, Google Chrome and LibreOffice (it makes the PDFs). The app runs on macOS and Windows from the same code: each part checks which system it's on and uses that system's way (where Chrome is installed, which scheduler runs the daily search). Linux should work for the launcher but hasn't been tested.
 
-Double-click **Job Apply**. The first time, it installs what it needs, which takes a few minutes.
+Double-click **Job Apply** (`Job Apply.command` on macOS, `Job Apply.cmd` on Windows). The first time, it installs what it needs, which takes a few minutes.
 
 The dashboard then lists what's still missing at the top:
 
@@ -40,7 +40,7 @@ The dashboard then lists what's still missing at the top:
 | `resume-backup.pdf` | Your general resume. Used when tailoring fails, and it's what the AI reads about you. |
 | `.env` | `ANTHROPIC_API_KEY=your-key` |
 | `answer-style.md` | Optional. Samples of your writing, so AI answers sound like you. |
-| `answer-bank.json` | Optional. Load it with `server/venv/bin/python server/import_bank.py private/answer-bank.json`. |
+| `answer-bank.json` | Optional. Load it with `server/venv/bin/python server/import_bank.py private/answer-bank.json` (on Windows: `server\venv\Scripts\python.exe server\import_bank.py private\answer-bank.json`). |
 
 `private/config.json` is created for you. In it, set:
 - `file_name`: your resume's file name.
@@ -49,6 +49,13 @@ The dashboard then lists what's still missing at the top:
 **Location on the resume:** put `{{LOCATION}}` in `Template.docx` where your city goes, in the font you want. A job you'd work in person, hybrid or on-site, gets its own city there, like `Arlington, VA`. A remote-only job gets your `home_location`. If a job offers remote and in-person, the in-person city wins. Anything unclear, such as "Chicago Office" or a location with no city, gets your `home_location`. The panel shows which location each resume used. The form's location questions, like "Location (City)", get the same city, and the AI is told to use it too. That city is never saved to your answer bank, so your home stays your answer for every other job.
 
 **The extension is one step you do yourself, once.** Chrome doesn't let programs install an unpacked extension. The first start opens `chrome://extensions` and shows the folder: turn on Developer mode, click **Load unpacked**, and choose `filler`. Chrome remembers it. The dashboard's setup list clears this item once the side panel has been opened.
+
+## On Windows (including a Windows VPS)
+
+- Install Python 3, Node.js 22.13 or newer, Google Chrome and LibreOffice, then double-click `Job Apply.cmd`. More in `windows/README.md`.
+- **Daily search:** `node src/cli.js schedule on` (in `finder/`) or the dashboard's switch uses Windows Task Scheduler. The task runs while you're signed in to Windows. On a VPS, close the Remote Desktop window to disconnect; don't sign out, or Chrome, running batches and the daily task stop.
+- **Moving from a Mac:** copy `private/` and `data/` with the app closed, but not `data/chrome-profile` or `data/accounts-profile`. Chrome's saved sign-ins only work on the system that made them, so sign in again (LinkedIn, MyGreenhouse) on the new machine. Run only one copy of the app at a time, or the two databases drift apart.
+- **Keep it private:** the database holds site passwords and `private/` holds your API key. The app only listens on the machine itself; keep ports 5070 and 4173 closed to the internet, and allow Remote Desktop only from your own address.
 
 ## Setting up for a new person
 

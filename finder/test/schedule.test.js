@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { lastRun, parseTime, renderPlist, scheduleCommand, stableNodePath } from '../src/schedule.js';
+import { lastRun, parseTime, renderPlist, renderTaskScript, scheduleCommand, stableNodePath, TASK_NAME } from '../src/schedule.js';
 
 // A fake launchd: records calls and tracks whether the job is loaded.
 function fixture() {
@@ -104,4 +104,53 @@ test('unknown subcommands print usage, and non-macOS systems get a clear error',
   const f = fixture();
   assert.match(await f.run(), /Usage:/);
   await assert.rejects(scheduleCommand(['on'], { config: f.config, platform: 'linux', home: f.dir, uid: 1 }), /launchd/);
+});
+
+// A fake Windows Task Scheduler: records calls and tracks whether the task exists.
+function windowsFixture() {
+  const dir = mkdtempSync(join(tmpdir(), 'auto-apply-sched-win-'));
+  const config = { root: join(dir, 'proj'), dbPath: join(dir, 'proj', 'data', 'jobs.db') };
+  const calls = [];
+  let task = null;
+  const schtasks = (args) => {
+    calls.push(args);
+    if (args[0] === '/Query' && !task) throw new Error('ERROR: The system cannot find the file specified.');
+    if (args[0] === '/Create') task = args;
+    if (args[0] === '/Delete') task = null;
+    return '';
+  };
+  const launchctl = () => { throw new Error('launchctl must not be used on Windows'); };
+  const run = (...args) => scheduleCommand(args, { config, schtasks, launchctl, platform: 'win32', home: dir, nodePath: 'C:\\Program Files\\nodejs\\node.exe' });
+  return { dir, config, calls, run, task: () => task, script: join(config.root, 'data', 'discover-task.cmd') };
+}
+
+test('on Windows, schedule on creates a daily Task Scheduler task that runs discovery; status, set and off follow it', async () => {
+  const f = windowsFixture();
+  assert.match(await f.run('status'), /Daily discovery: OFF/);
+  const on = await f.run('on', '6:45');
+  assert.match(on, /ON at 06:45/);
+  assert.match(on, /signed in to Windows/);
+  assert.deepEqual(f.task(), ['/Create', '/TN', TASK_NAME, '/SC', 'DAILY', '/ST', '06:45', '/TR', `"${f.script}"`, '/F']);
+  const script = readFileSync(f.script, 'utf8');
+  assert.match(script, /"C:\\Program Files\\nodejs\\node\.exe" ".*cli\.js" discover >> ".*discover\.log" 2>&1/);
+  assert.match(script, /\r\n/, 'Windows line endings');
+  assert.match(await f.run('status'), /Daily discovery: ON \(time 06:45\)/);
+  await f.run('set', '20:10');
+  assert.equal(f.task()[6], '20:10');
+  assert.match(await f.run('off'), /OFF\. The time \(20:10\) is remembered/);
+  assert.equal(f.task(), null);
+  assert.match(await f.run('off'), /already OFF/);
+  assert.match(await f.run('set', '09:00'), /Saved 09:00\. The schedule is OFF/);
+  assert.equal(f.task(), null, 'set while off only saves the time');
+});
+
+test('renderTaskScript quotes paths with spaces and goes to the project folder first', () => {
+  const text = renderTaskScript({ nodePath: 'C:\\n\\node.exe', cliPath: 'C:\\My Projects\\finder\\src\\cli.js', workingDir: 'C:\\My Projects\\finder', logPath: 'C:\\My Projects\\data\\discover.log' });
+  assert.deepEqual(text.split('\r\n').slice(0, 2), ['@echo off', 'cd /d "C:\\My Projects\\finder"']);
+  assert.match(text, /"C:\\My Projects\\finder\\src\\cli\.js" discover/);
+});
+
+test('other systems are told to use cron', async () => {
+  const f = windowsFixture();
+  await assert.rejects(scheduleCommand(['on'], { config: f.config, platform: 'linux' }), /from cron/);
 });

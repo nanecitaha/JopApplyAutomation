@@ -1,8 +1,21 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { createServer } from 'node:net';
 
-export const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+// Where Google Chrome is installed, by system (process.platform). The first one that exists is used.
+const CHROME_LOCATIONS = {
+  darwin: () => ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'],
+  win32: (env) => [env.PROGRAMFILES ?? env.ProgramFiles, env['PROGRAMFILES(X86)'] ?? env['ProgramFiles(x86)'], env.LOCALAPPDATA]
+    .filter(Boolean).map((dir) => join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe')),
+  linux: () => ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/chrome'],
+};
+
+export function chromePath({ platform = process.platform, env = process.env, exists = existsSync } = {}) {
+  const found = (CHROME_LOCATIONS[platform]?.(env) ?? []).find((path) => exists(path));
+  if (!found) throw new Error(`Google Chrome wasn't found${CHROME_LOCATIONS[platform] ? '' : ` (the crawler doesn't know where Chrome goes on ${platform})`}. Install it from https://www.google.com/chrome and try again.`);
+  return found;
+}
 
 const baseArgs = (profileDir) => [`--user-data-dir=${profileDir}`, '--no-first-run', '--no-default-browser-check'];
 
@@ -35,10 +48,10 @@ async function waitForDevtools(port, child, timeoutMs = 20_000) {
 // tools control. Chrome only gets a local debugging port, which is used to read the list of open tabs (their addresses)
 // and, at the end, to ask Chrome to close. Nothing ever attaches to the pages. The session is saved in the profile folder.
 // Returns 'signed-in' (a tab left the sign-in pages), 'closed' (the person closed Chrome or every tab) or 'timeout'.
-export async function signInChrome({ profileDir, url, isSignedIn, needsLogin, timeoutMs = 15 * 60_000, pollMs = 1500, settleMs = 3000, spawnImpl = spawn, fetchImpl = fetch }) {
+export async function signInChrome({ profileDir, url, isSignedIn, needsLogin, timeoutMs = 15 * 60_000, pollMs = 1500, settleMs = 3000, spawnImpl = spawn, fetchImpl = fetch, chrome }) {
   mkdirSync(profileDir, { recursive: true });
   const port = await freePort();
-  const child = spawnImpl(CHROME_PATH, [...baseArgs(profileDir), `--remote-debugging-port=${port}`, url], { stdio: 'ignore' });
+  const child = spawnImpl(chrome ?? chromePath(), [...baseArgs(profileDir), `--remote-debugging-port=${port}`, url], { stdio: 'ignore' });
   child.once('error', () => {});
   const exited = new Promise((resolve) => (child.exitCode !== null ? resolve() : child.once('exit', resolve)));
   // If the run is stopped from the dashboard, don't leave this Chrome open: it would lock the profile for the next run.
@@ -106,7 +119,7 @@ export async function openChrome({ profileDir, headless = false }) {
   const { chromium } = await import('playwright-core');
   mkdirSync(profileDir, { recursive: true });
   const port = await freePort();
-  const child = spawn(CHROME_PATH, [...baseArgs(profileDir), `--remote-debugging-port=${port}`, ...(headless ? ['--headless=new'] : []), 'about:blank'], { stdio: 'ignore' });
+  const child = spawn(chromePath(), [...baseArgs(profileDir), `--remote-debugging-port=${port}`, ...(headless ? ['--headless=new'] : []), 'about:blank'], { stdio: 'ignore' });
   child.once('error', () => {});
   try {
     await waitForDevtools(port, child);
