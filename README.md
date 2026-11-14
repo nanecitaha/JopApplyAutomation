@@ -140,7 +140,7 @@ Form and job text comes from other people's sites and may try to instruct the AI
 - Only your bank fills demographic questions, or you if the form asks for an ID.
 - Legal, pay and work-status questions go to the AI only when you've written your position down, and it may only apply that. Legal ones count only from **Standard answers** on the dashboard.
 - Contact details from the bank aren't sent. Your resume is, and it includes whatever it says.
-- The AI answers from your resume, bank and standard answers, including what plainly follows from them (finished degree and full-time work: not a student; years of experience from your dates). Opinion or rating questions about the company get a favorable, believable choice. It returns "unknown" only for a specific fact it can't work out, and never invents an employer, date, degree, certification or skill. What the everyday model leaves unknown gets one more try on Claude Sonnet 5.5 before it comes to you.
+- The AI answers from your resume, bank and standard answers, including what plainly follows from them (finished degree and full-time work: not a student; years of experience from your dates). Opinion or rating questions about the company get a favorable, believable choice. It returns "unknown" only for a specific fact it can't work out, and never invents an employer, date, degree, certification or skill. Every AI call uses Claude Haiku 5.5 only. What it leaves unknown comes to you; there is no second try on a bigger model.
 - Every answer is checked before use: exact option match, length limit, no links or emails that aren't yours, no markup, and no claim that a person wrote it or that no AI was used.
 
 ## Accounts on application sites
