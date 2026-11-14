@@ -23,6 +23,7 @@ function migrate(db) {
   const has = (table, name) => db.prepare(`PRAGMA table_info(${table})`).all().some((column) => column.name === name);
   if (!has('applications', 'submitted_at')) db.exec('ALTER TABLE applications ADD COLUMN submitted_at TEXT');
   if (!has('jobs', 'queue_position')) db.exec('ALTER TABLE jobs ADD COLUMN queue_position REAL');
+  if (!has('jobs', 'apply_checked_at')) db.exec('ALTER TABLE jobs ADD COLUMN apply_checked_at TEXT');
   db.exec(MIGRATE);
   db.exec(QUEUE_FILL);
 }
@@ -282,6 +283,18 @@ export function setApplyUrl(db, url, applyUrl) {
   if (other) return 'duplicate';
   db.prepare('UPDATE jobs SET apply_url = ?, ats = ? WHERE url = ?').run(apply, classifyUrl(apply)?.ats ?? 'other', url);
   return 'set';
+}
+
+// Jobs from a listing site (LinkedIn) whose Apply link was never read: new in a crawl that stopped early, or found
+// before links were read at all. Open, still unapplied jobs only, oldest first.
+export function uncheckedApplyLinks(db, source, limit = 200) {
+  return db.prepare(`SELECT url FROM jobs WHERE source = ? AND ats = ? AND apply_checked_at IS NULL AND closed_at IS NULL
+    AND status IN ('New', 'ReadyToApply', 'NeedsHuman') ORDER BY rowid LIMIT ?`).all(source, source, limit).map((r) => r.url);
+}
+
+// The job's Apply link was read (company link saved, already listed, or Easy Apply), so it's never opened for it again.
+export function markApplyChecked(db, url, now = new Date()) {
+  db.prepare('UPDATE jobs SET apply_checked_at = ? WHERE url = ?').run(now.toISOString(), url);
 }
 
 export function saveDescribeError(db, url, message, now = new Date()) {

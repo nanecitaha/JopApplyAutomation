@@ -13,7 +13,7 @@ import { linkedin, readApplyLink } from '../src/crawlers/linkedin.js';
 import { crawlerNames, findCrawler } from '../src/crawlers/index.js';
 import { LoginRequiredError, runCrawl } from '../src/crawlers/run.js';
 import { describeReason, scrollUntilEnd } from '../src/crawlers/scroll.js';
-import { openDb, recordCrawled, setApplyUrl } from '../src/db.js';
+import { openDb, recordCrawled, setApplyUrl, uncheckedApplyLinks } from '../src/db.js';
 
 const config = loadConfig();
 const ctx = { bigTech: loadBigTech(config) };
@@ -369,4 +369,22 @@ test('a LinkedIn job gets its application address and site type, unless that job
   assert.equal(row(2).ats, 'linkedin', 'the Greenhouse job is already listed, so the LinkedIn copy stays unfillable');
   assert.deepEqual(row(3), { applyUrl: 'https://www.linkedin.com/jobs/view/3', ats: 'linkedin' }, 'Easy Apply keeps the LinkedIn link');
   assert.equal(setApplyUrl(db, li(1).replace(/\/$/, ''), targets[li(1)]), 'same');
+});
+
+test('Apply links a crawl did not get to are left unchecked, so the next crawl finishes them first; a sign-out stops it', async () => {
+  const db = await openDb(':memory:');
+  const li = (id) => `https://www.linkedin.com/jobs/view/${id}`;
+  recordCrawled(db, [1, 2, 3, 4].map((id) => ({ url: li(id), title: `Job ${id}`, company: 'Acme', source: 'linkedin', searchUrl: null })), ctx);
+  assert.deepEqual(uncheckedApplyLinks(db, 'linkedin'), [1, 2, 3, 4].map(li), 'jobs found before links were read are picked up too');
+  const context = { newPage: async () => ({ close: async () => {}, url: () => 'https://www.linkedin.com/jobs/view/x' }) };
+  const answers = { [li(1)]: 'https://job-boards.greenhouse.io/acme/jobs/7', [li(2)]: null, [li(3)]: new Error('page timed out') };
+  const crawler = { source: 'linkedin', applyLink: async (_p, u) => { const a = answers[u]; if (a instanceof Error) throw a; return a; } };
+  // The crawl was closed before job 4: jobs 1-3 were tried.
+  await quietly(() => resolveApplyLinks({ db, crawler, context, urls: [1, 2, 3].map(li), sleep: noSleep }));
+  assert.deepEqual(uncheckedApplyLinks(db, 'linkedin'), [li(3), li(4)], 'Workday/Greenhouse link saved and Easy Apply both count as checked; a failed read is retried');
+
+  const signedOut = { ...crawler, name: 'LinkedIn Jobs', needsLogin: linkedin.needsLogin, applyLink: async () => null };
+  const loginPage = { newPage: async () => ({ close: async () => {}, url: () => 'https://www.linkedin.com/login' }) };
+  await assert.rejects(resolveApplyLinks({ db, crawler: signedOut, context: loginPage, urls: [li(3), li(4)], sleep: noSleep }), LoginRequiredError);
+  assert.deepEqual(uncheckedApplyLinks(db, 'linkedin'), [li(3), li(4)], 'a signed-out page is never taken as Easy Apply');
 });
