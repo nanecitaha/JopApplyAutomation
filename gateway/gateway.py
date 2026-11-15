@@ -399,21 +399,21 @@ def message_html(message, ok=False):
 
 
 def login_page(csrf, message=''):
-    return page('Sign in to Job Apply', f'''{message_html(message)}<form class="narrow" method="post" action="/_gw/login">
+    return page('Sign in to Job Apply', f'''{message_html(message)}<form class="narrow" method="post" action="/gateway/login">
 <input type="hidden" name="csrf" value="{esc(csrf)}">
 <label>Email<input name="email" type="email" autocomplete="username" autocapitalize="none" required></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-<button>Sign in</button></form><p class="narrow">New here? <a href="/_gw/request">Ask for access</a>.</p>''')
+<button>Sign in</button></form><p class="narrow">New here? <a href="/gateway/request">Ask for access</a>.</p>''')
 
 
 def request_page(csrf, message='', done=False):
     if done:
         return page('Request sent', '<p class="narrow">Thanks. The admin will look at your request. Sign in any time to see whether it was '
-                                    'approved.</p><p><a href="/_gw/login">Sign in</a></p>')
+                                    'approved.</p><p><a href="/gateway/login">Sign in</a></p>')
     return page('Ask for access to Job Apply', f'''{message_html(message)}
 <p class="narrow note">Your request waits for the admin. Job Apply records your sign-ins (time, address, browser), what you do in
 it, and its AI use for you, to run it and to bill AI use. It never records your password, keys or codes.</p>
-<form class="narrow" method="post" action="/_gw/request"><input type="hidden" name="csrf" value="{esc(csrf)}">
+<form class="narrow" method="post" action="/gateway/request"><input type="hidden" name="csrf" value="{esc(csrf)}">
 <label>Full name (as on your resume; only the admin can change it later)<input name="name" autocomplete="name" required></label>
 <label>Email<input name="email" type="email" autocomplete="email" autocapitalize="none" required></label>
 <label>Password ({PASSWORD_RULE})<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required></label>
@@ -422,9 +422,9 @@ it, and its AI use for you, to run it and to bill AI use. It never records your 
 
 
 def nav_html(user, csrf):
-    admin = '<a href="/_gw/admin">Admin</a>' if user['role'] == 'admin' else ''
+    admin = '<a href="/gateway/admin">Admin</a>' if user['role'] == 'admin' else ''
     dashboard = '<a href="/">Dashboard</a>' if user['status'] == 'approved' else ''
-    return (f'<nav>{dashboard}<a href="/_gw/account">Account</a>{admin}<form method="post" action="/_gw/logout" style="display:inline">'
+    return (f'<nav>{dashboard}<a href="/gateway/account">Account</a>{admin}<form method="post" action="/gateway/logout" style="display:inline">'
             f'<input type="hidden" name="csrf" value="{esc(csrf)}"><button style="margin:0">Sign out</button></form></nav>')
 
 
@@ -441,14 +441,14 @@ def account_page(people, user, csrf, message='', ok=False, new_key=None):
             parts.append(f'<p class="ok">Your new key. Copy it now: it is shown only this once.</p><p class="key">{esc(new_key)}</p>'
                          '<p class="note">In the Job Apply extension: Settings, Access key. Any key made before stops working.</p>')
         made = f'Your key was made {esc((user["key_created_at"] or "")[:16].replace("T", " "))} UTC.' if user['key_hash'] else 'You have no key yet.'
-        parts.append(f'''<h2>Key for the extension</h2><p>{made}</p><form method="post" action="/_gw/account/key">
+        parts.append(f'''<h2>Key for the extension</h2><p>{made}</p><form method="post" action="/gateway/account/key">
 <input type="hidden" name="csrf" value="{esc(csrf)}"><button>{"Make a new key" if user["key_hash"] else "Make my key"}</button></form>''')
         rows = ''.join(f'<option value="{k}">{esc(v[0])}</option>' for k, v in UPLOADS.items())
         files = people.all('SELECT kind, file_name, size, uploaded_at FROM user_files WHERE user_id = ? AND replaced_at IS NULL ORDER BY kind', (user['id'],))
         listed = ''.join(f'<tr><td>{esc(UPLOADS.get(f["kind"], (f["kind"],))[0])}</td><td>{esc(f["file_name"])}</td><td>{f["size"]:,} bytes</td>'
                          f'<td>{esc(f["uploaded_at"][:16].replace("T", " "))}</td></tr>' for f in files) or '<tr><td colspan="4">Nothing yet.</td></tr>'
         parts.append(f'''<h2>Your files</h2><table><tr><th>What</th><th>File</th><th>Size</th><th>Uploaded (UTC)</th></tr>{listed}</table>
-<form method="post" action="/_gw/account/upload" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{esc(csrf)}">
+<form method="post" action="/gateway/account/upload" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{esc(csrf)}">
 <label>What it is<select name="kind">{rows}</select></label><label>File<input name="file" type="file" required></label><button>Upload</button></form>''')
         month = now_iso()[:7]
         bill = people.one('SELECT ai_calls, input_tokens, output_tokens, cost_usd, charge_usd FROM billing WHERE user_id = ? AND month = ?', (user['id'], month))
@@ -464,25 +464,25 @@ def admin_page(people, me, csrf, message='', ok=False):
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     pending = people.all("SELECT id, name, email, created_at FROM users WHERE status = 'pending' ORDER BY created_at")
     rows = ''.join(f'''<tr><td>{esc(p["name"])}</td><td>{esc(p["email"])}</td><td>{esc(p["created_at"][:16].replace("T", " "))}</td><td>
-<form method="post" action="/_gw/admin/decide">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}"><button name="decision" value="approve">Approve</button>
+<form method="post" action="/gateway/admin/decide">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}"><button name="decision" value="approve">Approve</button>
 <button name="decision" value="reject">Reject</button></form></td></tr>''' for p in pending) or '<tr><td colspan="4">No requests waiting.</td></tr>'
     people_rows = []
     for p in people.all("SELECT * FROM users WHERE status IN ('approved', 'removed', 'rejected') ORDER BY role, name"):
         signins = people.one("SELECT COUNT(*) AS n FROM user_sign_ins WHERE user_id = ? AND result = 'ok'", (p['id'],))['n']
-        limits = f'''<form method="post" action="/_gw/admin/limits">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
+        limits = f'''<form method="post" action="/gateway/admin/limits">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
 <input name="tokens" value="{esc(p["ai_token_limit"] if p["ai_token_limit"] is not None else "")}" placeholder="tokens" aria-label="Token limit">
 <input name="usd" value="{esc(p["ai_cost_limit_usd"] if p["ai_cost_limit_usd"] is not None else "")}" placeholder="$" aria-label="Dollar limit">
 <input name="price" value="{esc(p["price_per_usd"])}" aria-label="Price per dollar of AI cost"><button>Save</button></form>'''
-        remove = (f'<form method="post" action="/_gw/admin/remove">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}"><button>Remove</button></form>'
+        remove = (f'<form method="post" action="/gateway/admin/remove">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}"><button>Remove</button></form>'
                   if p['role'] != 'admin' and p['status'] == 'approved' else '')
-        rename = f'''<form method="post" action="/_gw/admin/rename">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
+        rename = f'''<form method="post" action="/gateway/admin/rename">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
 <input name="name" value="{esc(p["name"])}" aria-label="Name" style="width:10em"><button>Rename</button></form>'''
         people_rows.append(f'''<tr><td>{rename}<br>{esc(p["email"])}<br><span class="note">{esc(p["role"])}, {esc(p["status"])}</span></td>
 <td>{esc((p["last_seen_at"] or "never")[:16].replace("T", " "))}<br><span class="note">{esc(p["last_seen_ip"] or "")}</span><br>{signins} sign-ins</td>
 <td>{p["ai_tokens_used"]:,} tokens<br>{money(p["ai_cost_usd"])} cost</td><td>{limits}</td><td>{remove}</td></tr>''')
     bills = people.all('SELECT b.*, u.name FROM billing b JOIN users u ON u.id = b.user_id ORDER BY b.month DESC, u.name LIMIT 60')
     bill_rows = ''.join(f'''<tr><td>{esc(b["month"])}</td><td>{esc(b["name"])}</td><td>{b["ai_calls"]:,}</td><td>{b["input_tokens"] + b["output_tokens"]:,}</td>
-<td>{money(b["cost_usd"])}</td><td>{money(b["charge_usd"])}</td><td><form method="post" action="/_gw/admin/paid">{hidden}
+<td>{money(b["cost_usd"])}</td><td>{money(b["charge_usd"])}</td><td><form method="post" action="/gateway/admin/paid">{hidden}
 <input type="hidden" name="id" value="{esc(b["user_id"])}"><input type="hidden" name="month" value="{esc(b["month"])}">
 <button name="paid" value="{0 if b["paid"] else 1}">{"Paid" if b["paid"] else "Mark paid"}</button></form></td></tr>''' for b in bills) or '<tr><td colspan="7">No AI use yet.</td></tr>'
     signins = people.all('SELECT s.at, s.ip, s.result, s.name_tried, u.name FROM user_sign_ins s LEFT JOIN users u ON u.id = s.user_id ORDER BY s.id DESC LIMIT 30')
@@ -698,33 +698,39 @@ class Gateway:
                 if not self.path.startswith('/') or self.path.startswith('//'):
                     return self.reply(400, page('Bad request', ''))
                 path = urlsplit(self.path).path
+                canonical = gateway_path(path)
+                if canonical != path:
+                    if self.command not in ('GET', 'HEAD'):
+                        return self.reply(404, page('Not found', ''))
+                    query = urlsplit(self.path).query
+                    return self.go(canonical + ('?' + query if query else ''))
                 cookies = self.headers.get('Cookie')
                 unsafe = self.command not in ('GET', 'HEAD')
                 if unsafe and not gw.same_origin(self.headers):
                     return self.reply(403, page('Not allowed', '<p>This request did not come from the Job Apply page.</p>'))
                 try:
-                    if path in ('/_gw/login', '/_gw/request'):
+                    if path in ('/gateway/login', '/gateway/request'):
                         return self.anonymous(path, cookies)
                     token = cookie_of(cookies, SESSION_COOKIE)
                     user, session = gw.user_for(token, self.client_ip())
                     if not user:
                         if self.command == 'GET' and 'text/html' in (self.headers.get('Accept') or ''):
-                            return self.go('/_gw/login')
+                            return self.go('/gateway/login')
                         return self.reply(401, json.dumps({'error': 'Signed out. Reload the page to sign in.'}), 'application/json')
                     self.who = user['email']
-                    if path.startswith('/_gw/'):
+                    if path.startswith('/gateway/'):
                         return self.signed_in(path, user, session, token)
                     if path == '/open':
                         return self.reply(404, page('Not found', ''))
                     if user['status'] != 'approved':
-                        return self.go('/_gw/account') if self.command == 'GET' else self.reply(403, page('Not approved yet', ''))
+                        return self.go('/gateway/account') if self.command == 'GET' else self.reply(403, page('Not approved yet', ''))
                     return self.proxy(user)
                 except ValueError as e:
                     return self.reply(413 if str(e) == 'too large' else 400, page('Not accepted', f'<p class="err">{esc(e)}</p>'))
 
             def anonymous(self, path, cookies):
                 ip = self.client_ip()
-                if path == '/_gw/login':
+                if path == '/gateway/login':
                     if not unsafe_method(self):
                         return self.anonymous_form(login_page)
                     form = self.form()
@@ -735,7 +741,7 @@ class Gateway:
                         return self.anonymous_form(lambda c: login_page(c, outcome), 401)
                     self.who = (form.get('email') or '').strip()
                     return self.go('/', self.session_cookie(token))
-                # /_gw/request
+                # /gateway/request
                 if not unsafe_method(self):
                     return self.anonymous_form(request_page)
                 form = self.form()
@@ -761,47 +767,47 @@ class Gateway:
                     else:
                         form, upload = self.form(), None
                     if not hmac.compare_digest(session['csrf'], form.get('csrf', '')):
-                        return self.reply(403, page('The page expired', '<p><a href="/_gw/account">Go back</a> and try again.</p>'))
+                        return self.reply(403, page('The page expired', '<p><a href="/gateway/account">Go back</a> and try again.</p>'))
                 else:
                     form, upload = {}, None
-                if path == '/_gw/logout' and unsafe_method(self):
+                if path == '/gateway/logout' and unsafe_method(self):
                     s = gw.sessions.end(token)
                     if s:
                         people.session_ended(s['id'], s['row'], 'signed_out')
-                    return self.go('/_gw/login', [f'{SESSION_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'])
-                if path == '/_gw/account':
+                    return self.go('/gateway/login', [f'{SESSION_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'])
+                if path == '/gateway/account':
                     return self.reply(200, account_page(people, user, session['csrf']))
-                if path == '/_gw/account/key' and unsafe_method(self) and user['status'] == 'approved':
+                if path == '/gateway/account/key' and unsafe_method(self) and user['status'] == 'approved':
                     key = people.new_key(user['id'], ip)
                     return self.reply(200, account_page(people, people.by_id(user['id']), session['csrf'], new_key=key))
-                if path == '/_gw/account/upload' and unsafe_method(self) and user['status'] == 'approved':
+                if path == '/gateway/account/upload' and unsafe_method(self) and user['status'] == 'approved':
                     try:
                         note = people.save_upload(user, form.get('kind'), *(upload or ('', b'')), ip=ip)
                     except ValueError as e:
                         return self.reply(400, account_page(people, user, session['csrf'], str(e)))
                     return self.reply(200, account_page(people, user, session['csrf'], note, ok=True))
-                if path.startswith('/_gw/admin'):
+                if path.startswith('/gateway/admin'):
                     if user['role'] != 'admin' or user['status'] != 'approved':
                         return self.reply(404, page('Not found', ''))
-                    if path == '/_gw/admin':
+                    if path == '/gateway/admin':
                         return self.reply(200, admin_page(people, user, session['csrf']))
                     if not unsafe_method(self):
                         return self.reply(405, page('Not allowed', ''))
                     try:
                         target = form.get('id', '')
-                        if path == '/_gw/admin/decide':
+                        if path == '/gateway/admin/decide':
                             people.decide(target, user['id'], form.get('decision') == 'approve', ip=ip)
                             note = 'Approved: they can sign in and make their key.' if form.get('decision') == 'approve' else 'Rejected.'
-                        elif path == '/_gw/admin/limits':
+                        elif path == '/gateway/admin/limits':
                             people.set_limits(target, form.get('tokens', ''), form.get('usd', ''), form.get('price', ''), user['id'], ip)
                             note = 'Limits saved.'
-                        elif path == '/_gw/admin/remove':
+                        elif path == '/gateway/admin/remove':
                             people.remove(target, user['id'], ip)
                             note = 'Removed: their sign-in and key stopped working.'
-                        elif path == '/_gw/admin/rename':
+                        elif path == '/gateway/admin/rename':
                             people.rename(target, form.get('name'), user['id'], ip)
                             note = 'Name changed.'
-                        elif path == '/_gw/admin/paid':
+                        elif path == '/gateway/admin/paid':
                             people.write('UPDATE billing SET paid = ?, paid_at = ? WHERE user_id = ? AND month = ?',
                                          (int(form.get('paid') == '1'), now_iso() if form.get('paid') == '1' else None, target, form.get('month')))
                             note = 'Billing updated.'
@@ -869,6 +875,18 @@ def multipart(content_type, body):
         else:
             fields[name] = data.decode('utf-8', 'replace')
     return fields, upload
+
+
+def gateway_path(path):
+    """The gateway's own pages live under /gateway/. Other capitalizations (/Gateway/admin) and the old /_gw/ addresses
+    lead there; everything else is the dashboard's and stays as it is."""
+    lower = path.lower()
+    if lower in ('/gateway', '/gateway/', '/_gw', '/_gw/'):
+        return '/gateway/account'
+    for prefix in ('/gateway/', '/_gw/'):
+        if lower.startswith(prefix):
+            return '/gateway/' + path[len(prefix):].lower()
+    return path
 
 
 def address_only(value):

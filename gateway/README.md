@@ -14,13 +14,13 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 
 ## Pages
 
-- **Request access** (`/_gw/request`): name, email and a password. The request waits; nothing opens until it is approved.
+- **Request access** (`/gateway/request`): name, email and a password. The request waits; nothing opens until it is approved.
   It says what is recorded about each person.
-- **Sign in** (`/_gw/login`): email and password.
-- **Account** (`/_gw/account`): whether you are approved; **Make my key** / **Make a new key** for the extension (shown
+- **Sign in** (`/gateway/login`): email and password.
+- **Account** (`/gateway/account`): whether you are approved; **Make my key** / **Make a new key** for the extension (shown
   once: only its fingerprint is kept, and a new one stops the old one); uploads (resume template, backup resume,
   experience.json, answer style, an answer bank export); this month's AI use and your limit.
-- **Admin** (`/_gw/admin`, admin only): approve or reject requests; each person's last sign-in, AI use, token and dollar
+- **Admin** (`/gateway/admin`, admin only): approve or reject requests; each person's last sign-in, AI use, token and dollar
   limits and price; rename (the name is locked for everyone else) or remove someone; monthly billing with a Paid switch;
   the latest sign-ins.
 

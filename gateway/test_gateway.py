@@ -133,8 +133,8 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def sign_in(self, browser, email, password):
-        csrf = browser.csrf('/_gw/login')
-        return browser.post('/_gw/login', {'csrf': csrf, 'email': email, 'password': password})
+        csrf = browser.csrf('/gateway/login')
+        return browser.post('/gateway/login', {'csrf': csrf, 'email': email, 'password': password})
 
     def admin(self):
         b = Browser(self.port)
@@ -144,15 +144,15 @@ class Base(unittest.TestCase):
 
     def ask_for_access(self, name='New Person', email='new@example.test'):
         b = Browser(self.port, ip='198.51.100.9')
-        csrf = b.csrf('/_gw/request')
-        status, text, _ = b.post('/_gw/request', {'csrf': csrf, 'name': name, 'email': email, 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
+        csrf = b.csrf('/gateway/request')
+        status, text, _ = b.post('/gateway/request', {'csrf': csrf, 'name': name, 'email': email, 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
         self.assertEqual(status, 200, text)
         return b, self.people.by_email(email)
 
     def approve(self, user_id):
         a = self.admin()
-        csrf = a.csrf('/_gw/admin')
-        status, text, _ = a.post('/_gw/admin/decide', {'csrf': csrf, 'id': user_id, 'decision': 'approve'})
+        csrf = a.csrf('/gateway/admin')
+        status, text, _ = a.post('/gateway/admin/decide', {'csrf': csrf, 'id': user_id, 'decision': 'approve'})
         self.assertEqual(status, 200, text)
         return a
 
@@ -171,12 +171,12 @@ class RequestAndApproval(Base):
         # They can sign in, but only see that they are waiting.
         self.first_sign_in(b, 'new@example.test')
         status, _, headers = b.get('/')
-        self.assertEqual((status, headers.get('Location')), (303, '/_gw/account'))
-        self.assertIn('Waiting for the admin', b.get('/_gw/account')[1])
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/account'))
+        self.assertIn('Waiting for the admin', b.get('/gateway/account')[1])
         self.assertEqual(self.dashboard.seen, [])
         # The admin sees and approves the request: their folder exists, and their name is in their answer bank.
         a = self.admin()
-        self.assertIn('new@example.test', a.get('/_gw/admin')[1])
+        self.assertIn('new@example.test', a.get('/gateway/admin')[1])
         self.approve(user['id'])
         user = self.people.by_id(user['id'])
         self.assertEqual(user['status'], 'approved')
@@ -192,7 +192,7 @@ class RequestAndApproval(Base):
     def test_a_rejected_person_can_not_sign_in(self):
         b, user = self.ask_for_access()
         a = self.admin()
-        a.post('/_gw/admin/decide', {'csrf': a.csrf('/_gw/admin'), 'id': user['id'], 'decision': 'reject'})
+        a.post('/gateway/admin/decide', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'decision': 'reject'})
         status, text, _ = self.sign_in(Browser(self.port), 'new@example.test', NEW_PASSWORD)
         self.assertEqual(status, 401)
         self.assertIn('not approved', text)
@@ -200,12 +200,12 @@ class RequestAndApproval(Base):
     def test_the_same_email_can_not_ask_twice_and_an_address_can_not_flood_requests(self):
         self.ask_for_access()
         b = Browser(self.port, ip='198.51.100.10')
-        status, text, _ = b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'X Y', 'email': 'new@example.test', 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
+        status, text, _ = b.post('/gateway/request', {'csrf': b.csrf('/gateway/request'), 'name': 'X Y', 'email': 'new@example.test', 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
         self.assertEqual(status, 400)
         self.assertIn('already', text)
         for i in range(gw.IP_FAILS):
-            b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'Flood Er', 'email': f'f{i}@example.test', 'password': 'short', 'again': 'short'})
-        status, _, _ = b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'Flood Er', 'email': 'last@example.test', 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
+            b.post('/gateway/request', {'csrf': b.csrf('/gateway/request'), 'name': 'Flood Er', 'email': f'f{i}@example.test', 'password': 'short', 'again': 'short'})
+        status, _, _ = b.post('/gateway/request', {'csrf': b.csrf('/gateway/request'), 'name': 'Flood Er', 'email': 'last@example.test', 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
         self.assertEqual(status, 429)
         self.assertIsNone(self.people.by_email('last@example.test'))
 
@@ -218,7 +218,7 @@ class RequestAndApproval(Base):
             self.assertIn(missing, gw.password_problem(weak), weak)
         self.assertEqual(gw.password_problem(''), 'The password needs 12 characters, an upper case letter, a lower case letter, a number, a special character.')
         b = Browser(self.port)
-        status, text, _ = b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'Weak Pass', 'email': 'weak@example.test', 'password': 'nospecialchar12', 'again': 'nospecialchar12'})
+        status, text, _ = b.post('/gateway/request', {'csrf': b.csrf('/gateway/request'), 'name': 'Weak Pass', 'email': 'weak@example.test', 'password': 'nospecialchar12', 'again': 'nospecialchar12'})
         self.assertEqual(status, 400)
         self.assertIn('an upper case letter', text)
         self.assertIsNone(self.people.by_email('weak@example.test'))
@@ -227,8 +227,8 @@ class RequestAndApproval(Base):
         b, user = self.ask_for_access()
         self.approve(user['id'])
         self.first_sign_in(b, 'new@example.test')
-        self.assertEqual(b.get('/_gw/admin')[0], 404)
-        status, _, _ = b.post('/_gw/admin/decide', {'csrf': b.csrf('/_gw/account'), 'id': user['id'], 'decision': 'approve'})
+        self.assertEqual(b.get('/gateway/admin')[0], 404)
+        status, _, _ = b.post('/gateway/admin/decide', {'csrf': b.csrf('/gateway/account'), 'id': user['id'], 'decision': 'approve'})
         self.assertEqual(status, 404)
 
 
@@ -254,27 +254,27 @@ class SignIn(Base):
 
     def test_there_is_no_code_step(self):
         self.assertEqual(self.sign_in(Browser(self.port), ADMIN_EMAIL, ADMIN_PASSWORD)[0], 303)
-        self.assertNotIn('name="code"', Browser(self.port).get('/_gw/login')[1])
-        self.assertEqual(Browser(self.port).get('/_gw/setup')[2].get('Location'), '/_gw/login')
+        self.assertNotIn('name="code"', Browser(self.port).get('/gateway/login')[1])
+        self.assertEqual(Browser(self.port).get('/gateway/setup')[2].get('Location'), '/gateway/login')
 
     def test_sessions_end_when_idle_or_on_sign_out_and_the_end_is_recorded(self):
         a = self.admin()
-        self.assertEqual(a.get('/_gw/account')[0], 200)
-        a.post('/_gw/logout', {'csrf': a.csrf('/_gw/account')})
-        self.assertEqual(a.get('/_gw/account')[2].get('Location'), '/_gw/login')
+        self.assertEqual(a.get('/gateway/account')[0], 200)
+        a.post('/gateway/logout', {'csrf': a.csrf('/gateway/account')})
+        self.assertEqual(a.get('/gateway/account')[2].get('Location'), '/gateway/login')
         self.assertEqual(self.people.one("SELECT end_reason FROM user_sign_ins WHERE result = 'ok' ORDER BY id DESC")['end_reason'], 'signed_out')
         a = self.admin()
         self.clock.t += gw.IDLE_SECONDS + 1
-        self.assertEqual(a.get('/_gw/account')[2].get('Location'), '/_gw/login')
+        self.assertEqual(a.get('/gateway/account')[2].get('Location'), '/gateway/login')
         self.assertEqual(self.people.one("SELECT end_reason FROM user_sign_ins WHERE result = 'ok' ORDER BY id DESC")['end_reason'], 'idle')
 
     def test_a_removed_person_is_signed_out_at_once_and_their_key_stops(self):
         b, user = self.ask_for_access()
         a = self.approve(user['id'])
         self.first_sign_in(b, 'new@example.test')
-        b.post('/_gw/account/key', {'csrf': b.csrf('/_gw/account')})
+        b.post('/gateway/account/key', {'csrf': b.csrf('/gateway/account')})
         self.assertIsNotNone(self.people.by_id(user['id'])['key_hash'])
-        a.post('/_gw/admin/remove', {'csrf': a.csrf('/_gw/admin'), 'id': user['id']})
+        a.post('/gateway/admin/remove', {'csrf': a.csrf('/gateway/admin'), 'id': user['id']})
         self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 401)
         removed = self.people.by_id(user['id'])
         self.assertEqual((removed['status'], removed['key_hash']), ('removed', None))
@@ -284,15 +284,15 @@ class SignIn(Base):
 
     def test_changes_need_the_page_own_origin_and_its_form_value(self):
         a = self.admin()
-        self.assertEqual(a.post('/_gw/account/key', {'csrf': a.csrf('/_gw/account')}, origin='https://evil.test')[0], 403)
-        self.assertEqual(a.post('/_gw/account/key', {'csrf': 'forged'})[0], 403)
+        self.assertEqual(a.post('/gateway/account/key', {'csrf': a.csrf('/gateway/account')}, origin='https://evil.test')[0], 403)
+        self.assertEqual(a.post('/gateway/account/key', {'csrf': 'forged'})[0], 403)
         self.assertEqual(a.post('/api/run', {'task': 'x'}, origin=None)[0], 403)
         self.assertIsNone(self.people.by_id(self.admin_id)['key_hash'])
 
     def test_the_log_never_has_passwords_or_keys(self):
         b = Browser(self.port)
         self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD)
-        _, text, _ = b.post('/_gw/account/key', {'csrf': b.csrf('/_gw/account')})
+        _, text, _ = b.post('/gateway/account/key', {'csrf': b.csrf('/gateway/account')})
         key = re.search(r'<p class="key">([^<]+)</p>', text).group(1)
         b.get('/api/jobs?secret=query-text', accept='application/json')
         log = '\n'.join(self.logged)
@@ -303,22 +303,22 @@ class SignIn(Base):
 class KeysUploadsAndBilling(Base):
     def test_the_key_is_shown_once_and_only_its_fingerprint_is_kept(self):
         a = self.admin()
-        _, text, _ = a.post('/_gw/account/key', {'csrf': a.csrf('/_gw/account')})
+        _, text, _ = a.post('/gateway/account/key', {'csrf': a.csrf('/gateway/account')})
         key = re.search(r'<p class="key">([^<]+)</p>', text).group(1)
         self.assertEqual(self.people.by_id(self.admin_id)['key_hash'], gw.fingerprint(key))
-        self.assertNotIn(key, a.get('/_gw/account')[1])
+        self.assertNotIn(key, a.get('/gateway/account')[1])
         self.assertNotIn(key, open(self.db_path, 'rb').read().decode('latin-1'))
-        a.post('/_gw/account/key', {'csrf': a.csrf('/_gw/account')})
+        a.post('/gateway/account/key', {'csrf': a.csrf('/gateway/account')})
         self.assertNotEqual(self.people.by_id(self.admin_id)['key_hash'], gw.fingerprint(key))  # the old one stopped
 
     def upload(self, browser, kind, name, data):
-        csrf = browser.csrf('/_gw/account')
+        csrf = browser.csrf('/gateway/account')
         boundary = 'testboundary123'
         body = (f'--{boundary}\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{csrf}\r\n'
                 f'--{boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\n{kind}\r\n'
                 f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode() \
             + data + f'\r\n--{boundary}--\r\n'.encode()
-        return browser.request('POST', '/_gw/account/upload', raw=body, content_type=f'multipart/form-data; boundary={boundary}')
+        return browser.request('POST', '/gateway/account/upload', raw=body, content_type=f'multipart/form-data; boundary={boundary}')
 
     def approved_newcomer(self):
         b, user = self.ask_for_access()
@@ -351,14 +351,14 @@ class KeysUploadsAndBilling(Base):
     def test_the_admin_sets_limits_and_price_renames_and_marks_bills_paid(self):
         _, user = self.ask_for_access()
         a = self.approve(user['id'])
-        a.post('/_gw/admin/limits', {'csrf': a.csrf('/_gw/admin'), 'id': user['id'], 'tokens': '50000', 'usd': '2.5', 'price': '1.5'})
+        a.post('/gateway/admin/limits', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'tokens': '50000', 'usd': '2.5', 'price': '1.5'})
         row = self.people.by_id(user['id'])
         self.assertEqual((row['ai_token_limit'], row['ai_cost_limit_usd'], row['price_per_usd']), (50000, 2.5, 1.5))
-        a.post('/_gw/admin/rename', {'csrf': a.csrf('/_gw/admin'), 'id': user['id'], 'name': 'Renamed Person'})
+        a.post('/gateway/admin/rename', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'name': 'Renamed Person'})
         self.assertEqual(self.people.one("SELECT answer FROM answer_bank WHERE user_id = ? AND id = 'first_name'", (user['id'],))['answer'], 'Renamed')
         self.people.write("INSERT INTO billing (user_id, month, ai_calls, cost_usd, charge_usd) VALUES (?, '2026-11', 3, 1.0, 1.5)", (user['id'],))
-        self.assertIn('$1.5000', a.get('/_gw/admin')[1])
-        a.post('/_gw/admin/paid', {'csrf': a.csrf('/_gw/admin'), 'id': user['id'], 'month': '2026-11', 'paid': '1'})
+        self.assertIn('$1.5000', a.get('/gateway/admin')[1])
+        a.post('/gateway/admin/paid', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'month': '2026-11', 'paid': '1'})
         self.assertEqual(self.people.one('SELECT paid FROM billing WHERE user_id = ?', (user['id'],))['paid'], 1)
 
 
@@ -376,12 +376,20 @@ class Proxy(Base):
 
     def test_signed_out_requests_never_reach_the_dashboard(self):
         b = Browser(self.port)
-        self.assertEqual(b.get('/')[2].get('Location'), '/_gw/login')
+        self.assertEqual(b.get('/')[2].get('Location'), '/gateway/login')
         self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 401)
         self.assertEqual(self.dashboard.seen, [])
 
 
 class ShapeAndCommands(unittest.TestCase):
+    def test_the_gateway_pages_are_under_gateway_whatever_the_capitals_and_old_addresses_lead_there(self):
+        self.assertEqual(gw.gateway_path('/gateway/admin'), '/gateway/admin')
+        self.assertEqual(gw.gateway_path('/Gateway/Admin'), '/gateway/admin')
+        self.assertEqual(gw.gateway_path('/_gw/login'), '/gateway/login')
+        self.assertEqual(gw.gateway_path('/Gateway'), '/gateway/account')
+        self.assertEqual(gw.gateway_path('/api/jobs'), '/api/jobs')
+        self.assertEqual(gw.gateway_path('/gatewayish'), '/gatewayish')
+
     def test_behind_iis_the_port_comes_from_iis_and_addresses_lose_their_port(self):
         self.assertEqual(gw.listen_address(None, {'ASPNETCORE_PORT': '23456'}), '127.0.0.1:23456')
         self.assertEqual(gw.listen_address(None, {}), '127.0.0.1:8470')
