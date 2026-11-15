@@ -13,6 +13,7 @@ from docx.shared import Pt, RGBColor
 
 import access_key
 import ai
+import filler_record
 import store
 from platform_tools import find_libreoffice
 from resume_location import job_location, residency_conflict
@@ -316,6 +317,24 @@ def tech_stack():
         store.save_tech_stack(conn, job['url'], tools)
     return jsonify({"ok": True, "tools": tools, "source": "ai", "fullJd": jd})
 
+# Who did what (user_activity): every change a person makes through the server, by its path. Only ids and URLs go in,
+# never what was typed.
+
+@app.after_request
+def note_activity(response):
+    who = g.get('person')
+    if who and request.method == 'POST' and response.status_code < 400 and request.path not in ('/bank/upsert',):
+        try:
+            data = request.get_json(silent=True) or {}
+            target = next((str(data[k])[:500] for k in ('url', 'jobUrl', 'applicationId', 'runId') if data.get(k) not in (None, '')), None)
+            detail = {k: data[k] for k in ('outcome', 'count', 'mode') if k in data}
+            store.log_activity(db(), f'server{request.path}'[:120], target, detail or None, caller_ip(), 'extension')
+            db().commit()
+        except Exception:
+            pass  # the log never stops a request
+    return response
+
+
 @app.after_request
 def report_filler_ai_usage(response):
     if request.path in ('/ai/answer', '/ai/repair', '/ai/choose'):
@@ -575,6 +594,7 @@ SMART_DIR = os.path.join(os.path.dirname(DB_PATH), 'smart-filler', 'runs')  # ne
 SMART_CLI = os.path.join(ROOT, 'smart-filler', 'src', 'cli.js')
 smart_runs = {}  # run id -> Popen
 smart_owner = {}  # run id -> the user id of the person who started it
+smart_meta = {}  # run id -> {application_id, recorded}: the run's fields and AI calls go into the database once it ends
 
 
 def filler_for(url):
@@ -678,6 +698,9 @@ def smart_fill_start():
     smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                           env={**os.environ, 'JOB_APPLY_KEY': g.key, 'JOB_APPLY_USER': store.uid(db())})
     smart_owner[run_id] = store.uid(db())
+    application = data.get('applicationId')
+    smart_meta[run_id] = {'application_id': application if isinstance(application, int) and not isinstance(application, bool) else None,
+                          'recorded': False}
     print(f"Page-by-page filler started for {url} (run {run_id})")
     return jsonify({"ok": True, "id": run_id})
 
@@ -707,6 +730,13 @@ def smart_fill_status(run_id):
             pass
         status = {**status, "state": "done", "status": status.get('status') or 'failed',
                   "reason": status.get('reason') or f"The filler stopped unexpectedly. {tail}".strip()}
+    meta = smart_meta.get(run_id)
+    if status.get('state') == 'done' and meta and not meta['recorded'] and status.get('report'):
+        meta['recorded'] = True
+        try:
+            filler_record.record_run(db(), status['report'], meta['application_id'], allowed_dir=os.path.dirname(SMART_DIR))
+        except Exception as e:  # the record is for later reading; the run's own result still goes back to the panel
+            print(f'Could not record filler run {run_id}: {type(e).__name__}')
     return jsonify(status or {"state": "starting", "message": "Starting…"})
 
 

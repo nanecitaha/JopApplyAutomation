@@ -92,6 +92,10 @@ test("one person's ids reach none of the other's rows, and nothing of theirs cha
     assert.equal(f.mine.prepare('SELECT COUNT(*) AS n FROM saved_searches').get().n, 1);
     assert.equal(f.mine.prepare('SELECT COUNT(*) AS n FROM queue_orders').get().n, 1);
     assert.equal(f.mine.prepare("SELECT COUNT(*) AS n FROM answer_bank WHERE user_id = ?").get(OTHER).n, 0);
+    // Who did what is recorded for the person who did it, by path and the URL or id it was about.
+    const theirActivity = f.mine.raw.prepare('SELECT action, target FROM user_activity WHERE user_id = ? ORDER BY id').all(OTHER).map((r) => [r.action, r.target]);
+    assert.ok(theirActivity.some(([action, target]) => action === 'dashboard/api/status' && target === gh(3)), JSON.stringify(theirActivity));
+    assert.equal(f.mine.raw.prepare('SELECT COUNT(*) AS n FROM user_activity WHERE user_id = ?').get(ADMIN).n, 0);
   } finally {
     f.close();
   }

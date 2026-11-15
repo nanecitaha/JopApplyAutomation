@@ -634,7 +634,20 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
         if (!req.headers['content-type']?.startsWith('application/json')) throw fail(415, 'Send JSON.');
         body = await readJson(req);
       }
-      send(res, 200, await route({ query: url.searchParams, body, me, my }));
+      const result = await route({ query: url.searchParams, body, me, my });
+      // Who did what (user_activity): every change a person makes on the dashboard, by its path, with only the ids or
+      // URL it was about, never what was typed.
+      if (req.method === 'POST') {
+        try {
+          const target = ['url', 'id', 'searchId', 'task'].map((k) => body[k]).find((v) => v != null && v !== '');
+          my.prepare('INSERT INTO user_activity (user_id, at, action, target, ip, via) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(me.id, now().toISOString(), `dashboard${url.pathname}`.slice(0, 120), target == null ? null : String(target).slice(0, 500),
+              String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '').split(',').pop().trim().slice(0, 64), req.headers['x-job-apply-gateway'] ? 'gateway' : 'dashboard');
+        } catch {
+          // the log never stops a request
+        }
+      }
+      send(res, 200, result);
     } catch (e) {
       send(res, e.status ?? 500, { error: e.message });
     }

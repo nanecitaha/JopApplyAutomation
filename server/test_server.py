@@ -23,6 +23,7 @@ os.environ['JOB_APPLY_CONFIG'] = CONFIG
 os.environ['JOB_APPLY_KEY'] = 'test-key'
 
 import ai  # noqa: E402
+import filler_record  # noqa: E402
 import server  # noqa: E402
 import store  # noqa: E402
 
@@ -1094,6 +1095,61 @@ class TwoPeople(Base):
         finally:
             conn.close()
         self.assertFalse(store.spend_reached(self.conn))  # the admin's own spending is separate
+
+
+class FillerRecordAndActivity(Base):
+    """What the filler saw and did, and who did what, kept for the person (made-up runs only)."""
+
+    def made_up_run(self, folder):
+        os.makedirs(folder, exist_ok=True)
+        audit = os.path.join(folder, 'run-audit.jsonl')
+        events = [
+            {'type': 'fill.attempt', 'step': 'My Information', 'field': {'question': 'Phone Number', 'answer': '+1 555-555-0100', 'outcome': 'verified'}},
+            {'type': 'ai.request', 'id': 1, 'step': 'My Information', 'kind': 'repair', 'request': {'question': 'Phone Number', 'value': '+1 555-555-0100', 'error': 'Enter a valid format'}},
+            {'type': 'ai.response', 'id': 1, 'step': 'My Information', 'response': {'action': 'fill', 'value': '555-555-0100', 'reason': 'Drop the country code'}},
+            {'type': 'repair.outcome', 'step': 'My Information', 'field': {'question': 'Phone Number', 'verdict': 'accepted', 'verified': True}},
+            {'type': 'ai.request', 'id': 1, 'phase': 'stop-diagnosis', 'kind': 'navigation', 'request': {'question': 'My Information'}},
+            {'type': 'ai.response', 'id': 1, 'phase': 'stop-diagnosis', 'response': {'action': 'stop', 'reason': 'A field is still flagged'}},
+        ]
+        with open(audit, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(json.dumps(e) for e in events) + '\n')
+        report = os.path.join(folder, 'run.json')
+        with open(report, 'w', encoding='utf-8') as f:
+            json.dump({'url': 'https://acme.wd1.myworkdayjobs.com/job/1', 'auditPath': audit,
+                       'pages': [{'step': 'My Information', 'fields': [
+                           {'question': 'Phone Number', 'answer': '+1 555-555-0100', 'source': 'bank', 'status': 'filled', 'required': True},
+                           {'question': 'Resume', 'kind': 'file', 'answer': os.path.join(folder, 'Test_Person_Resume.pdf'), 'source': 'bank', 'status': 'filled'},
+                           {'question': 'Phone Number', 'answer': '555-555-0100', 'source': 'ai-repair', 'status': 'filled', 'required': True}]}],
+                       'blockers': [{'code': 'invalid', 'question': 'Phone Number', 'shows': '555-555-0100', 'why': 'Error: Enter a valid format'}]}, f)
+        return report
+
+    def test_a_finished_run_becomes_field_rows_and_ai_calls_for_its_person(self):
+        folder = os.path.join(TMP, 'smart-filler')
+        report = self.made_up_run(folder)
+        self.assertEqual(filler_record.record_run(self.conn, report, 7, allowed_dir=TMP), (3, 2))
+        fields = self.conn.execute('SELECT user_id, application_id, page, question, answer, source, status, site_error, shown_after FROM filler_fields ORDER BY id').fetchall()
+        self.assertEqual([f['user_id'] for f in fields], [ADMIN] * 3)
+        self.assertEqual(fields[0]['site_error'], 'Error: Enter a valid format')
+        self.assertEqual(fields[1]['answer'], 'Test_Person_Resume.pdf')  # an upload: its file name only
+        self.assertEqual(fields[2]['source'], 'ai-repair')
+        calls = self.conn.execute('SELECT user_id, application_id, kind, verdict, kept, request, response FROM ai_calls ORDER BY id').fetchall()
+        self.assertEqual([(c['kind'], c['verdict'], c['kept']) for c in calls], [('repair', 'accepted', 1), ('diagnosis', 'unused', None)])
+        self.assertIn('Drop the country code', calls[0]['response'])
+        self.assertEqual({c['user_id'] for c in calls}, {ADMIN})
+
+    def test_a_report_outside_the_filler_folder_is_never_read(self):
+        report = self.made_up_run(os.path.join(TMP, 'elsewhere'))
+        self.assertEqual(filler_record.record_run(self.conn, report, None, allowed_dir=os.path.join(TMP, 'smart-filler')), (0, 0))
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM filler_fields').fetchone()[0], 0)
+
+    def test_every_change_through_the_server_is_logged_without_what_was_typed(self):
+        url = add_job(self.conn, 1)
+        self.web.post('/mark-applied', json={'url': url})
+        self.web.post('/bank/upsert', json={'entries': [{'id': 'why', 'q': 'Why?', 'answer': 'private words'}]})
+        rows = self.conn.execute('SELECT user_id, action, target, via FROM user_activity ORDER BY id').fetchall()
+        self.assertIn((ADMIN, 'server/mark-applied', url, 'extension'), [tuple(r) for r in rows])
+        everything = json.dumps([dict(r) for r in self.conn.execute('SELECT * FROM user_activity').fetchall()])
+        self.assertNotIn('private words', everything)
 
 
 if __name__ == '__main__':
