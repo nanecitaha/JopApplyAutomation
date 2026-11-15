@@ -172,6 +172,10 @@ class GatewayTest(unittest.TestCase):
         self.clock.now += 30
         self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a))[0].status, 303)
 
+    def test_the_sign_in_page_lets_the_browser_send_its_origin(self):
+        res, _ = self.request('GET', '/_gw/login')
+        self.assertEqual(res.getheader('Referrer-Policy'), 'same-origin')  # no-referrer makes form posts say Origin: null
+
     def test_the_sign_in_form_needs_its_own_token_and_this_site_as_origin(self):
         self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a), csrf=False)[0].status, 403)
         self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a), origin='https://evil.example')[0].status, 403)

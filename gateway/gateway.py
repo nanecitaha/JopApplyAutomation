@@ -53,7 +53,8 @@ SECURITY_HEADERS = {
     'Strict-Transport-Security': 'max-age=31536000',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
-    'Referrer-Policy': 'no-referrer',
+    # Not no-referrer: with it, browsers send "Origin: null" on form posts, and the sign-in form's Origin check fails.
+    'Referrer-Policy': 'same-origin',
 }
 
 
