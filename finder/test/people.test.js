@@ -61,6 +61,15 @@ test('each person sees only their own jobs, searches, settings, applications, an
     f.mine.raw.prepare("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 10, 'x', ?)").run(OTHER, ADMIN);
     f.mine.raw.prepare("INSERT INTO billing (user_id, month, ai_calls, cost_usd, charge_usd) VALUES (?, '2026-11', 2, 1, 1.5)").run(OTHER);
     assert.deepEqual((await f.other('/api/apply')).data.wallet, { added: 10, charged: 1.5, left: 8.5 });
+    // Their spending limit is held to their wallet, and the AI model isn't theirs to change; the admin's is neither.
+    const saved = (await f.other('/api/settings', { spendLimit: 20, model: 'some-other-model' })).data;
+    assert.deepEqual(saved.limitCapped, { asked: 20, set: 8.5 });
+    assert.equal(saved.spend_limit_usd, 8.5);
+    assert.equal(saved.ai_model, 'claude-haiku-5-5');
+    assert.equal((await f.other('/api/settings', { spendLimit: 3 })).data.limitCapped, undefined);
+    const mine = (await f.admin('/api/settings', { spendLimit: 50 })).data;
+    assert.equal(mine.spend_limit_usd, 50);
+    assert.equal(mine.limitCapped, undefined);
     assert.deepEqual((await f.other('/api/applications')).data, []);
     assert.deepEqual((await f.other('/api/review')).data, []);
     assert.deepEqual((await f.other('/api/queue/orders')).data, []);

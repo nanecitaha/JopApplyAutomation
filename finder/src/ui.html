@@ -137,7 +137,7 @@
         <label>Spending limit $ <input type="number" id="set-limit" min="0" step="0.5"></label>
         <label>Daily applications <input type="number" id="set-daily" min="0"></label>
         <label>Per company, per day <input type="number" id="set-company" min="0"></label>
-        <label>AI model <select id="set-model"></select></label>
+        <label id="set-model-label">AI model <select id="set-model"></select></label>
         <button class="btn" type="submit">Save</button>
       </div>
     </form>
@@ -669,6 +669,9 @@ let settingsLoaded = false;
 async function loadApply() {
   const view = await api('/api/apply');
   const s = view.settings;
+  myWallet = view.wallet;
+  // The AI model is the admin's choice; everyone else has a wallet and doesn't see it.
+  $('#set-model-label').style.display = view.wallet ? 'none' : '';
   if (!settingsLoaded) {
     settingsLoaded = true;
     $('#set-include').value = s.title_include.join(', ');
@@ -693,12 +696,25 @@ async function loadApply() {
   $('#review-count').textContent = view.pendingReview ? `(${view.pendingReview})` : '';
 }
 
+let myWallet = null;
+
 $('#settings-form').addEventListener('submit', (e) => {
   e.preventDefault();
   attempt(async () => {
-    await api('/api/settings', { titleInclude: $('#set-include').value, titleExclude: $('#set-exclude').value, standardAnswers: $('#set-standard').value, skipCitizen: $('#set-skip-citizen').checked, skipClearance: $('#set-skip-clearance').checked, spendLimit: $('#set-limit').value,
-      dailyLimit: $('#set-daily').value, perCompanyLimit: $('#set-company').value, model: $('#set-model').value });
-    toast('Saved.');
+    // The spending limit can't be more than what is left in your wallet: say so first, then save it at that.
+    const left = myWallet ? Math.max(Math.floor(myWallet.left * 100) / 100, 0) : null;
+    let warning = '';
+    if (left != null && Number($('#set-limit').value) > left) {
+      warning = `Your spending limit can't be more than the $${left.toFixed(2)} left in your wallet, so it is set to $${left.toFixed(2)}. Ask the admin for more credit.`;
+      $('#set-limit').value = left;
+    }
+    const body = { titleInclude: $('#set-include').value, titleExclude: $('#set-exclude').value, standardAnswers: $('#set-standard').value, skipCitizen: $('#set-skip-citizen').checked, skipClearance: $('#set-skip-clearance').checked, spendLimit: $('#set-limit').value,
+      dailyLimit: $('#set-daily').value, perCompanyLimit: $('#set-company').value };
+    if (!myWallet) body.model = $('#set-model').value;
+    const saved = await api('/api/settings', body);
+    if (saved.limitCapped && !warning) warning = `Your spending limit can't be more than the $${saved.limitCapped.set.toFixed(2)} left in your wallet, so it is set to $${saved.limitCapped.set.toFixed(2)}.`;
+    toast(warning || 'Saved.');
+    if (warning) $('#set-limit').value = saved.spend_limit_usd;
     await loadApply();
   })();
 });

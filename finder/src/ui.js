@@ -197,23 +197,34 @@ function positive(value, name) {
   return n;
 }
 
+// Everyone but the admin: the AI model is not theirs to choose, and their spending limit can't be more than what is left
+// in their wallet (it is set to that, and the reply says so).
 export function saveSettings(db, body) {
   const clean = {};
+  const wallet = walletOf(db);
+  let capped = null;
   if ('titleInclude' in body) clean.title_include = termList(body.titleInclude);
   if ('titleExclude' in body) clean.title_exclude = termList(body.titleExclude);
-  if ('spendLimit' in body) clean.spend_limit_usd = positive(body.spendLimit, 'Spending limit');
+  if ('spendLimit' in body) {
+    clean.spend_limit_usd = positive(body.spendLimit, 'Spending limit');
+    const left = wallet ? Math.max(Math.floor(wallet.left * 100) / 100, 0) : null;
+    if (left != null && clean.spend_limit_usd > left) {
+      capped = { asked: clean.spend_limit_usd, set: left };
+      clean.spend_limit_usd = left;
+    }
+  }
   if ('dailyLimit' in body) clean.daily_limit = Math.floor(positive(body.dailyLimit, 'Daily limit'));
   if ('perCompanyLimit' in body) clean.per_company_daily_limit = Math.floor(positive(body.perCompanyLimit, 'Per-company limit'));
   if ('standardAnswers' in body) clean.standard_answers = String(body.standardAnswers ?? '').trim().slice(0, 5000);
   if ('skipCitizen' in body) clean.skip_citizen_required = Boolean(body.skipCitizen);
   if ('skipClearance' in body) clean.skip_clearance_required = Boolean(body.skipClearance);
-  if ('model' in body) {
+  if ('model' in body && !wallet) {
     if (!AI_MODELS.includes(body.model)) throw fail(400, `Model must be one of: ${AI_MODELS.join(', ')}.`);
     clean.ai_model = body.model;
   }
   const put = db.prepare('INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value');
   for (const [key, value] of Object.entries(clean)) put.run(uidOf(db), key, JSON.stringify(value));
-  return readSettings(db);
+  return capped ? { ...readSettings(db), limitCapped: capped } : readSettings(db);
 }
 
 // The same rules as server/store.py, from the one file both read.
