@@ -1,3 +1,4 @@
+import collections
 import hashlib
 import os
 import json
@@ -60,6 +61,31 @@ COVER_LETTER_PATHS = [project_path(p) for p in ([config["cover_letter_path"]] if
 LOCATION_PLACEHOLDER = config.get("location_placeholder", "{{LOCATION}}")
 HOME_LOCATION = config.get("home_location", "")
 
+# Each person's own files. The admin's are the ones in config.json (private/, as before); everyone else's are in their
+# folder, data/users/<id>/, which only the app writes (uploads from their Account page).
+Files = collections.namedtuple('Files', 'template output_dir backup_resume style cover_letters home_location file_name')
+USERS_DIR = os.path.join(os.path.dirname(DB_PATH), 'users')
+
+
+def files():
+    if 'files' not in g:
+        who = store.person(db(), store.uid(db()))
+        folder = (who['folder'] if who else '') or '.'
+        if folder == '.':
+            g.files = Files(TEMPLATE_PATH, OUTPUT_DIR, BACKUP_RESUME, STYLE_PATH, COVER_LETTER_PATHS, HOME_LOCATION, FILE_NAME)
+        else:
+            base = os.path.join(USERS_DIR, who['id'])
+            if not re.fullmatch(r'[0-9a-f-]{36}', who['id']):
+                raise PermissionError('This person has no folder.')
+            settings = store.get_settings(db())
+            private = os.path.join(base, 'private')
+            g.files = Files(os.path.join(private, 'Template.docx'), os.path.join(base, 'resumes'), os.path.join(private, 'resume-backup.pdf'),
+                            os.path.join(private, 'answer-style.md'),
+                            [os.path.join(private, 'cover-letter.pdf'), os.path.join(private, 'cover-letter.docx')],
+                            settings.get('home_location') or '', settings.get('file_name') or 'Resume.docx')
+    return g.files
+
+
 def db():
     if 'conn' not in g:
         g.conn = store.connect(DB_PATH)
@@ -88,16 +114,28 @@ _access_key = None
 
 
 def server_access_key():
-    """Made on first use if this copy has none. The filler this server starts inherits it through JOB_APPLY_KEY."""
+    """The admin's copy key (private/access-key), made on first use. On a database just migrated it becomes the admin's
+    key (users.key_hash). Every other person has their own key, from their Account page."""
     global _access_key
     if _access_key is None:
         _access_key = access_key.load(CONFIG_PATH, create=True)
-        os.environ['JOB_APPLY_KEY'] = _access_key
     return _access_key
+
+
+def claim_admin_key(conn):
+    """Right after the migration the admin has no key fingerprint yet: this copy's key becomes theirs."""
+    admin = store.admin_without_key(conn)
+    if admin:
+        store.set_key_hash(conn, admin['id'], access_key.fingerprint(server_access_key()))
 
 
 # Requests that need no key: a browser's CORS preflight (it never carries one) and the health check, which shows nothing.
 OPEN_PATHS = {'/test'}
+_devices_noted = {}
+
+
+def caller_ip():
+    return request.remote_addr or ''
 
 
 @app.before_request
@@ -106,10 +144,24 @@ def only_the_extension():
     origin = request.headers.get('Origin', '')
     if host not in LOCAL_HOSTS or (origin and not origin.startswith('chrome-extension://')):
         return jsonify({"error": "Forbidden"}), 403
-    if request.method != 'OPTIONS' and request.path not in OPEN_PATHS:
-        if not access_key.matches(server_access_key(), request.headers.get(access_key.HEADER)):
-            return jsonify({"error": "Missing or wrong access key. Paste the key from private/access-key into the "
-                                     "extension's Settings (Access key)."}), 401
+    if request.method == 'OPTIONS' or request.path in OPEN_PATHS:
+        return None
+    given = request.headers.get(access_key.HEADER) or ''
+    who = store.person_for_key_hash(db(), access_key.fingerprint(given)) if given else None
+    if not who:
+        return jsonify({"error": "Missing or wrong access key. Copy your key from your Account page into the "
+                                 "extension's Settings (Access key)."}), 401
+    # From here on every read and write is this person's own (store.uid).
+    db().uid = who['id']
+    g.person = who
+    # The filler this request starts calls back with the same key, so it works for the same person.
+    g.key = given
+    store.seen(db(), who['id'], caller_ip())
+    device = request.headers.get('X-Job-Apply-Device')
+    if device and time.time() - _devices_noted.get((who['id'], device), 0) > 60:
+        _devices_noted[(who['id'], device)] = time.time()
+        store.note_device(db(), device, request.headers.get('X-Job-Apply-Version'), request.headers.get('User-Agent', '')[:200],
+                          request.headers.get('Sec-CH-UA-Platform', '')[:40] or None, caller_ip())
     if origin:
         note_extension_seen()
 
@@ -184,14 +236,14 @@ def generate_doc():
     
     # 1. Create the unique application folder
     folder_name = f"{company}_{role}_{guid}"
-    folder_path = os.path.join(OUTPUT_DIR, folder_name)
+    folder_path = os.path.join(files().output_dir, folder_name)
     os.makedirs(folder_path, exist_ok=True)
 
     # 2. Log it in the database (including the full JD)
     store.log_resume(db(), data.get('jobUrl'), company, role, tech_stack, folder_path, 'tailored', full_jd, data.get('contextKey'))
 
     # 3. Open template and replace text
-    doc = Document(TEMPLATE_PATH)
+    doc = Document(files().template)
     for paragraph in doc.paragraphs:
         replace_and_style_text(paragraph, details)
     for table in doc.tables:
@@ -199,10 +251,10 @@ def generate_doc():
             for cell in row.cells:
                 for paragraph in cell.paragraphs:
                     replace_and_style_text(paragraph, details)
-    fill_location(doc, data.get('location') or HOME_LOCATION)
+    fill_location(doc, data.get('location') or files().home_location)
 
     # 4. Save temporary .docx
-    temp_docx_path = os.path.join(folder_path, FILE_NAME)
+    temp_docx_path = os.path.join(folder_path, files().file_name)
     doc.save(temp_docx_path)
 
     # 5. Convert to PDF using LibreOffice (Headless Mode)
@@ -232,11 +284,11 @@ def generate_doc():
 def resume_key(stack_text, location):
     """Everything a tailored resume is made from. None if the template can't be read, so a new one is made."""
     try:
-        with open(TEMPLATE_PATH, 'rb') as f:
+        with open(files().template, 'rb') as f:
             template = hashlib.sha256(f.read()).hexdigest()
     except OSError:
         return None
-    parts = [template, stack_text, location, FILE_NAME, PLACEHOLDER, FONT_SIZE, FONT_COLOR, LOCATION_PLACEHOLDER]
+    parts = [template, stack_text, location, files().file_name, PLACEHOLDER, FONT_SIZE, FONT_COLOR, LOCATION_PLACEHOLDER]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 def job_label(job):
@@ -298,11 +350,11 @@ def ai_answer():
     job = store.find_job(conn, data.get('url', ''))
     jd = (job['description'] if job else '') or data.get('jd', '')
     try:
-        place = job_location(job, HOME_LOCATION)
+        place = job_location(job, files().home_location)
         location_note = (f"For this application you live in {place['location']}: it's what this job's resume and form show. "
                          f"Use it for every question about where you live, reside or are based, state residency included; "
                          f"the resume's other address does not apply.") if place['inPerson'] else ''
-        answers = ai.answer_questions(conn, questions, ai.read_resume_text(BACKUP_RESUME), jd, job_url=job['url'] if job else None, style=ai.read_style(STYLE_PATH), location_note=location_note)
+        answers = ai.answer_questions(conn, questions, ai.read_resume_text(files().backup_resume), jd, job_url=job['url'] if job else None, style=ai.read_style(files().style), location_note=location_note)
         # Never a claim to live somewhere other than this application's location ("I am a California resident" on a
         # form that says Renton, WA): the question is left for you.
         for qid, result in list(answers.items()):
@@ -317,7 +369,7 @@ def ai_answer():
 # location questions, so the form and the resume agree.
 @app.route('/job-location', methods=['POST'])
 def job_location_route():
-    return jsonify(job_location(store.find_job(db(), (request.json or {}).get('url', '')), HOME_LOCATION))
+    return jsonify(job_location(store.find_job(db(), (request.json or {}).get('url', '')), files().home_location))
 
 # For the filler: does this form rule the job out for this person? Batches skip those.
 @app.route('/job-check', methods=['POST'])
@@ -343,8 +395,11 @@ def get_bank():
 @app.route('/bank/upsert', methods=['POST'])
 def upsert_bank():
     data = request.json or {}
-    store.upsert_bank(db(), [e for e in data.get('entries', []) if e.get('id')], data.get('deleted', []))
-    return jsonify({"ok": True})
+    locked = store.upsert_bank(db(), [e for e in data.get('entries', []) if e.get('id')], data.get('deleted', []),
+                               admin=g.person['role'] == 'admin')
+    # Locked entries (your name) stay as the admin set them; the extension takes these back into its own copy.
+    bank = store.get_bank(db())
+    return jsonify({"ok": True, "locked": {i: bank[i] for i in locked if i in bank}})
 
 # Batches: the panel's Start button, then one job at a time.
 @app.route('/batch/start', methods=['POST'])
@@ -427,12 +482,12 @@ def send_resume(file_path, name, source, note='', data=None, location=''):
     return response
 
 def send_backup(data, job_url, company, role, jd, reason):
-    if not os.path.isfile(BACKUP_RESUME):
-        return jsonify({"status": "error", "message": f"{reason} No backup resume at {BACKUP_RESUME}."}), 500
-    store.log_resume(db(), job_url, company, role, '', BACKUP_RESUME, 'backup', jd)
+    if not os.path.isfile(files().backup_resume):
+        return jsonify({"status": "error", "message": f"{reason} No backup resume at {files().backup_resume}."}), 500
+    store.log_resume(db(), job_url, company, role, '', files().backup_resume, 'backup', jd)
     print(f"Using the backup resume: {reason}")
-    base = os.path.splitext(FILE_NAME)[0]
-    return send_resume(BACKUP_RESUME, base + '.pdf', 'backup', reason, data)
+    base = os.path.splitext(files().file_name)[0]
+    return send_resume(files().backup_resume, base + '.pdf', 'backup', reason, data)
 
 # For the filler: the tailored resume for this job as a PDF, or the backup resume if that can't be made.
 @app.route('/tailor', methods=['POST'])
@@ -449,14 +504,14 @@ def tailor():
     jd = (job['description'] if job else '') or data.get('jd', '')
     if not stack_text:
         return send_backup(data, job_url, company, role, jd, data.get('stackError') or 'No tech stack for this job.')
-    place = job_location(job, HOME_LOCATION)
+    place = job_location(job, files().home_location)
     location, location_reason = place['location'], place['reason']
     print(f"Resume location for {company} - {role}: {location or '(none set)'} ({location_reason})")
     shown_location = f'{location} ({location_reason})' if location else ''
     # A retry of the same job reuses its resume, unless anything that goes into it changed.
     key = resume_key(stack_text, location)
     saved = key and store.saved_resume(db(), job_url, key)
-    saved_pdf = saved and os.path.join(saved['folder_path'], os.path.splitext(FILE_NAME)[0] + '.pdf')
+    saved_pdf = saved and os.path.join(saved['folder_path'], os.path.splitext(files().file_name)[0] + '.pdf')
     if saved_pdf and os.path.isfile(saved_pdf):
         print(f"Reusing the resume made {saved['created_at'][:16]} for {company} - {role}")
         return send_resume(saved_pdf, os.path.basename(saved_pdf), 'tailored', '', data, f'{shown_location}, saved resume reused'.lstrip(', '))
@@ -467,7 +522,7 @@ def tailor():
             folder_path = generate_doc().get_json()['path']
     except Exception as e:  # any tailoring failure still leaves a resume to send
         return send_backup(data, job_url, company, role, jd, f'Tailoring failed: {e}')
-    pdf = os.path.join(folder_path, os.path.splitext(FILE_NAME)[0] + '.pdf')
+    pdf = os.path.join(folder_path, os.path.splitext(files().file_name)[0] + '.pdf')
     if os.path.isfile(pdf):
         return send_resume(pdf, os.path.basename(pdf), 'tailored', '', data, shown_location)
     return send_backup(data, job_url, company, role, jd, 'The tailored PDF was not created.')
@@ -475,14 +530,14 @@ def tailor():
 def cover_letter_pdf():
     """The cover letter as a file to attach: a PDF as it is, a .docx turned into a PDF once (and again when it
     changes). Returns (path, name) or (None, reason)."""
-    source = next((p for p in COVER_LETTER_PATHS if os.path.isfile(p)), None)
+    source = next((p for p in files().cover_letters if os.path.isfile(p)), None)
     if not source:
         return None, 'No cover letter is set up. Save it as private/cover-letter.pdf (or .docx), or set cover_letter_path in private/config.json.'
-    base = os.path.splitext(FILE_NAME)[0]
+    base = os.path.splitext(files().file_name)[0]
     name = (re.sub(r'resume|cv', 'Cover_Letter', base, flags=re.I) if re.search(r'resume|cv', base, re.I) else base + '_Cover_Letter') + '.pdf'
     if source.lower().endswith('.pdf'):
         return source, name
-    out_dir = os.path.join(OUTPUT_DIR, '_cover-letter')
+    out_dir = os.path.join(files().output_dir, '_cover-letter')
     pdf = os.path.join(out_dir, os.path.splitext(os.path.basename(source))[0] + '.pdf')
     if not (os.path.isfile(pdf) and os.path.getmtime(pdf) >= os.path.getmtime(source)):
         os.makedirs(out_dir, exist_ok=True)
@@ -519,6 +574,7 @@ SMART_HOSTS = re.compile(r'\.(myworkdayjobs|myworkdaysite)\.com$', re.I)
 SMART_DIR = os.path.join(os.path.dirname(DB_PATH), 'smart-filler', 'runs')  # next to the database, like the filler's reports
 SMART_CLI = os.path.join(ROOT, 'smart-filler', 'src', 'cli.js')
 smart_runs = {}  # run id -> Popen
+smart_owner = {}  # run id -> the user id of the person who started it
 
 
 def filler_for(url):
@@ -581,7 +637,7 @@ def auto_submit_allowed(application_id, url):
     if isinstance(application_id, bool) or not isinstance(application_id, int):
         return False
     row = db().execute("""SELECT a.mode, a.status, a.apply_url, j.ats FROM applications a JOIN jobs j ON j.url = a.job_url
-                          WHERE a.id = ?""", (application_id,)).fetchone()
+                          WHERE a.user_id = ? AND a.id = ?""", (store.uid(db()), application_id)).fetchone()
     return bool(row) and row['mode'] == 'auto' and row['status'] == 'in_progress' \
         and url in (row['apply_url'], store.form_url(row['ats'], row['apply_url']))
 
@@ -610,7 +666,7 @@ def smart_fill_start():
     # batches, the panel's Fill button) stops at Review, and you submit in the filler's window.
     # Where the app's own record puts this job (from its location): a question about "the country of this job" can
     # then use the saved U.S. answers even when the page doesn't spell the country out.
-    row = db().execute('SELECT region FROM jobs WHERE url = ? OR apply_url = ? LIMIT 1', (url, url)).fetchone()
+    row = db().execute('SELECT region FROM jobs WHERE url = ? OR apply_url = ? LIMIT 1', (url, url)).fetchone()  # shared posting
     if row and row['region'] == 'us':
         args += ['--job-region', 'us']
     if auto_submit_allowed(data.get('applicationId'), url):
@@ -618,14 +674,22 @@ def smart_fill_start():
     log = open(os.path.join(SMART_DIR, f'{run_id}.log'), 'w')
     # Same process group as the server: quitting the app (the launcher stops the whole group) also stops the filler
     # and closes its Chrome window.
-    smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    # The filler calls back with the key of the person who started it, so it reads and writes only their rows.
+    smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                                          env={**os.environ, 'JOB_APPLY_KEY': g.key})
+    smart_owner[run_id] = store.uid(db())
     print(f"Page-by-page filler started for {url} (run {run_id})")
     return jsonify({"ok": True, "id": run_id})
 
 
+def own_run(run_id):
+    """A filler run the person asking started (one they didn't is the same as none)."""
+    return re.fullmatch(r'[0-9a-f]{10}', run_id) and smart_owner.get(run_id) == store.uid(db())
+
+
 @app.route('/smart-fill/<run_id>', methods=['GET'])
 def smart_fill_status(run_id):
-    if not re.fullmatch(r'[0-9a-f]{10}', run_id):
+    if not own_run(run_id):
         return jsonify({"state": "done", "status": "failed", "reason": "Unknown filler run."}), 404
     status = {}
     try:
@@ -648,7 +712,7 @@ def smart_fill_status(run_id):
 
 @app.route('/smart-fill/<run_id>/stop', methods=['POST'])
 def smart_fill_stop(run_id):
-    proc = smart_runs.get(run_id)
+    proc = smart_runs.get(run_id) if own_run(run_id) else None
     if proc:
         end_run(proc)
     return jsonify({"ok": True})
@@ -658,5 +722,7 @@ if __name__ == '__main__':
     # Not 5000 (macOS AirPlay) or 5060 (Chrome blocks it).
     port = int(os.environ.get('PORT', 5070))
     server_access_key()
+    with app.app_context():
+        claim_admin_key(db())
     print(f"Listening for the filler extension on port {port}...")
     app.run(host='127.0.0.1', port=port)

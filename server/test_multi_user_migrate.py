@@ -11,7 +11,7 @@ ADMIN = '00000000-0000-4000-8000-000000000001'
 
 def one_person_db(path):
     conn = sqlite3.connect(path)
-    conn.executescript(mm.sql('schema.sql'))
+    conn.executescript(mm.sql('schema-v1.sql'))
     t = '2026-11-01T00:00:00.000Z'
     for i, status in enumerate(['New', 'ReadyToApply', 'Applied']):
         conn.execute('INSERT INTO jobs (url, ats, board, title, first_seen, last_seen, status, manual_only, queue_position, source, search_url) '
@@ -123,6 +123,27 @@ class Migration(unittest.TestCase):
         self.assertIn('status', mm.columns(conn, 'jobs'))
         conn.close()
         self.assertEqual([f for f in os.listdir(self.dir.name) if 'before-multi-user' in f], [])
+
+    def test_a_migrated_database_has_the_same_shape_as_a_new_one(self):
+        self.run_it()
+        fresh = sqlite3.connect(':memory:')
+        fresh.executescript(mm.sql('schema.sql'))
+        fresh.executescript(mm.sql('users.sql'))
+        conn = sqlite3.connect(self.db)
+
+        def shape(c):
+            tables = sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+            return {t: [tuple(r)[1:] for r in c.execute(f'PRAGMA table_info({t})')] for t in tables}
+
+        def keys(c, t):
+            return sorted(tuple(r)[1:] for r in c.execute(f'PRAGMA index_list({t})') if r[3] != 'c') +                 sorted(tuple(r)[2:] for r in c.execute(f'PRAGMA foreign_key_list({t})'))
+        self.assertEqual(shape(conn), shape(fresh))
+        for t in shape(fresh):
+            self.assertEqual(keys(conn, t), keys(fresh, t), t)
+        indexes = lambda c: sorted(r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"))
+        self.assertEqual(indexes(conn), indexes(fresh))
+        conn.close()
+        fresh.close()
 
 
 if __name__ == '__main__':

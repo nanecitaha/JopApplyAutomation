@@ -24,6 +24,8 @@ DB_DIR = os.path.join(os.path.dirname(HERE), 'db')
 KEPT = ['jobs', 'saved_searches', 'settings', 'application_runs', 'applications', 'application_answers',
         'answer_bank', 'resumes', 'ai_usage', 'ai_answers', 'accounts', 'queue_orders', 'queue_order_items',
         'job_details', 'company_names', 'boards']
+# Columns the one-person app added to older databases as it grew (store.migrate did this on every start).
+OLD_COLUMNS = [('applications', 'submitted_at'), ('resumes', 'context_key'), ('jobs', 'queue_position'), ('jobs', 'apply_checked_at')]
 # Tables that carry user_id afterwards.
 OWNED = ['saved_searches', 'settings', 'application_runs', 'applications', 'application_answers', 'answer_bank',
          'resumes', 'ai_usage', 'ai_answers', 'accounts', 'queue_orders', 'user_jobs']
@@ -89,7 +91,10 @@ def migrate(db_path, admin_name, admin_email, admin_id=None, make_backup=True):
         # The backup comes before anything at all is written.
         backup_path = backup(conn, db_path) if make_backup else None
         # Bring an older database up to today's one-person shape first (the app does the same on start).
-        conn.executescript(sql('schema.sql'))
+        conn.executescript(sql('schema-v1.sql'))
+        for table, column in OLD_COLUMNS:
+            if column not in columns(conn, table):
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} ' + ('REAL' if column == 'queue_position' else 'TEXT'))
         before = counts(conn)
         jobs_state = conn.execute('SELECT url, status, manual_only, queue_position, source, search_url FROM jobs ORDER BY url').fetchall()
     except BaseException:

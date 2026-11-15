@@ -27,9 +27,10 @@ CREATE TABLE jobs_new (
   posted_at TEXT,
   first_seen TEXT NOT NULL,
   last_seen TEXT NOT NULL,
-  closed_at TEXT
+  closed_at TEXT,
+  apply_checked_at TEXT
 );
-INSERT INTO jobs_new SELECT url, ats, board, posting_id, company, title, location, region, workplace, apply_url, posted_at, first_seen, last_seen, closed_at FROM jobs;
+INSERT INTO jobs_new SELECT url, ats, board, posting_id, company, title, location, region, workplace, apply_url, posted_at, first_seen, last_seen, closed_at, apply_checked_at FROM jobs;
 DROP TABLE jobs;
 ALTER TABLE jobs_new RENAME TO jobs;
 

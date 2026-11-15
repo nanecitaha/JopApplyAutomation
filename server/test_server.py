@@ -27,6 +27,17 @@ import server  # noqa: E402
 import store  # noqa: E402
 
 RESUME = 'Testy. C#, .NET, Azure. https://linkedin.com/in/example'
+# The test person: the admin of the test database, with the key the tests send.
+ADMIN = '00000000-0000-4000-8000-0000000000a1'
+
+
+def add_person(conn, user_id, key, role='user', name='Test Person', email=None):
+    import access_key
+    conn.execute("""INSERT INTO users (id, name, email, role, status, password_hash, key_hash, created_at, folder)
+                    VALUES (?, ?, ?, ?, 'approved', '!', ?, ?, ?)""",
+                 (user_id, name, email or f'{user_id}@example.com', role, access_key.fingerprint(key), store.now(),
+                  '.' if role == 'admin' else f'data/users/{user_id}'))
+    conn.commit()
 
 
 def reply(text, input_tokens=1000, output_tokens=200, stop='end_turn'):
@@ -40,11 +51,13 @@ def fake_client(*replies):
     return client
 
 
-def add_job(conn, n, company='Acme', title='Senior Software Engineer', region='us', status='New', description='We use C#.', manual=0, closed=None, ats='greenhouse'):
+def add_job(conn, n, company='Acme', title='Senior Software Engineer', region='us', status='New', description='We use C#.', manual=0, closed=None, ats='greenhouse', user_id=ADMIN):
     url = f'https://job-boards.greenhouse.io/{company.lower()}/jobs/{n}'
-    conn.execute("""INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, status, manual_only, closed_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                 (url, ats, company.lower(), company, title, region, url, f'2026-01-{n:02d}', '2026', status, manual, closed))
+    conn.execute("""INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, closed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 (url, ats, company.lower(), company, title, region, url, f'2026-01-{n:02d}', '2026', closed))
+    conn.execute('INSERT INTO user_jobs (user_id, url, status, manual_only, added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+                 (user_id, url, status, manual, f'2026-01-{n:02d}', '2026'))
     conn.execute('INSERT INTO job_details (url, description) VALUES (?, ?)', (url, description))
     conn.commit()
     return url
@@ -57,6 +70,8 @@ class Base(unittest.TestCase):
             if os.path.exists(path + suffix):
                 os.remove(path + suffix)
         self.conn = store.connect(path)
+        add_person(self.conn, ADMIN, 'test-key', role='admin', name='Test Admin')
+        self.conn.uid = ADMIN
         store.set_setting(self.conn, 'title_include', ['software engineer'])
         store.set_setting(self.conn, 'per_company_daily_limit', 10)
         self.web = server.app.test_client()
@@ -104,33 +119,44 @@ class QueueOrder(Base):
         a, b, c = add_job(self.conn, 1), add_job(self.conn, 2), add_job(self.conn, 3)
         ready = add_job(self.conn, 4, status='ReadyToApply')
         for url, pos in ((a, 30), (b, 10), (c, 20), (ready, 99)):
-            self.conn.execute('UPDATE jobs SET queue_position = ? WHERE url = ?', (pos, url))
+            self.conn.execute('UPDATE user_jobs SET queue_position = ? WHERE url = ?', (pos, url))
         self.conn.commit()
         self.assertEqual([r['url'] for r in store.queue_stats(self.conn)['ready']], [ready, b, c, a])
 
-    def test_an_older_database_gets_the_column_and_a_starting_order(self):
+    def test_each_person_gets_a_starting_order_of_their_own(self):
+        other = '00000000-0000-4000-8000-0000000000b2'
+        add_person(self.conn, other, 'other-key')
+        rows = [('old', '2026-10-01T10:00:00-04:00', '2026-11-01', 'New'), ('fresh', '2026-11-03T09:00:00-05:00', '2026-11-01', 'New'),
+                ('undated', None, '2026-11-05', 'New'), ('ready', '2026-09-01T00:00:00Z', '2026-11-01', 'ReadyToApply'),
+                ('same-time-found-later', '2026-11-03T14:00:00Z', '2026-11-02', 'New')]
+        for url, posted, found, status in rows:
+            self.conn.execute("INSERT INTO jobs (url, ats, board, title, posted_at, first_seen, last_seen) VALUES (?, 'greenhouse', 'b', 't', ?, ?, ?)",
+                              (url, posted, found, found))
+            for person in (ADMIN, other):
+                self.conn.execute('INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+                                  (person, url, 'New' if person == other else status, found, found))
+        self.conn.commit()
+        store.migrate(self.conn)
+
+        def order(person):
+            return [r['url'] for r in self.conn.execute('SELECT url FROM user_jobs WHERE user_id = ? ORDER BY queue_position', (person,))]
+        # Ready first; then newest posted (09:00 -05:00 is 14:00 UTC, a tie broken by newest found); no date last.
+        self.assertEqual(order(ADMIN), ['ready', 'same-time-found-later', 'fresh', 'old', 'undated'])
+        # The other person never marked "ready" ReadyToApply, so in their order it goes by its date.
+        self.assertEqual(order(other), ['same-time-found-later', 'fresh', 'old', 'ready', 'undated'])
+
+    def test_a_one_person_database_is_refused_with_what_to_run(self):
         path = os.path.join(TMP, 'old.db')
         for suffix in ('', '-wal', '-shm'):
             if os.path.exists(path + suffix):
                 os.remove(path + suffix)
         old = store.sqlite3.connect(path)
-        old.execute("""CREATE TABLE jobs (url TEXT PRIMARY KEY, ats TEXT NOT NULL, board TEXT NOT NULL, posting_id TEXT, company TEXT,
-            title TEXT NOT NULL, location TEXT, region TEXT NOT NULL DEFAULT 'unknown', workplace TEXT NOT NULL DEFAULT 'unknown',
-            apply_url TEXT, posted_at TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, closed_at TEXT,
-            status TEXT NOT NULL DEFAULT 'New', manual_only INTEGER NOT NULL DEFAULT 0, source TEXT, search_url TEXT)""")
-        rows = [('old', '2026-10-01T10:00:00-04:00', '2026-11-01', 'New'), ('fresh', '2026-11-03T09:00:00-05:00', '2026-11-01', 'New'),
-                ('undated', None, '2026-11-05', 'New'), ('ready', '2026-09-01T00:00:00Z', '2026-11-01', 'ReadyToApply'),
-                ('same-time-found-later', '2026-11-03T14:00:00Z', '2026-11-02', 'New')]
-        for url, posted, found, status in rows:
-            old.execute("INSERT INTO jobs (url, ats, board, title, posted_at, first_seen, last_seen, status) VALUES (?, 'greenhouse', 'b', 't', ?, ?, ?, ?)",
-                        (url, posted, found, found, status))
+        old.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
         old.commit()
         old.close()
-        conn = store.connect(path)
-        order = [r['url'] for r in conn.execute('SELECT url FROM jobs ORDER BY queue_position')]
-        conn.close()
-        # Ready first; then newest posted (09:00 -05:00 is 14:00 UTC, a tie broken by newest found); no date last.
-        self.assertEqual(order, ['ready', 'same-time-found-later', 'fresh', 'old', 'undated'])
+        with self.assertRaises(store.LegacyDatabase) as e:
+            store.connect(path)
+        self.assertIn('multi_user_migrate', str(e.exception))
 
 
 class JobLimits(Base):
@@ -198,7 +224,7 @@ class Batches(Base):
         self.web.post(f"/applications/{first['applicationId']}/finish", json={'outcome': 'needs_human', 'reason': 'CAPTCHA', 'answers': []})
         second = self.web.post('/batch/next', json={'runId': run}).get_json()
         self.assertNotEqual(first['jobUrl'], second['jobUrl'])
-        status = self.conn.execute('SELECT status FROM jobs WHERE url = ?', (first['jobUrl'],)).fetchone()['status']
+        status = self.conn.execute('SELECT status FROM user_jobs WHERE url = ?', (first['jobUrl'],)).fetchone()['status']
         self.assertEqual(status, 'NeedsHuman')
 
     def test_a_crash_after_submit_is_never_retried(self):
@@ -208,7 +234,7 @@ class Batches(Base):
         self.web.post(f"/applications/{job['applicationId']}/submitting", json={})
         next_batch = self.web.post('/batch/start', json={'count': 1}).get_json()
         self.assertFalse(next_batch['ok'])
-        status = self.conn.execute('SELECT status FROM jobs WHERE url = ?', (job['jobUrl'],)).fetchone()['status']
+        status = self.conn.execute('SELECT status FROM user_jobs WHERE url = ?', (job['jobUrl'],)).fetchone()['status']
         self.assertEqual(status, 'Unconfirmed')
 
     def test_a_stopped_job_returns_to_the_queue_if_not_submitted(self):
@@ -237,7 +263,7 @@ class Batches(Base):
         first_job = add_job(self.conn, 1)
         add_job(self.conn, 2)
         other = add_job(self.conn, 3, company='Other')
-        self.conn.execute("UPDATE jobs SET queue_position = CAST(substr(url, -1) AS REAL)")  # apply order: 1, 2, 3
+        self.conn.execute("UPDATE user_jobs SET queue_position = CAST(substr(url, -1) AS REAL)")  # apply order: 1, 2, 3
         self.conn.commit()
         start = self.web.post('/batch/start', json={'count': 3}).get_json()
         first = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
@@ -246,21 +272,21 @@ class Batches(Base):
         self.web.post(f"/applications/{first['applicationId']}/finish", json={'outcome': 'needs_human', 'reason': 'After Submit: Email verification step: complete it manually.', 'answers': []})
         second = self.web.post('/batch/next', json={'runId': start['runId']}).get_json()
         self.assertEqual(second['jobUrl'], other)  # Acme already got one today, even though it needs you
-        self.assertEqual(self.conn.execute('SELECT status FROM jobs WHERE url = ?', (first_job,)).fetchone()[0], 'Unconfirmed')
+        self.assertEqual(self.conn.execute('SELECT status FROM user_jobs WHERE url = ?', (first_job,)).fetchone()[0], 'Unconfirmed')
         self.assertEqual(store.applied_recently(self.conn)[1]['acme'], 1)
 
     def test_old_submits_that_stopped_after_submit_are_counted_and_kept_out_of_the_queue(self):
         job = add_job(self.conn, 1, status='NeedsHuman')
         recent = store.now()
-        self.conn.execute("""INSERT INTO applications (job_url, company, status, reason, started_at, ended_at)
-                             VALUES (?, 'Acme', 'needs_human', 'After Submit: Email verification step: complete it manually.', ?, ?)""", (job, recent, recent))
-        self.conn.execute("""INSERT INTO applications (job_url, company, status, reason, started_at) VALUES (?, 'Acme', 'needs_human', 'Required question(s) with no answer: X', ?)""", (job, recent))
+        self.conn.execute("""INSERT INTO applications (user_id, job_url, company, status, reason, started_at, ended_at)
+                             VALUES ('00000000-0000-4000-8000-0000000000a1', ?, 'Acme', 'needs_human', 'After Submit: Email verification step: complete it manually.', ?, ?)""", (job, recent, recent))
+        self.conn.execute("""INSERT INTO applications (user_id, job_url, company, status, reason, started_at) VALUES ('00000000-0000-4000-8000-0000000000a1', ?, 'Acme', 'needs_human', 'Required question(s) with no answer: X', ?)""", (job, recent))
         self.conn.execute('UPDATE applications SET submitted_at = NULL')
         self.conn.commit()
         store.migrate(self.conn)
         sent = self.conn.execute('SELECT reason, submitted_at FROM applications ORDER BY id').fetchall()
         self.assertEqual([r['submitted_at'] is not None for r in sent], [True, False])
-        self.assertEqual(self.conn.execute('SELECT status FROM jobs WHERE url = ?', (job,)).fetchone()[0], 'Unconfirmed')
+        self.assertEqual(self.conn.execute('SELECT status FROM user_jobs WHERE url = ?', (job,)).fetchone()[0], 'Unconfirmed')
         self.assertEqual(store.applied_recently(self.conn)[0], 1)
 
     def test_a_form_the_site_rejected_after_submit_was_not_sent(self):
@@ -270,7 +296,7 @@ class Batches(Base):
         self.web.post(f"/applications/{app}/submitting", json={})
         self.web.post(f"/applications/{app}/finish", json={'outcome': 'needs_human', 'reason': 'The site rejected the form: it shows errors.', 'answers': []})
         self.assertIsNone(self.conn.execute('SELECT submitted_at FROM applications').fetchone()[0])
-        self.assertEqual(self.conn.execute('SELECT status FROM jobs WHERE url = ?', (job,)).fetchone()[0], 'NeedsHuman')
+        self.assertEqual(self.conn.execute('SELECT status FROM user_jobs WHERE url = ?', (job,)).fetchone()[0], 'NeedsHuman')
 
     def test_manual_applied_counts_as_sent(self):
         add_job(self.conn, 1)
@@ -292,8 +318,9 @@ class Batches(Base):
 
 class LeverAndAshby(Base):
     def add(self, ats, url, apply_url, n):
-        self.conn.execute("""INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, status)
-                             VALUES (?, ?, 'acme', ?, 'Senior Software Engineer', 'us', ?, ?, '2026', 'New')""", (url, ats, f'Acme{n}', apply_url, f'2026-01-{n:02d}'))
+        self.conn.execute("""INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen)
+                             VALUES (?, ?, 'acme', ?, 'Senior Software Engineer', 'us', ?, ?, '2026')""", (url, ats, f'Acme{n}', apply_url, f'2026-01-{n:02d}'))
+        self.conn.execute("INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, ?, 'New', '2026', '2026')", (ADMIN, url))
         self.conn.execute('INSERT INTO job_details (url, description) VALUES (?, ?)', (url, 'We use C#.'))
         self.conn.commit()
 
@@ -331,7 +358,7 @@ class Spending(Base):
 
     def test_the_limit_stops_ai_calls_and_batches(self):
         add_job(self.conn, 1)
-        self.conn.execute("INSERT INTO ai_usage (purpose, model, input_tokens, output_tokens, cost_usd, created_at) VALUES ('x', 'm', 1, 1, 5.0, 'now')")
+        self.conn.execute("INSERT INTO ai_usage (user_id, purpose, model, input_tokens, output_tokens, cost_usd, created_at) VALUES ('00000000-0000-4000-8000-0000000000a1', 'x', 'm', 1, 1, 5.0, 'now')")
         self.conn.commit()
         client = fake_client(reply('a, b, c'))
         with mock.patch.object(ai, 'client_factory', lambda: client):
@@ -348,7 +375,7 @@ class Spending(Base):
         run = self.web.post('/batch/start', json={'count': 2}).get_json()['runId']
         first = self.web.post('/batch/next', json={'runId': run}).get_json()
         self.web.post(f"/applications/{first['applicationId']}/finish", json={'outcome': 'applied', 'answers': []})
-        self.conn.execute("INSERT INTO ai_usage (purpose, model, input_tokens, output_tokens, cost_usd, created_at) VALUES ('x', 'm', 1, 1, 9.0, 'now')")
+        self.conn.execute("INSERT INTO ai_usage (user_id, purpose, model, input_tokens, output_tokens, cost_usd, created_at) VALUES ('00000000-0000-4000-8000-0000000000a1', 'x', 'm', 1, 1, 9.0, 'now')")
         self.conn.commit()
         end = self.web.post('/batch/next', json={'runId': run}).get_json()
         self.assertTrue(end['done'])
@@ -987,15 +1014,6 @@ class SavedResumes(Base):
         self.tailor()
         self.assertEqual(self.made, 3)
 
-    def test_old_databases_get_the_new_column(self):
-        path = os.path.join(self.dir, 'old.db')
-        old = sqlite3.connect(path)
-        old.execute('CREATE TABLE resumes (id INTEGER PRIMARY KEY AUTOINCREMENT, job_url TEXT, company TEXT, role TEXT, tech_stack TEXT, folder_path TEXT, source TEXT NOT NULL, job_description TEXT, created_at TEXT NOT NULL)')
-        old.commit()
-        old.close()
-        conn = store.connect(path)
-        self.assertIn('context_key', [r[1] for r in conn.execute('PRAGMA table_info(resumes)')])
-        conn.close()
 
 if __name__ == '__main__':
     unittest.main()

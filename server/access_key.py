@@ -44,6 +44,16 @@ def load(config_path, create=False):
     return key
 
 
+def new_key():
+    """A new random key for a person (shown to them once on their Account page; only its fingerprint is kept)."""
+    return secrets.token_urlsafe(32)
+
+
+def fingerprint(key):
+    """What users.key_hash holds: the key's SHA-256. The key itself is never stored for anyone but the admin's copy."""
+    return hashlib.sha256(str(key).encode()).hexdigest()
+
+
 def matches(expected, given):
     return bool(expected) and bool(given) and hmac.compare_digest(expected.encode(), str(given).encode())
 

@@ -41,9 +41,9 @@ def cost_of(model, input_tokens, output_tokens):
 
 def call_model(conn, purpose, system, user, max_tokens, effort, schema=None, job_url=None, model=None):
     """One model call, logged in ai_usage. Returns the text."""
-    settings = store.get_settings(conn)
+    # Checked before every call, so a person over their limit (their own or the admin's) costs nothing more.
     if store.spend_reached(conn):
-        raise SpendLimitReached(f"AI spending reached the ${settings['spend_limit_usd']} limit.")
+        raise SpendLimitReached(store.limit_message(conn))
     model = ONLY_MODEL  # Haiku only: a saved setting or a caller asking for another model is ignored
     output_config = {'effort': effort}
     if schema:
@@ -68,8 +68,10 @@ def call_model(conn, purpose, system, user, max_tokens, effort, schema=None, job
             g.filler_ai_usage = []
         g.filler_ai_usage.append(dict(purpose=purpose, model=model, inputTokens=usage.input_tokens,
                                       outputTokens=usage.output_tokens, estimatedUsd=cost_of(model, usage.input_tokens, usage.output_tokens)))
-    conn.execute('INSERT INTO ai_usage (purpose, model, input_tokens, output_tokens, cost_usd, job_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                 (purpose, model, usage.input_tokens, usage.output_tokens, cost_of(model, usage.input_tokens, usage.output_tokens), job_url, store.now()))
+    cached = getattr(usage, 'cache_read_input_tokens', None)
+    cached = cached if isinstance(cached, int) else 0
+    store.record_ai_usage(conn, purpose, model, usage.input_tokens, usage.output_tokens,
+                          cost_of(model, usage.input_tokens, usage.output_tokens), job_url=job_url, kind=purpose, cached_tokens=cached)
     conn.commit()
     if response.stop_reason != 'end_turn':
         raise AiUnavailable(f'The AI stopped early ({response.stop_reason}).')
@@ -322,13 +324,14 @@ def question_key(q):
 
 
 def saved_answer(conn, job_url, qkey, ckey):
-    return conn.execute('SELECT status, answer, reason FROM ai_answers WHERE job_url = ? AND question_key = ? AND context_key = ?',
-                        (job_url, qkey, ckey)).fetchone()
+    return conn.execute('SELECT status, answer, reason FROM ai_answers WHERE user_id = ? AND job_url = ? AND question_key = ? AND context_key = ?',
+                        (store.uid(conn), job_url, qkey, ckey)).fetchone()
 
 
 def save_answer(conn, job_url, qkey, ckey, result):
-    conn.execute('INSERT OR REPLACE INTO ai_answers (job_url, question_key, context_key, status, answer, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                 (job_url, qkey, ckey, result['status'], result.get('answer') or '', result.get('reason'), store.now()))
+    conn.execute('INSERT OR REPLACE INTO ai_answers (user_id, job_url, question_key, context_key, status, answer, reason, created_at) '
+                 'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                 (store.uid(conn), job_url, qkey, ckey, result['status'], result.get('answer') or '', result.get('reason'), store.now()))
 
 
 def answer_questions(conn, questions, resume_text, jd='', job_url=None, style='', location_note=''):

@@ -35,34 +35,55 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def connect(path):
+class LegacyDatabase(RuntimeError):
+    """The database is still in the one-person shape (docs/multi-user.md)."""
+
+
+class Connection(sqlite3.Connection):
+    """A connection that knows whose request it serves. Every per-person read and write takes the id from here
+    (uid(conn)), so a request can only ever reach its own person's rows."""
+    uid = None
+
+
+def uid(conn):
+    """The person this connection works for. No person: nothing per-person is read or written."""
+    if not getattr(conn, 'uid', None):
+        raise PermissionError('No signed-in person for this request.')
+    return conn.uid
+
+
+def is_legacy(conn):
+    """True for a database made by the one-person app: settings has no user_id, or jobs still holds a status."""
+    settings = [r[1] for r in conn.execute('PRAGMA table_info(settings)')]
+    jobs = [r[1] for r in conn.execute('PRAGMA table_info(jobs)')]
+    return (bool(settings) and 'user_id' not in settings) or 'status' in jobs
+
+
+def connect(path, user_id=None):
     if path != ':memory:':
         os.makedirs(os.path.dirname(path), exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
+    conn = sqlite3.connect(path, timeout=10, factory=Connection)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA journal_mode = WAL')
     conn.execute('PRAGMA busy_timeout = 5000')
-    with open(os.path.join(ROOT, 'db', 'schema.sql'), encoding='utf-8') as f:
-        conn.executescript(f.read())
+    if is_legacy(conn):
+        conn.close()
+        raise LegacyDatabase(f'{path} is still in the one-person shape. Back it up, then run: '
+                             'python -m server.multi_user_migrate --db PATH --admin-name NAME --admin-email EMAIL')
+    for name in ('schema.sql', 'users.sql'):
+        with open(os.path.join(ROOT, 'db', name), encoding='utf-8') as f:
+            conn.executescript(f.read())
     migrate(conn)
+    conn.uid = user_id
     return conn
 
 
 def migrate(conn):
-    """Columns added after a database was first made, then db/migrate.sql and db/queue.sql. The dashboard does the same in db.js."""
-    if 'submitted_at' not in [r[1] for r in conn.execute('PRAGMA table_info(applications)')]:
-        conn.execute('ALTER TABLE applications ADD COLUMN submitted_at TEXT')
-    if 'context_key' not in [r[1] for r in conn.execute('PRAGMA table_info(resumes)')]:
-        conn.execute('ALTER TABLE resumes ADD COLUMN context_key TEXT')
-    if 'queue_position' not in [r[1] for r in conn.execute('PRAGMA table_info(jobs)')]:
-        conn.execute('ALTER TABLE jobs ADD COLUMN queue_position REAL')
-    if 'apply_checked_at' not in [r[1] for r in conn.execute('PRAGMA table_info(jobs)')]:
-        conn.execute('ALTER TABLE jobs ADD COLUMN apply_checked_at TEXT')
-    with open(os.path.join(ROOT, 'db', 'migrate.sql'), encoding='utf-8') as f:
-        conn.executescript(f.read())
-    # Gives every job without a queue position its place (on an older database: the whole starting order).
-    with open(os.path.join(ROOT, 'db', 'queue.sql'), encoding='utf-8') as f:
-        conn.executescript(f.read())
+    """db/migrate.sql, then db/queue.sql (which gives every job without a queue position its place), for every person.
+    The dashboard does the same in db.js."""
+    for name in ('migrate.sql', 'queue.sql'):
+        with open(os.path.join(ROOT, 'db', name), encoding='utf-8') as f:
+            conn.executescript(f.read())
     conn.commit()
 
 
@@ -88,32 +109,97 @@ def form_url(ats, url):
     return parts._replace(path=path).geturl()
 
 
+# ---------- people ----------
+def person_for_key_hash(conn, key_hash):
+    """The approved person whose key has this fingerprint, or None. Reads users only: no person needed yet."""
+    if not key_hash:
+        return None
+    return conn.execute("SELECT id, name, role, status FROM users WHERE key_hash = ? AND status = 'approved'", (key_hash,)).fetchone()
+
+
+def person(conn, user_id):
+    return conn.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()
+
+
+def admin_without_key(conn):
+    """The admin, when they have no key fingerprint yet (just after the migration): their copy's key becomes theirs."""
+    return conn.execute("SELECT id FROM users WHERE role = 'admin' AND status = 'approved' AND key_hash IS NULL ORDER BY created_at LIMIT 1").fetchone()
+
+
+def set_key_hash(conn, user_id, key_hash):
+    conn.execute('UPDATE users SET key_hash = ?, key_created_at = ? WHERE id = ?', (key_hash, now(), user_id))
+    conn.commit()
+
+
+def seen(conn, user_id, ip):
+    """Last seen, at most once a minute per person (every request would be a write)."""
+    conn.execute("""UPDATE users SET last_seen_at = ?, last_seen_ip = ? WHERE id = ?
+                    AND (last_seen_at IS NULL OR last_seen_at < ?)""",
+                 (now(), ip, user_id, (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()))
+    conn.commit()
+
+
+def log_activity(conn, action, target=None, detail=None, ip=None, via=None):
+    """One line of who did what. detail is short JSON; never passwords, keys, codes or file contents. The caller commits."""
+    conn.execute('INSERT INTO user_activity (user_id, at, action, target, detail, ip, via) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                 (uid(conn), now(), action, target, json.dumps(detail, ensure_ascii=False)[:2000] if detail is not None else None, ip, via))
+
+
+def note_device(conn, device, version=None, browser=None, system=None, ip=None):
+    """The extension that sent this request. device is the random id the extension made for itself."""
+    if not device:
+        return
+    stamp = now()
+    conn.execute("""INSERT INTO user_devices (user_id, device, first_seen_at, last_seen_at, last_ip, extension_version, browser, system)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, device) DO UPDATE SET last_seen_at = excluded.last_seen_at, last_ip = excluded.last_ip,
+                      extension_version = COALESCE(excluded.extension_version, extension_version),
+                      browser = COALESCE(excluded.browser, browser), system = COALESCE(excluded.system, system)""",
+                 (uid(conn), str(device)[:64], stamp, stamp, ip, version, browser, system))
+    conn.commit()
+
+
 # ---------- settings ----------
 def get_settings(conn):
-    stored = {r['key']: json.loads(r['value']) for r in conn.execute('SELECT key, value FROM settings')}
+    stored = {r['key']: json.loads(r['value']) for r in conn.execute('SELECT key, value FROM settings WHERE user_id = ?', (uid(conn),))}
     return {**DEFAULT_SETTINGS, **stored}
 
 
 def set_setting(conn, key, value):
-    conn.execute('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-                 (key, json.dumps(value)))
+    conn.execute('INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value',
+                 (uid(conn), key, json.dumps(value)))
     conn.commit()
 
 
 # ---------- jobs ----------
+# A posting with this person's own state for it (status, queue place). Postings are shared; the state is theirs.
+JOB = """SELECT j.*, u.status, u.manual_only, u.queue_position, u.source, u.search_url, d.description, d.tech_stack
+         FROM jobs j LEFT JOIN user_jobs u ON u.url = j.url AND u.user_id = ? LEFT JOIN job_details d ON d.url = j.url"""
+
+
 def find_job(conn, url):
-    """The job whose posting or apply URL is this one, with its description, or None."""
+    """The job whose posting or apply URL is this one, with its description and this person's state, or None."""
     key = job_url_key(url)
     if not key:
         return None
-    query = """SELECT j.*, d.description, d.tech_stack FROM jobs j LEFT JOIN job_details d ON d.url = j.url"""
-    exact = conn.execute(query + ' WHERE j.url = ? OR j.apply_url = ?', (url, url)).fetchone()
+    exact = conn.execute(JOB + ' WHERE j.url = ? OR j.apply_url = ?', (uid(conn), url, url)).fetchone()
     if exact:
         return exact
-    for row in conn.execute(query):
+    for row in conn.execute(JOB, (uid(conn),)):
         if key in (job_url_key(row['url']), job_url_key(row['apply_url'])):
             return row
     return None
+
+
+def set_job_status(conn, url, status, closed=False):
+    """This person's status for a posting, made for them if they had none (a job found by someone else, or applied to
+    from the extension). closed=True also closes the posting for everyone: it's gone from the site. The caller commits."""
+    stamp = now()
+    conn.execute("""INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, url) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at""",
+                 (uid(conn), url, status, stamp, stamp))
+    if closed:
+        conn.execute('UPDATE jobs SET closed_at = ? WHERE url = ?', (stamp, url))
 
 
 def save_tech_stack(conn, job_url, stack):
@@ -172,22 +258,22 @@ def _day_start():
 
 
 def applied_recently(conn):
-    """(total submitted in the last 24 hours, the same per company)."""
+    """(total submitted in the last 24 hours, the same per company), for this person."""
     # Every application that reached Submit, whatever happened after it (an email code step still sent it).
     rows = conn.execute("""SELECT company, COUNT(*) AS n FROM applications
-                           WHERE submitted_at >= ? GROUP BY company""", (_day_start(),)).fetchall()
+                           WHERE user_id = ? AND submitted_at >= ? GROUP BY company""", (uid(conn), _day_start())).fetchall()
     return sum(r['n'] for r in rows), {(r['company'] or '').lower(): r['n'] for r in rows}
 
 
 def queue_stats(conn):
-    """Eligible jobs, in the order they should be applied to, plus why others are held back."""
+    """This person's eligible jobs, in the order they should be applied to, plus why others are held back."""
     settings = get_settings(conn)
     placeholders = ','.join('?' * len(QUEUE_ATS))
     rows = conn.execute(f"""
-        SELECT j.url, j.apply_url, j.ats, j.company, j.title, j.status, j.first_seen, j.queue_position, d.description, d.tech_stack
-        FROM jobs j LEFT JOIN job_details d ON d.url = j.url
-        WHERE j.closed_at IS NULL AND j.manual_only = 0 AND j.region = 'us' AND j.status IN ('New', 'ReadyToApply')
-          AND j.ats IN ({placeholders}) AND j.apply_url LIKE 'http%'""", QUEUE_ATS).fetchall()
+        SELECT j.url, j.apply_url, j.ats, j.company, j.title, u.status, j.first_seen, u.queue_position, d.description, d.tech_stack
+        FROM user_jobs u JOIN jobs j ON j.url = u.url LEFT JOIN job_details d ON d.url = j.url
+        WHERE u.user_id = ? AND j.closed_at IS NULL AND u.manual_only = 0 AND j.region = 'us' AND u.status IN ('New', 'ReadyToApply')
+          AND j.ats IN ({placeholders}) AND j.apply_url LIKE 'http%'""", (uid(conn), *QUEUE_ATS)).fetchall()
     matching = [r for r in rows if title_matches(r['title'], settings['title_include'], settings['title_exclude'])]
     ready = [r for r in matching if r['description'] and not skip_reason(settings, r['description'])]
     # The dashboard's Custom order: ReadyToApply first, then the rest, each by queue position. A job added without a
@@ -234,26 +320,72 @@ def mark_applied(conn, url):
     job = find_job(conn, url)
     if not job:
         return None
-    conn.execute("UPDATE jobs SET status = 'Applied' WHERE url = ?", (job['url'],))
+    set_job_status(conn, job['url'], 'Applied')
     conn.commit()
     return job
 
 
-# ---------- batches ----------
+# ---------- AI spending ----------
 def spent(conn):
-    return conn.execute('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM ai_usage').fetchone()['total']
+    """What this person's AI calls cost so far, at Anthropic's price."""
+    return conn.execute('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM ai_usage WHERE user_id = ?', (uid(conn),)).fetchone()['total']
+
+
+def spend_limit(conn):
+    """The lower of the person's own limit (dashboard setting) and the one the admin set for them, in dollars."""
+    own = float(get_settings(conn)['spend_limit_usd'])
+    row = conn.execute('SELECT ai_cost_limit_usd FROM users WHERE id = ?', (uid(conn),)).fetchone()
+    admin = row['ai_cost_limit_usd'] if row else None
+    return min(own, float(admin)) if admin is not None else own
+
+
+def tokens_left(conn):
+    """Tokens left under the admin's token limit for this person, or None for no limit."""
+    row = conn.execute('SELECT ai_token_limit, ai_tokens_used FROM users WHERE id = ?', (uid(conn),)).fetchone()
+    if not row or row['ai_token_limit'] is None:
+        return None
+    return row['ai_token_limit'] - row['ai_tokens_used']
 
 
 def spend_reached(conn):
-    return spent(conn) >= float(get_settings(conn)['spend_limit_usd'])
+    left = tokens_left(conn)
+    return spent(conn) >= spend_limit(conn) or (left is not None and left <= 0)
 
 
+def limit_message(conn):
+    left = tokens_left(conn)
+    if left is not None and left <= 0:
+        return 'Your AI token limit is reached. Ask the admin to raise it.'
+    return f'AI spending reached the ${spend_limit(conn):g} limit. Raise it on the dashboard (or ask the admin) to continue.'
+
+
+def record_ai_usage(conn, purpose, model, input_tokens, output_tokens, cost_usd, job_url=None, kind=None,
+                    cached_tokens=0, application_id=None):
+    """One AI call for this person: in ai_usage, in their running totals, and in this month's billing row.
+    Returns the ai_usage id. The caller commits."""
+    stamp = now()
+    cur = conn.execute("""INSERT INTO ai_usage (user_id, purpose, kind, model, input_tokens, output_tokens, cached_tokens, cost_usd,
+                          job_url, application_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (uid(conn), purpose, kind, model, input_tokens, output_tokens, cached_tokens, cost_usd, job_url, application_id, stamp))
+    conn.execute('UPDATE users SET ai_tokens_used = ai_tokens_used + ?, ai_cost_usd = ai_cost_usd + ? WHERE id = ?',
+                 (input_tokens + output_tokens, cost_usd, uid(conn)))
+    conn.execute("""INSERT INTO billing (user_id, month, ai_calls, input_tokens, output_tokens, cached_tokens, cost_usd, charge_usd)
+                    VALUES (?, ?, 1, ?, ?, ?, ?, ? * (SELECT price_per_usd FROM users WHERE id = ?))
+                    ON CONFLICT(user_id, month) DO UPDATE SET ai_calls = billing.ai_calls + 1,
+                      input_tokens = billing.input_tokens + excluded.input_tokens, output_tokens = billing.output_tokens + excluded.output_tokens,
+                      cached_tokens = billing.cached_tokens + excluded.cached_tokens, cost_usd = billing.cost_usd + excluded.cost_usd,
+                      charge_usd = billing.charge_usd + excluded.charge_usd""",
+                 (uid(conn), stamp[:7], input_tokens, output_tokens, cached_tokens, cost_usd, cost_usd, uid(conn)))
+    return cur.lastrowid
+
+
+# ---------- batches ----------
 def clean_up_stale(conn):
-    """Attempts left open by a closed panel. One that reached Submit may have gone through, so it's never retried."""
-    conn.execute("UPDATE applications SET status = 'abandoned', ended_at = ? WHERE status = 'in_progress'", (now(),))
+    """This person's attempts left open by a closed panel. One that reached Submit may have gone through, so it's never retried."""
+    conn.execute("UPDATE applications SET status = 'abandoned', ended_at = ? WHERE user_id = ? AND status = 'in_progress'", (now(), uid(conn)))
     conn.execute("""UPDATE applications SET status = 'unconfirmed', ended_at = ?,
-                    reason = 'The batch ended right after Submit, so the result is unknown.' WHERE status = 'submitting'""", (now(),))
-    conn.execute("UPDATE application_runs SET ended_at = ?, end_reason = 'Replaced by a new batch' WHERE ended_at IS NULL", (now(),))
+                    reason = 'The batch ended right after Submit, so the result is unknown.' WHERE user_id = ? AND status = 'submitting'""", (now(), uid(conn)))
+    conn.execute("UPDATE application_runs SET ended_at = ?, end_reason = 'Replaced by a new batch' WHERE user_id = ? AND ended_at IS NULL", (now(), uid(conn)))
     conn.commit()
 
 
@@ -261,8 +393,7 @@ def start_batch(conn, count, mode):
     clean_up_stale(conn)
     release_abandoned(conn)
     if spend_reached(conn):
-        settings = get_settings(conn)
-        return {'ok': False, 'message': f"AI spending reached the ${settings['spend_limit_usd']} limit. Raise it on the dashboard to continue."}
+        return {'ok': False, 'message': limit_message(conn)}
     stats = queue_stats(conn)
     available = capped_ready_count(conn, stats)
     if not available:
@@ -272,8 +403,8 @@ def start_batch(conn, count, mode):
     if daily_left <= 0:
         return {'ok': False, 'message': f"The daily limit of {stats['settings']['daily_limit']} applications is reached."}
     planned = min(count, available, daily_left)
-    cur = conn.execute('INSERT INTO application_runs (mode, requested, planned, started_at) VALUES (?, ?, ?, ?)',
-                       (mode, count, planned, now()))
+    cur = conn.execute('INSERT INTO application_runs (user_id, mode, requested, planned, started_at) VALUES (?, ?, ?, ?, ?)',
+                       (uid(conn), mode, count, planned, now()))
     conn.commit()
     notice = None
     if planned < count:
@@ -283,13 +414,15 @@ def start_batch(conn, count, mode):
 
 
 def run_summary(conn, run_id):
-    rows = conn.execute('SELECT status, COUNT(*) AS n FROM applications WHERE run_id = ? GROUP BY status', (run_id,)).fetchall()
+    rows = conn.execute('SELECT status, COUNT(*) AS n FROM applications WHERE user_id = ? AND run_id = ? GROUP BY status',
+                        (uid(conn), run_id)).fetchall()
     counts = {r['status']: r['n'] for r in rows}
     return {'processed': sum(counts.values()), **counts}
 
 
 def end_batch(conn, run_id, reason):
-    conn.execute('UPDATE application_runs SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL', (now(), reason, run_id))
+    conn.execute('UPDATE application_runs SET ended_at = ?, end_reason = ? WHERE user_id = ? AND id = ? AND ended_at IS NULL',
+                 (now(), reason, uid(conn), run_id))
     conn.commit()
     summary = run_summary(conn, run_id)
     remaining = capped_ready_count(conn, queue_stats(conn))
@@ -297,22 +430,21 @@ def end_batch(conn, run_id, reason):
 
 
 def next_in_batch(conn, run_id, mode):
-    run = conn.execute('SELECT * FROM application_runs WHERE id = ?', (run_id,)).fetchone()
+    run = conn.execute('SELECT * FROM application_runs WHERE user_id = ? AND id = ?', (uid(conn), run_id)).fetchone()
     if not run:
         return {'done': True, 'reason': 'That batch no longer exists.', 'summary': {}, 'remaining': 0}
     if run_summary(conn, run_id)['processed'] >= run['planned']:
         return end_batch(conn, run_id, 'Finished the batch.')
     if spend_reached(conn):
-        limit = get_settings(conn)['spend_limit_usd']
-        return end_batch(conn, run_id, f'AI spending reached the ${limit} limit. Stopped.')
+        return end_batch(conn, run_id, limit_message(conn) + ' Stopped.')
     job, stats = next_eligible(conn)
     if not job:
         return end_batch(conn, run_id, empty_queue_message(stats))
-    cur = conn.execute("""INSERT INTO applications (run_id, job_url, apply_url, company, title, mode, status, started_at)
-                          VALUES (?, ?, ?, ?, ?, ?, 'in_progress', ?)""",
-                       (run_id, job['url'], job['apply_url'], job['company'], job['title'], mode, now()))
+    cur = conn.execute("""INSERT INTO applications (user_id, run_id, job_url, apply_url, company, title, mode, status, started_at)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, 'in_progress', ?)""",
+                       (uid(conn), run_id, job['url'], job['apply_url'], job['company'], job['title'], mode, now()))
     # Held here so a stopped batch can't offer it twice; finish_application sets the real status.
-    conn.execute("UPDATE jobs SET status = 'Applying' WHERE url = ?", (job['url'],))
+    set_job_status(conn, job['url'], 'Applying')
     conn.commit()
     return {'done': False, 'applicationId': cur.lastrowid, 'applyUrl': form_url(job['ats'], job['apply_url']), 'jobUrl': job['url'],
             'company': job['company'], 'title': job['title'], 'platform': PLATFORM_NAMES.get(job['ats'], job['ats']),
@@ -321,11 +453,12 @@ def next_in_batch(conn, run_id, mode):
 
 def mark_submitting(conn, application_id):
     """Called just before Submit is clicked: from here on the job must never be retried automatically."""
-    row = conn.execute('SELECT job_url FROM applications WHERE id = ?', (application_id,)).fetchone()
+    row = conn.execute('SELECT job_url FROM applications WHERE user_id = ? AND id = ?', (uid(conn), application_id)).fetchone()
     if not row:
         return False
-    conn.execute("UPDATE applications SET status = 'submitting', submitted_at = ? WHERE id = ?", (now(), application_id))
-    conn.execute("UPDATE jobs SET status = 'Unconfirmed' WHERE url = ?", (row['job_url'],))
+    conn.execute("UPDATE applications SET status = 'submitting', submitted_at = ? WHERE user_id = ? AND id = ?",
+                 (now(), uid(conn), application_id))
+    set_job_status(conn, row['job_url'], 'Unconfirmed')
     conn.commit()
     return True
 
@@ -333,7 +466,7 @@ def mark_submitting(conn, application_id):
 def finish_application(conn, application_id, outcome, reason, answers, resume_source=None):
     if outcome not in OUTCOMES:
         raise ValueError(f'Unknown outcome: {outcome}')
-    row = conn.execute('SELECT job_url, submitted_at FROM applications WHERE id = ?', (application_id,)).fetchone()
+    row = conn.execute('SELECT job_url, submitted_at FROM applications WHERE user_id = ? AND id = ?', (uid(conn), application_id)).fetchone()
     if not row:
         return False
     # Applied or unconfirmed means it was sent, even when you submitted it yourself in Manual mode. A form the site
@@ -341,22 +474,23 @@ def finish_application(conn, application_id, outcome, reason, answers, resume_so
     submitted = row['submitted_at'] or (now() if outcome in ('applied', 'unconfirmed') else None)
     if outcome == 'needs_human' and str(reason or '').startswith(NOT_SENT_REASON):
         submitted = None
-    conn.execute('UPDATE applications SET status = ?, reason = ?, ended_at = ?, resume_source = COALESCE(?, resume_source), submitted_at = ? WHERE id = ?',
-                 (outcome, reason, now(), resume_source, submitted, application_id))
+    conn.execute("""UPDATE applications SET status = ?, reason = ?, ended_at = ?, resume_source = COALESCE(?, resume_source), submitted_at = ?
+                    WHERE user_id = ? AND id = ?""", (outcome, reason, now(), resume_source, submitted, uid(conn), application_id))
     if submitted:
         # Sent, even if a step after Submit (like an email code) still needs you: never queued or offered again.
-        conn.execute('UPDATE jobs SET status = ? WHERE url = ?', ('Applied' if outcome == 'applied' else 'Unconfirmed', row['job_url']))
+        set_job_status(conn, row['job_url'], 'Applied' if outcome == 'applied' else 'Unconfirmed')
     elif outcome == 'closed':
-        conn.execute("UPDATE jobs SET closed_at = ?, status = 'New' WHERE url = ?", (now(), row['job_url']))
+        # The posting is gone from the site: closed for everyone, and New again in this person's list.
+        set_job_status(conn, row['job_url'], 'New', closed=True)
     else:
-        conn.execute('UPDATE jobs SET status = ? WHERE url = ?', (JOB_STATUS[outcome], row['job_url']))
-    conn.execute('DELETE FROM application_answers WHERE application_id = ?', (application_id,))
+        set_job_status(conn, row['job_url'], JOB_STATUS[outcome])
+    conn.execute('DELETE FROM application_answers WHERE user_id = ? AND application_id = ?', (uid(conn), application_id))
     for a in answers or []:
         source = str(a.get('source') or 'none')
         conn.execute("""INSERT INTO application_answers
-                        (application_id, question, kind, options, answer, source, entry_id, required, note, review, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                     (application_id, str(a.get('question') or ''), a.get('kind'), json.dumps(a.get('options') or []),
+                        (user_id, application_id, question, kind, options, answer, source, entry_id, required, note, review, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     (uid(conn), application_id, str(a.get('question') or ''), a.get('kind'), json.dumps(a.get('options') or []),
                       str(a.get('answer') or ''), source, a.get('entryId'), int(bool(a.get('required'))), a.get('note'),
                       'pending' if source == 'ai' else None, now()))
     conn.commit()
@@ -364,37 +498,52 @@ def finish_application(conn, application_id, outcome, reason, answers, resume_so
 
 
 def release_abandoned(conn):
-    """Jobs held by an attempt that never reached Submit go back in the queue."""
-    conn.execute("""UPDATE jobs SET status = 'New' WHERE status = 'Applying' AND url NOT IN
-                    (SELECT job_url FROM applications WHERE status IN ('in_progress', 'submitting'))""")
+    """This person's jobs held by an attempt that never reached Submit go back in their queue."""
+    conn.execute("""UPDATE user_jobs SET status = 'New', updated_at = ? WHERE user_id = ? AND status = 'Applying' AND url NOT IN
+                    (SELECT job_url FROM applications WHERE user_id = ? AND status IN ('in_progress', 'submitting'))""",
+                 (now(), uid(conn), uid(conn)))
     conn.commit()
 
 
 # ---------- answer bank ----------
+# The name entries come from users.name: only the admin changes them (docs/multi-user.md, "The locked name").
+LOCKED_BANK = {'first_name', 'last_name', 'full_name', 'preferred_name', 'legal_name'}
+
+
 def get_bank(conn):
-    return {r['id']: json.loads(r['data']) for r in conn.execute('SELECT id, data FROM answer_bank')}
+    return {r['id']: json.loads(r['data']) for r in conn.execute('SELECT id, data FROM answer_bank WHERE user_id = ?', (uid(conn),))}
 
 
-def upsert_bank(conn, entries, deleted=()):
+def upsert_bank(conn, entries, deleted=(), admin=False):
+    """Saves this person's bank entries. Name entries are locked: for anyone but the admin they are left as they are
+    (not refused: the extension syncs the whole bank). Returns the ids left alone."""
+    locked = set() if admin else LOCKED_BANK
+    skipped = sorted(({e['id'] for e in entries} | set(deleted)) & locked)
     for e in entries:
-        conn.execute("""INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT(id) DO UPDATE SET q = excluded.q, answer = excluded.answer, data = excluded.data, updated_at = excluded.updated_at""",
-                     (e['id'], e.get('q') or '', e.get('answer') or '', json.dumps(e, ensure_ascii=False), now()))
+        if e['id'] in locked:
+            continue
+        conn.execute("""INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(user_id, id) DO UPDATE SET q = excluded.q, answer = excluded.answer, data = excluded.data,
+                          updated_at = excluded.updated_at""",
+                     (uid(conn), e['id'], e.get('q') or '', e.get('answer') or '', json.dumps(e, ensure_ascii=False), now()))
     for entry_id in deleted:
-        conn.execute('DELETE FROM answer_bank WHERE id = ?', (entry_id,))
+        if entry_id not in locked:
+            conn.execute('DELETE FROM answer_bank WHERE user_id = ? AND id = ?', (uid(conn), entry_id))
     conn.commit()
+    return skipped
 
 
 # ---------- resumes ----------
 def log_resume(conn, job_url, company, role, tech_stack, folder_path, source, jd, context_key=None):
-    conn.execute("""INSERT INTO resumes (job_url, company, role, tech_stack, folder_path, source, job_description, created_at, context_key)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (job_url, company, role, tech_stack, folder_path, source, jd, now(), context_key))
+    conn.execute("""INSERT INTO resumes (user_id, job_url, company, role, tech_stack, folder_path, source, job_description, created_at, context_key)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 (uid(conn), job_url, company, role, tech_stack, folder_path, source, jd, now(), context_key))
     conn.commit()
 
 
 def saved_resume(conn, job_url, context_key):
-    """The newest tailored resume for this job made from exactly the same inputs, as (folder, created_at), or None."""
+    """This person's newest tailored resume for this job made from exactly the same inputs, as (folder, created_at), or None."""
     if not job_url or not context_key:
         return None
-    return conn.execute("""SELECT folder_path, created_at FROM resumes WHERE job_url = ? AND source = 'tailored' AND context_key = ?
-                           ORDER BY id DESC LIMIT 1""", (job_url, context_key)).fetchone()
+    return conn.execute("""SELECT folder_path, created_at FROM resumes WHERE user_id = ? AND job_url = ? AND source = 'tailored'
+                           AND context_key = ? ORDER BY id DESC LIMIT 1""", (uid(conn), job_url, context_key)).fetchone()
