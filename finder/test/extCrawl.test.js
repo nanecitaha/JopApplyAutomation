@@ -186,6 +186,21 @@ test('Apply links and postings are saved for the person\'s own jobs only, and th
   }
 });
 
+test('Smart Filler\'s settings are kept on the website for each person, checked, and read by the extension', async () => {
+  const f = await setUp();
+  try {
+    assert.deepEqual((await f.other('/ext/crawl/settings')).data, { resumeMode: 'tailor', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: false, useAi: true, autoDelay: 15 });
+    const saved = await f.other('/api/filler-settings', { resumeMode: 'off', threshold: 0.75, useAi: false, autoDelay: 30 });
+    assert.equal(saved.status, 200);
+    assert.deepEqual((await f.other('/ext/crawl/settings')).data, { resumeMode: 'off', tailorTimeout: 180, threshold: 0.75, autoRun: false, displayResumePath: false, useAi: false, autoDelay: 30 });
+    assert.equal((await f.admin('/ext/crawl/settings')).data.resumeMode, 'tailor'); // each person's own
+    assert.equal((await f.other('/api/filler-settings', { threshold: 2 })).status, 400);
+    assert.equal((await f.other('/api/filler-settings', { resumeMode: 'somewhere' })).status, 400);
+  } finally {
+    f.close();
+  }
+});
+
 test('the extension\'s copy of the finder code is the same as the finder\'s', async () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const { SHARED } = await import('../../filler/crawl/sync-finder.mjs');

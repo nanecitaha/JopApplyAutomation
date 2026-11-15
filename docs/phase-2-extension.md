@@ -34,8 +34,9 @@ browser.
   `key = HMAC-SHA256(gateway secret, "extension-key:" + user id + ":" + key_salt)`. The database keeps only the salt
   and the key's SHA-256 fingerprint (`users.key_hash`, as today), so a copy of the database alone gives no keys.
   Making a new key = a new salt.
-- **Admins keep the server's own key** (`private/access-key`), which the VPS's own fillers and tools already use, so
-  it is never replaced from the Admin page. An admin's own download (step 3) carries that key.
+- **Admins keep the server's own key** (`private/access-key`, in `key_hash`), which the VPS's own fillers and tools
+  already use, so it is never replaced from the Admin page. An admin's Smart Filler key is a second one
+  (`ext_key_hash`), made the same way, for their own Chrome.
 - **Removing someone** ends their key and every Chrome they signed in on, as today.
 - **Built (step 1)**: keys at approval and at gateway start (`ensure_keys`), Show key and New key on the Admin page,
   `POST /ext/sign-in` (the one-time sign-in; JSON `email`, `password`, `device`, `version`, key in
@@ -82,7 +83,7 @@ started:
 - **Fixed extension id**: `manifest.json` gets a public `key`, so every unpacked copy has the same id, and the gateway
   accepts extension calls only from `chrome-extension://<that id>`. The matching private key (needed later for the
   Chrome Web Store) is kept outside the repo, in `C:\ProgramData\JobApplyExtension\` (readable by Administrators only).
-- **Name** in Chrome: **Smart Filler** (today it's "Job Application Filler"). The VPS's Workday engine keeps its
+- **Name** in Chrome: **Smart Filler** (it was "Job Application Filler"). The VPS's Workday engine keeps its
   code name `smart-filler`; people never see it.
 - **Later**: an unlisted Chrome Web Store listing, which installs in one click and updates itself. Same code.
 
@@ -235,3 +236,53 @@ don't use it.
 4. Dashboard crawl paths, the rules, the VPS refusal, and the admin's server / my Chrome choice.
 5. Crawlers in the extension: boards and postings first, then LinkedIn, then MyGreenhouse.
 6. Website takes over the panel's settings and lists.
+
+## Built (steps 1 to 6, branch `phase-2`)
+
+Everything above is built and tested on test data. Where the build differs from the plan:
+
+- **Admins' keys**: an admin gets a Smart Filler key too (`users.ext_key_hash`); their `key_hash` stays the server's own
+  key. The server, the dashboard and the gateway accept either.
+- **A person's boards are their own** (`user_boards`): adding a board doesn't add it to the shared list the server
+  polls for admins, so an admin's list never fills with other people's boards.
+- **The server's own work on job sites is for admins only**: Discover adds new postings to admins' lists only (before,
+  everyone's); Describe and a crawl's leftover Apply links cover admins' lists only. Everyone else's descriptions are
+  read by their Smart Filler (`/ext/crawl/work`), at the job's Apply address (a LinkedIn job's company posting).
+- **A refused search** isn't recorded as a run; the website and the panel say why and when it can run.
+- **One list of added columns** (`db/added-columns.json`) that the server and the dashboard both apply, whichever opens
+  the database first; `search_runs` has `via`, `device` and `crawl_id` (the first run of its crawl).
+- **The extension id** is `lalebaegffocnnfhenikokealnkfflbi`, from the public key in `filler/manifest.json`. The gateway
+  works it out from the manifest. The private key is in `C:\ProgramData\JobApplyExtension\smart-filler.pem`
+  (Administrators and SYSTEM only), for the Chrome Web Store later.
+- **Settings (step 6)**: Smart Filler's settings (resume source, match threshold, AI, auto fill, pauses) are on the
+  dashboard's Smart Filler section (`settings` key `smart_filler`); a linked Smart Filler reads them and hides those
+  fields. The fixed resume file stays in Chrome. The answer bank and the batch controls stay in the panel.
+- **Pictures**: steps 2, 3, 4, 6 and 7 have one (`node filler/test-harness/screenshots.mjs`, test data only). Steps 1
+  (unzip) and 5 (pin) are text only: headless Chrome can't show Windows or Chrome's toolbar. Chrome no longer loads an
+  unpacked extension from the command line, so step 4's picture shows the button, not Smart Filler in the list.
+
+**Not built yet**: a schedule (Smart Filler runs when the website asks; nothing runs by itself), a Stop button in the
+panel for a running search (the website can't stop it either; it ends after its limits), and Workday in the extension
+(phase 3).
+
+### Tests
+
+- `gateway/test_gateway.py`: keys, one-time sign-in, `/ext/` forwarding and refusals, the download and its zip.
+- `server/test_server.py`, `test_scoped_sql.py`, `test_multi_user_migrate.py`: the cross-check, the new tables.
+- `finder/test/extCrawl.test.js`: the rules, the crawl paths, boards, Apply links, postings, settings, and that the
+  extension's copy of the finder code matches.
+- `finder/test/extensionRunner.test.js`: Smart Filler's own crawler end to end in headless Chrome, against pretend
+  LinkedIn pages and pretend Lever and Greenhouse APIs (no real site is reached): 50 per search and board, Apply links,
+  descriptions, and the stop at a sign-in wall and at a security check.
+
+### Going live (needs the owner's go)
+
+1. Check nothing is running (applications in progress or submitting, smart-filler, crawl or accounts processes).
+2. Back up `data\jobs.db`.
+3. In the live folder: `git merge --ff-only phase-2` on `dev`.
+4. Restart the app (scheduled task "Job Apply (start)") and the gateway (`Restart-WebAppPool JobApply`). On start the
+   database gets the new columns and tables, and every approved person gets a Smart Filler key (any key pasted before
+   stops working).
+5. The VPS's own Chrome: the extension's id changes (it now has a fixed key), so reload `filler` on chrome://extensions
+   and paste the Server URL and `private/access-key` into its Settings again.
+6. People download Smart Filler from the website's Smart Filler page.

@@ -9,7 +9,7 @@ import { crawlerNames } from './crawlers/index.js';
 import { boardLabel, platformName } from './boards.js';
 import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, STATUSES, touchSearches } from './db.js';
 import { importBoards } from './discover.js';
-import { askExtension, crawlAllowed, extensionRoutes, extensionStatus, followBoard, followedBoards, unfollowBoard } from './extCrawl.js';
+import { askExtension, crawlAllowed, extensionRoutes, extensionStatus, followBoard, followedBoards, readFillerSettings, saveFillerSettings, unfollowBoard } from './extCrawl.js';
 import { moveJob, placeByDate } from './queue.js';
 import { applySortToQueue, deleteQueueOrder, listQueueOrders, restoreQueueOrder, saveQueueOrder } from './queueOrders.js';
 import { buildArgs, createRunner } from './runner.js';
@@ -600,6 +600,9 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     },
     // What Smart Filler in this person's Chrome was asked and did, and whether a new search may start.
     'GET /api/ext/status': ({ my, me }) => ({ ...extensionStatus(my), allowed: crawlAllowed(my, me, now()), admin: me.role === 'admin' }),
+    // Smart Filler's settings live here; the extension reads them (GET /ext/crawl/settings).
+    'GET /api/filler-settings': ({ my }) => readFillerSettings(my),
+    'POST /api/filler-settings': ({ my, body }) => saveFillerSettings(my, body),
     ...extensionRoutes({ bigTech: () => loadBigTech(config), now }),
     'POST /api/run/stop': ({ me }) => runner.stop(me.id),
     // The app's processes, setup checks and Close app are the admin's alone.

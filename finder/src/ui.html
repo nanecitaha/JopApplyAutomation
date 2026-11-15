@@ -170,6 +170,22 @@
     <div id="review"></div>
   </details>
 
+  <details class="panel" data-section="smart-filler">
+    <summary><h2>Smart Filler</h2></summary>
+    <p class="muted">How Smart Filler fills applications in your Chrome. It reads these from here; the fixed resume file (when you pick
+      Fixed file) is chosen in its panel, because it's a file on your computer. <a href="/gateway/extension">Get Smart Filler</a></p>
+    <form class="settings" id="filler-form">
+      <label>Resume source <select id="f-resumeMode"><option value="tailor">Tailored for each job</option><option value="fixed">A fixed file (chosen in Smart Filler)</option><option value="off">Don't upload a resume</option></select></label>
+      <label>Match threshold (0.5 = loose, 0.8 = strict) <input type="number" id="f-threshold" min="0.4" max="0.95" step="0.05"></label>
+      <label>Wait for the tailored resume up to (seconds) <input type="number" id="f-tailorTimeout" min="10" max="600"></label>
+      <label>Pause between Auto jobs (seconds) <input type="number" id="f-autoDelay" min="1" max="600"></label>
+      <label><input type="checkbox" id="f-useAi"> Ask the AI about questions the answer bank can't answer</label>
+      <label><input type="checkbox" id="f-autoRun"> Fill automatically when the panel opens</label>
+      <label><input type="checkbox" id="f-displayResumePath"> Copy the tailored resume's file path to the clipboard</label>
+      <div class="row"><button class="btn" type="submit">Save</button></div>
+    </form>
+  </details>
+
   <details class="panel" data-section="run" open>
     <summary><h2>Run</h2></summary>
     <div class="runs">
@@ -320,6 +336,7 @@ document.addEventListener('DOMContentLoaded', () => {
       $('#run-describe').closest('.run-card').hidden = true;
       $('#find-status').textContent = 'Runs your saved searches and boards in Smart Filler, in your Chrome.';
       $('#search-help').textContent = 'A saved search is a LinkedIn or Greenhouse candidate-portal search page. Smart Filler runs it in your Chrome, signed in as you: up to 50 new jobs per search and 4 searches in a row, then apply before searching again.';
+      loadApply(); // its wording depends on who this is
     }
     loadExtStatus();
   }).catch(() => {});
@@ -592,6 +609,28 @@ const start = (task, { after, ...body } = {}) => attempt(async () => {
   after?.();
 });
 
+// Smart Filler's settings (it reads them from here).
+const FILLER_FIELDS = ['resumeMode', 'threshold', 'tailorTimeout', 'autoDelay'];
+const FILLER_CHECKS = ['useAi', 'autoRun', 'displayResumePath'];
+async function loadFillerSettings() {
+  const s = await api('/api/filler-settings').catch(() => null);
+  if (!s) return;
+  for (const k of FILLER_FIELDS) $(`#f-${k}`).value = s[k];
+  for (const k of FILLER_CHECKS) $(`#f-${k}`).checked = Boolean(s[k]);
+}
+document.addEventListener('DOMContentLoaded', () => {
+  loadFillerSettings();
+  $('#filler-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    attempt(async () => {
+      const body = Object.fromEntries([...FILLER_FIELDS.map((k) => [k, $(`#f-${k}`).value]), ...FILLER_CHECKS.map((k) => [k, $(`#f-${k}`).checked])]);
+      await api('/api/filler-settings', body);
+      toast('Saved. Smart Filler uses them the next time its panel opens.');
+      await loadFillerSettings();
+    })();
+  });
+});
+
 const ago = (iso) => (iso ? clock(iso) : '');
 async function loadExtStatus() {
   const s = await api('/api/ext/status').catch(() => null);
@@ -726,7 +765,7 @@ async function loadApply() {
     $('#set-company').value = s.per_company_daily_limit;
     fill($('#set-model'), view.models.map((m) => el('option', { value: m, selected: m === s.ai_model }, m)));
   }
-  $('#queue-line').textContent = `${view.queueReady} job(s) ready to apply to (US only, open, not big tech, and not ruled out by the boxes below).${view.queueNeedsDescription ? ` ${view.queueNeedsDescription} more need a description: run Describe.` : ''}${s.title_include.length ? '' : ' No job titles are set, so every job title counts.'}`;
+  $('#queue-line').textContent = `${view.queueReady} job(s) ready to apply to (US only, open, not big tech, and not ruled out by the boxes below).${view.queueNeedsDescription ? ` ${view.queueNeedsDescription} more need a description: ${me && me.role !== 'admin' ? 'Smart Filler reads them on its next search.' : 'run Describe.'}` : ''}${s.title_include.length ? '' : ' No job titles are set, so every job title counts.'}`;
   const share = s.spend_limit_usd ? Math.min(view.spent / s.spend_limit_usd, 1) : 1;
   $('#spend-bar').style.width = `${share * 100}%`;
   $('#spend-bar').className = share >= 1 ? 'full' : '';

@@ -508,6 +508,8 @@ async function importBankFile(file) {
 
 // ---------- settings ----------
 // A download from the website (connection.json) says where the server is and carries the key; Settings don't show them.
+// Its other settings are kept on the website too, except the fixed resume file (a file on this computer).
+const WEBSITE_SETTINGS = ['resumeMode', 'tailorTimeout', 'threshold', 'autoRun', 'useAi', 'autoDelay', 'displayResumePath'];
 let connection = null;
 let idHeaders = {};
 async function loadSettings() {
@@ -515,13 +517,27 @@ async function loadSettings() {
   settings = { ...DEFAULTS, ...(s || {}) };
   // Chrome blocks port 5060 (SIP) as unsafe, so move settings saved with it.
   settings.tailorUrl = settings.tailorUrl.replace(/:5060(?=\/|$)/, ':5070');
-  for (const k of ['resumeMode', 'tailorUrl', 'accessKey', 'tailorTimeout', 'threshold', 'autoDelay']) $(k).value = settings[k];
   connection = await SFConnection.load();
   idHeaders = { 'X-Job-Apply-Device': await SFConnection.device(), 'X-Job-Apply-Version': SFConnection.version() };
   if (connection) {
     settings.tailorUrl = connection.server;
     settings.accessKey = connection.key;
+    // A linked copy's settings live on the website (its Smart Filler section); the last ones read are kept for offline.
+    try {
+      const res = await fetch(connection.server + '/crawl/settings', { headers: serverHeaders() });
+      if (res.ok) {
+        const site = await res.json();
+        Object.assign(settings, site);
+        await chrome.storage.local.set({ siteSettings: site });
+      }
+    } catch (e) {
+      const { siteSettings } = await chrome.storage.local.get('siteSettings');
+      Object.assign(settings, siteSettings || {});
+    }
   }
+  for (const k of ['resumeMode', 'tailorUrl', 'accessKey', 'tailorTimeout', 'threshold', 'autoDelay']) $(k).value = settings[k];
+  for (const k of WEBSITE_SETTINGS) $(k).closest('label').hidden = !!connection;
+  $('websiteSettings').hidden = !connection;
   $('connectionFields').hidden = !!connection;
   $('connectedAs').hidden = !connection;
   if (connection) {

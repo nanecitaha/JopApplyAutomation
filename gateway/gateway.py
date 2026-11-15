@@ -179,7 +179,7 @@ def extension_zip(public_origin, key, name):
 
 
 # Smart Filler's searches (the dashboard's /ext/crawl/*, finder/src/extCrawl.js).
-EXT_DASHBOARD_PATTERN = re.compile(r'^/ext/crawl/(plan|requests|requests/taken|run/start|run/finish|jobs|boards|apply-links|postings|work)$')
+EXT_DASHBOARD_PATTERN = re.compile(r'^/ext/crawl/(plan|settings|requests|requests/taken|run/start|run/finish|jobs|boards|apply-links|postings|work)$')
 
 
 def ext_route(path):

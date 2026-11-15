@@ -17,9 +17,13 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 - **Request access** (`/gateway/request`): name, email and a password. The request waits; nothing opens until it is approved.
   It says what is recorded about each person.
 - **Sign in** (`/gateway/login`): email and password.
-- **Account** (`/gateway/account`): whether you are approved; **Make my key** / **Make a new key** for the extension (shown
-  once: only its fingerprint is kept, and a new one stops the old one); uploads (resume template, backup resume,
-  experience.json, answer style, an answer bank export); this month's AI use and your limit.
+- **Account** (`/gateway/account`): whether you are approved; the Chromes your Smart Filler signed in on, each with
+  Remove; uploads (resume template, backup resume, experience.json, answer style, an answer bank export); this month's
+  AI use and your limit. Nobody sees their own key (docs/phase-2-extension.md).
+- **Smart Filler** (`/gateway/extension`): **Download Smart Filler** (a zip made for you, with your key inside), the steps
+  with pictures (`gateway/static/extension/`, made by `node filler/test-harness/screenshots.mjs`), and common questions.
+- **`/ext/...`**: Smart Filler's own calls, with its key: `/ext/sign-in` (once per Chrome), the app's server paths
+  (`/ext/tailor` is the server's `/tailor`) and the dashboard's searches (`/ext/crawl/...`).
 - **Getting started** (`/gateway/start`): before an approved person (not the admin) reaches the dashboard or makes a key:
   the published questions one at a time, then their resume (.docx), and a cover letter they upload or have written from
   their resume (AI, charged to their wallet). See docs/onboarding-and-messages.md.
@@ -29,7 +33,8 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
   their wallet (prepaid AI credit: add or remove dollars; their AI stops at $0) and price; **Questions**
   (`/gateway/admin/questions`: build the Getting started list from the admin's answer bank with the AI, edit, order,
   publish); **Messages** (`/gateway/admin/messages`: everyone's conversations, unread marked, reply, mark done); rename (the name is locked for everyone else) or remove someone; monthly billing with a Paid switch;
-  the latest sign-ins.
+  each person's Smart Filler key (**Show key**, **New key**; an admin's is for their own Chrome, the server keeps its own
+  key); the latest sign-ins.
 
 ## How it keeps people apart
 

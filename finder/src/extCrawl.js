@@ -199,6 +199,39 @@ export function extensionStatus(my) {
   return { waiting, runs, devices };
 }
 
+// ---------- Smart Filler's settings, kept on the website (docs/phase-2-extension.md, step 6) ----------
+
+// The same names and defaults as the panel's own (filler/panel/panel.js DEFAULTS). The fixed resume file stays in the
+// person's Chrome: it is a file on their computer.
+export const FILLER_DEFAULTS = { resumeMode: 'tailor', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: false, useAi: true, autoDelay: 15 };
+
+export function readFillerSettings(my) {
+  const row = my.prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'smart_filler'").get(uidOf(my));
+  let stored = {};
+  try { stored = row ? JSON.parse(row.value) : {}; } catch { stored = {}; }
+  return { ...FILLER_DEFAULTS, ...stored };
+}
+
+export function saveFillerSettings(my, body) {
+  const s = readFillerSettings(my);
+  const number = (v, min, max, name) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < min || n > max) throw fail(400, `${name} must be from ${min} to ${max}.`);
+    return n;
+  };
+  if ('resumeMode' in body) {
+    if (!['tailor', 'fixed', 'off'].includes(body.resumeMode)) throw fail(400, 'Resume source must be tailor, fixed or off.');
+    s.resumeMode = body.resumeMode;
+  }
+  if ('tailorTimeout' in body) s.tailorTimeout = Math.round(number(body.tailorTimeout, 10, 600, 'Tailor timeout'));
+  if ('threshold' in body) s.threshold = number(body.threshold, 0.4, 0.95, 'Match threshold');
+  if ('autoDelay' in body) s.autoDelay = Math.round(number(body.autoDelay, 1, 600, 'Pause between Auto jobs'));
+  for (const k of ['autoRun', 'displayResumePath', 'useAi']) if (k in body) s[k] = Boolean(body[k]);
+  my.prepare("INSERT INTO settings (user_id, key, value) VALUES (?, 'smart_filler', ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value")
+    .run(uidOf(my), JSON.stringify(s));
+  return s;
+}
+
 // ---------- the extension's own paths (through the gateway's /ext/crawl/*) ----------
 
 const MAX_ITEMS = 500;
@@ -220,6 +253,7 @@ export function extensionRoutes({ bigTech, now = () => new Date() }) {
       searches: listSearches(my).filter((s) => { try { return Boolean(findCrawler(s.url)); } catch { return false; } }),
       boards: followedBoards(my, now()).map((b) => ({ ats: b.ats, region: b.region, slug: b.slug })),
     }),
+    'GET /ext/crawl/settings': ({ my }) => readFillerSettings(my),
     'GET /ext/crawl/requests': ({ my }) => my.prepare('SELECT id, kind, detail, asked_at AS askedAt FROM extension_requests WHERE user_id = ? AND taken_at IS NULL ORDER BY id')
       .all(uidOf(my)).map((r) => ({ ...r, detail: JSON.parse(r.detail || '{}') })),
     'POST /ext/crawl/requests/taken': ({ my, body }) => {
