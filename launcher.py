@@ -41,12 +41,20 @@ STOP_GRACE_SECONDS = 6
 MAX_LOG_BYTES = 5_000_000
 
 
-def write_json(path, data):
-    """Written through a temp file, so the dashboard never reads half of it."""
+def write_json(path, data, tries=20, wait=0.05):
+    """Written through a temp file, so the dashboard never reads half of it. On Windows the swap is refused while another
+    program (the dashboard) has the file open for a moment, so it is tried again for about a second."""
     tmp = f'{path}.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=1)
-    os.replace(tmp, path)
+    for attempt in range(tries):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(wait)
 
 
 def pid_alive(pid):
@@ -535,8 +543,12 @@ def main(argv=None):
 
     started = time.time()
     def publish():
-        write_json(status_path, {'pid': os.getpid(), 'startedAt': started, 'updatedAt': time.time(), 'url': dashboard_url,
-                                 'services': [s.status() for s in services], 'checks': setup_checks(args.config)})
+        # Only what the dashboard shows about the app: failing to write it must never close the app.
+        try:
+            write_json(status_path, {'pid': os.getpid(), 'startedAt': started, 'updatedAt': time.time(), 'url': dashboard_url,
+                                     'services': [s.status() for s in services], 'checks': setup_checks(args.config)})
+        except OSError as e:
+            print(f'{time.strftime("%H:%M:%S")} Could not update the app status file ({e}); trying again shortly.', flush=True)
 
     try:
         for service in services:

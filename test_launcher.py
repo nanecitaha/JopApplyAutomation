@@ -1,4 +1,5 @@
 """Run from the project folder: python3 -m unittest test_launcher"""
+import json
 import os
 import subprocess
 import sys
@@ -296,6 +297,29 @@ class CopiesOnOneMachine(Base):
         self.assertNotIn(key, link)
         self.assertTrue(os.path.exists(os.path.join(self.dir, 'access-key')))
 
+
+
+class StatusFile(unittest.TestCase):
+    def test_a_swap_refused_for_a_moment_is_tried_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, 'app-status.json')
+            real = os.replace
+            refusals = iter([PermissionError(5, 'Access is denied'), PermissionError(5, 'Access is denied')])
+            def flaky(src, dst):
+                e = next(refusals, None)
+                if e:
+                    raise e
+                real(src, dst)
+            with mock.patch('launcher.os.replace', side_effect=flaky):
+                launcher.write_json(path, {'ok': 1}, wait=0)
+            with open(path, encoding='utf-8') as f:
+                self.assertEqual(json.load(f), {'ok': 1})
+
+    def test_a_swap_that_stays_refused_raises_after_its_tries(self):
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch('launcher.os.replace', side_effect=PermissionError(5, 'Access is denied')):
+                with self.assertRaises(PermissionError):
+                    launcher.write_json(os.path.join(d, 'x.json'), {}, tries=3, wait=0)
 
 if __name__ == '__main__':
     unittest.main()
