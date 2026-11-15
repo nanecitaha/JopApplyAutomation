@@ -13,6 +13,7 @@ import { moveJob, placeByDate } from './queue.js';
 import { applySortToQueue, deleteQueueOrder, listQueueOrders, restoreQueueOrder, saveQueueOrder } from './queueOrders.js';
 import { buildArgs, createRunner } from './runner.js';
 import { scheduleCommand } from './schedule.js';
+import { HEADER, loadAccessKey, sameSecret, sign } from './shared/accessKey.js';
 import '../../filler/lib/match.js'; // the filler's question normalizer, so approved answers match on the form
 
 const PAGE = join(dirname(fileURLToPath(import.meta.url)), 'ui.html');
@@ -406,8 +407,27 @@ async function readJson(req) {
 const SECURITY_HEADERS = {
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
-  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Referrer-Policy': 'no-referrer',
 };
+
+// Who may use the dashboard: a browser holding this copy's sign-in cookie (from the one-time link the launcher opens),
+// or the sign-in gateway, which sends the access key itself after checking the person's password.
+const OPEN_LINK_MS = 120_000;
+const SESSION_MS = 30 * 24 * 3600_000;
+const SIGNED_OUT_PAGE = `<!doctype html><meta charset="utf-8"><title>Job Apply</title>
+<body style="font:16px system-ui;max-width:34em;margin:4em auto;padding:0 16px">
+<h1>Open Job Apply to use the dashboard</h1>
+<p>Double-click <b>Job Apply</b> (Job Apply.cmd on Windows, Job Apply.command on macOS). It opens this page signed in.</p>
+<p>If you reach the dashboard from another device, use your sign-in address instead.</p></body>`;
+
+function cookieValue(req, name) {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return v.join('=');
+  }
+  return null;
+}
 
 function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.writeHead(status, { 'Content-Type': type, ...SECURITY_HEADERS });
@@ -417,7 +437,30 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
 // The dashboard is a local tool with buttons that run commands and change statuses, so it only answers requests addressed to
 // localhost (blocks DNS rebinding), and POSTs must be same-origin JSON (a web page on another site cannot send those).
 export function createApp({ db, config, runner, schedule, readPage = () => readFileSync(PAGE, 'utf8'), now = () => new Date(), fetchImpl = fetch,
-  resumeDirs = [join(dirname(config.dbPath ?? '.'), 'resumes'), join(dirname(config.root ?? '.'), 'private')] }) {
+  resumeDirs = [join(dirname(config.dbPath ?? '.'), 'resumes'), join(dirname(config.root ?? '.'), 'private')], accessKey }) {
+  if (!accessKey) throw new Error('The dashboard needs an access key.');
+  const usedLinks = new Map(); // signature -> time, so each one-time link works once
+  const cookieName = (req) => `ja_dash_${req.socket.localPort}`; // cookies ignore the port, and several copies can share a browser
+  const signedIn = (req) => {
+    if (sameSecret(accessKey, req.headers[HEADER.toLowerCase()])) return true;
+    const [t = '', sig] = (cookieValue(req, cookieName(req)) ?? '').split('.');
+    const age = now().getTime() - Number(t);
+    return /^\d+$/.test(t) && sameSecret(sign(accessKey, `session:${t}`), sig) && age >= -60_000 && age < SESSION_MS;
+  };
+  const openLink = (req, res, url) => {
+    const t = url.searchParams.get('t') ?? '';
+    const sig = url.searchParams.get('sig') ?? '';
+    const at = now().getTime();
+    for (const [s, when] of usedLinks) if (at - when > OPEN_LINK_MS * 2) usedLinks.delete(s);
+    const fresh = /^\d+$/.test(t) && Math.abs(at - Number(t)) <= OPEN_LINK_MS;
+    if (!fresh || usedLinks.has(sig) || !sameSecret(sign(accessKey, `open:${t}`), sig)) return send(res, 401, SIGNED_OUT_PAGE, 'text/html; charset=utf-8');
+    usedLinks.set(sig, at);
+    const session = `${at}.${sign(accessKey, `session:${at}`)}`;
+    // A page that moves on to the dashboard itself, not a redirect, so the browser sends the SameSite=Strict cookie.
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS,
+      'Set-Cookie': `${cookieName(req)}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}` });
+    return res.end('<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>Job Apply</title>Opening the dashboard…');
+  };
   const routes = {
     'GET /api/summary': () => ({ ...summary(db, { now: now() }), runs: runner.recent() }),
     'GET /api/jobs': ({ query }) => listJobs(db, query),
@@ -515,6 +558,11 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     try {
       if (!LOCAL_HOSTS.has(hostnameOf(req.headers.host ?? ''))) throw fail(403, 'Forbidden host.');
       const url = new URL(req.url, 'http://localhost');
+      if (req.method === 'GET' && url.pathname === '/open') return openLink(req, res, url);
+      if (!signedIn(req)) {
+        if (req.method === 'GET' && url.pathname === '/') return send(res, 401, SIGNED_OUT_PAGE, 'text/html; charset=utf-8');
+        throw fail(401, 'Not signed in. Open the dashboard with Job Apply.');
+      }
       if (req.method === 'GET' && url.pathname === '/') return send(res, 200, readPage(), 'text/html; charset=utf-8');
       // Opens in Chrome's PDF viewer ("inline"), not as a download.
       if (req.method === 'GET' && url.pathname === '/api/application/resume') {
@@ -549,7 +597,8 @@ export async function uiCommand({ config, values }) {
   db.exec('PRAGMA busy_timeout = 5000'); // the commands the buttons start write to the same file
   const extraArgs = [...(values.db ? ['--db', config.dbPath] : []), ...(values.config ? ['--config', values.config] : [])];
   const runner = createRunner({ config, cliPath: join(config.root, 'src', 'cli.js'), extraArgs, historyPath: join(dirname(config.dbPath), 'ui-runs.jsonl') });
-  const app = createApp({ db, config, runner, schedule: (args) => scheduleCommand(args, { config }) });
+  const accessKey = loadAccessKey({ create: true });
+  const app = createApp({ db, config, runner, schedule: (args) => scheduleCommand(args, { config }), accessKey });
 
   await new Promise((resolve, reject) => {
     app.once('error', (e) => reject(e.code === 'EADDRINUSE' ? new Error(`Port ${port} is already in use. The dashboard may already be running; otherwise pick another with --port.`) : e));
@@ -557,7 +606,10 @@ export async function uiCommand({ config, values }) {
   });
   const url = `http://127.0.0.1:${app.address().port}/`;
   console.log(`Dashboard running at ${url}\nPress Ctrl+C to stop it. (Runs started from the page are stopped with it.)`);
-  if (!values['no-open']) openInBrowser(url);
+  if (!values['no-open']) {
+    const t = String(Date.now());
+    openInBrowser(`${url}open?t=${t}&sig=${sign(accessKey, `open:${t}`)}`);
+  }
   const shutdown = () => {
     try {
       runner.stop();

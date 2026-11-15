@@ -20,6 +20,7 @@ with open(os.path.join(TMP, 'prompt.md'), 'w') as f:
 with open(os.path.join(TMP, 'backup.pdf'), 'wb') as f:
     f.write(b'%PDF-1.4 backup')
 os.environ['JOB_APPLY_CONFIG'] = CONFIG
+os.environ['JOB_APPLY_KEY'] = 'test-key'
 
 import ai  # noqa: E402
 import server  # noqa: E402
@@ -59,6 +60,7 @@ class Base(unittest.TestCase):
         store.set_setting(self.conn, 'title_include', ['software engineer'])
         store.set_setting(self.conn, 'per_company_daily_limit', 10)
         self.web = server.app.test_client()
+        self.web.environ_base['HTTP_X_JOB_APPLY_KEY'] = 'test-key'
 
     def tearDown(self):
         self.conn.close()
@@ -616,6 +618,41 @@ class Security(Base):
         self.assertEqual(self.web.get('/bank', headers={'Host': 'evil.example'}).status_code, 403)
         self.assertEqual(self.web.get('/bank', headers={'Origin': 'chrome-extension://abc'}).status_code, 200)
         self.assertEqual(self.web.get('/bank').status_code, 200)
+
+    def test_every_request_needs_the_access_key(self):
+        bare = server.app.test_client()
+        self.assertEqual(bare.get('/bank').status_code, 401)
+        self.assertEqual(bare.post('/batch/start', json={'count': 1}).status_code, 401)
+        self.assertEqual(bare.get('/bank', headers={'X-Job-Apply-Key': 'wrong'}).status_code, 401)
+        self.assertEqual(bare.get('/bank', headers={'X-Job-Apply-Key': ''}).status_code, 401)
+        self.assertEqual(bare.get('/bank', headers={'X-Job-Apply-Key': 'test-key', 'Origin': 'chrome-extension://abc'}).status_code, 200)
+        self.assertIn('access key', bare.get('/bank').get_json()['error'])
+
+    def test_the_health_check_and_preflight_need_no_key(self):
+        bare = server.app.test_client()
+        self.assertEqual(bare.get('/test').status_code, 200)
+        pre = bare.options('/bank', headers={'Origin': 'chrome-extension://abc', 'Access-Control-Request-Method': 'GET',
+                                             'Access-Control-Request-Headers': 'x-job-apply-key'})
+        self.assertLess(pre.status_code, 300)
+        self.assertIn('x-job-apply-key', pre.headers.get('Access-Control-Allow-Headers', '').lower())
+        self.assertEqual(bare.options('/bank', headers={'Origin': 'https://evil.example'}).status_code, 403)
+
+    def test_a_copy_without_a_key_makes_one_only_it_can_read(self):
+        folder = tempfile.mkdtemp()
+        config = os.path.join(folder, 'config.json')
+        with mock.patch.dict(os.environ, {'JOB_APPLY_KEY': ''}):
+            self.assertIsNone(server.access_key.load(config))
+            key = server.access_key.load(config, create=True)
+            self.assertGreaterEqual(len(key), 40)
+            self.assertEqual(server.access_key.load(config), key)
+            self.assertEqual(server.access_key.load(config, create=True), key)
+        if os.name != 'nt':
+            self.assertEqual(os.stat(os.path.join(folder, 'access-key')).st_mode & 0o077, 0)
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def test_the_open_link_is_signed_with_the_key(self):
+        link = server.access_key.open_link('http://127.0.0.1:4173/', 'k', now=1000)
+        self.assertEqual(link, 'http://127.0.0.1:4173/open?t=1000000&sig=' + server.access_key.sign('k', 'open:1000000'))
 
 
 class Bank(Base):

@@ -12,6 +12,7 @@ import { CONFIG_PATH, ROOT, loadConfig } from '../../accounts/src/config.js';
 import { createGmail, loadCredentials, waitForVerification } from '../../accounts/src/gmail.js';
 import { createAccount } from '../../accounts/src/signup.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
+import { keyHeaders } from '../../finder/src/shared/accessKey.js';
 import { classifyUrl } from '../../finder/src/shared/ats.js';
 import { loadBank, serverApi } from './answers.js';
 import { LIKELY_EXISTS, VERIFY_EMAIL_WAIT_MS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
@@ -30,7 +31,7 @@ values.server = plainUrl(values.server);
 
 const post = async (base, path, body) => {
   try {
-    const r = await fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch(`${base}${path}`, { method: 'POST', headers: keyHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) });
     return await r.json();
   } catch (e) {
     return { ok: false, message: `the server at ${base} is not answering` };
@@ -74,7 +75,7 @@ async function fill() {
   // The same cover letter for every job, from the app; none set up just means none is attached.
   let coverLetter = null;
   try {
-    const res = await fetch(`${values.server}/cover-letter`, { signal: AbortSignal.timeout(150000) });
+    const res = await fetch(`${values.server}/cover-letter`, { headers: keyHeaders(), signal: AbortSignal.timeout(150000) });
     if (res.ok) {
       const name = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(res.headers.get('content-disposition') || '')?.[1] || 'Cover_Letter.pdf';
       const dir = resolve(reportsDir, 'upload');
@@ -215,7 +216,7 @@ async function fill() {
     const stack = await post(values.server, '/tech-stack', { url, jd });
     if (!stack.ok) { say(`Resume: backup (${stack.message || 'no tech stack'})`); return null; }
     const techStack = stack.tools || [];
-    const res = await fetch(`${values.server}/tailor`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const res = await fetch(`${values.server}/tailor`, { method: 'POST', headers: keyHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ jobUrl: url, techStack: stack.tools, jd, pageTitle: state.title }) });
     if (!res.ok) { say(`Resume: backup (the server could not make one, HTTP ${res.status})`); return { resume: null, techStack }; }
     const source = res.headers.get('X-Resume-Source') || 'tailored';
@@ -240,7 +241,7 @@ async function fill() {
   const applicationId = values['application-id'];
   const beforeSubmit = values.submit && applicationId ? async () => {
     if (!/^\d+$/.test(applicationId)) return false;
-    const r = await fetch(`${values.server}/applications/${applicationId}/submitting`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10000) });
+    const r = await fetch(`${values.server}/applications/${applicationId}/submitting`, { method: 'POST', headers: keyHeaders({ 'Content-Type': 'application/json' }), body: '{}', signal: AbortSignal.timeout(10000) });
     return r.ok && (await r.json()).ok === true;
   } : null;
   const r = await fillApplication(page, { url, bank, resume, coverLetter, jobRegion: values['job-region'] || '', experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,

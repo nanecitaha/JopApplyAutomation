@@ -36,7 +36,7 @@ const jobs = urls.length ? urls.map(u => ({ apply_url: u, company: '', title: ''
 copy.close();
 
 (async () => {
-  const server = spawn(path.join(ROOT, 'server/venv/bin/python'), ['server/server.py'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), JOB_APPLY_CONFIG: configPath }, stdio: 'ignore' });
+  const server = spawn(path.join(ROOT, 'server/venv/bin/python'), ['server/server.py'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), JOB_APPLY_CONFIG: configPath, JOB_APPLY_KEY: 'e2e-test-key' }, stdio: 'ignore' });
   process.on('exit', () => server.kill());
   for (let i = 0; i < 50; i++) {
     try { if ((await fetch(`http://localhost:${PORT}/test`)).ok) break; } catch (e) { /* not up yet */ }
@@ -47,7 +47,7 @@ copy.close();
   let [sw] = ctx.serviceWorkers();
   if (!sw) sw = await ctx.waitForEvent('serviceworker');
   const extId = sw.url().split('/')[2];
-  await sw.evaluate(async base => { await chrome.storage.local.set({ settings: { tailorUrl: base, resumeMode: 'off', useAi: true, autoRun: false, threshold: 0.6, tailorTimeout: 60, displayResumePath: false, autoDelay: 15 } }); }, `http://localhost:${PORT}`);
+  await sw.evaluate(async base => { await chrome.storage.local.set({ settings: { tailorUrl: base, accessKey: 'e2e-test-key', resumeMode: 'off', useAi: true, autoRun: false, threshold: 0.6, tailorTimeout: 60, displayResumePath: false, autoDelay: 15 } }); }, `http://localhost:${PORT}`);
   // --unfocused acts like the real side panel: it holds the focus, so the page never gets real focus events.
   if (argv.includes('--unfocused')) await ctx.addInitScript(() => {
     for (const type of ['focus', 'blur', 'focusin', 'focusout']) window.addEventListener(type, e => { if (e.isTrusted) e.stopImmediatePropagation(); }, true);

@@ -10,6 +10,7 @@ from flask_cors import CORS
 from docx import Document
 from docx.shared import Pt, RGBColor
 
+import access_key
 import ai
 import store
 from platform_tools import find_libreoffice
@@ -83,12 +84,32 @@ def note_extension_seen():
         with open(path, 'w') as f:
             f.write(str(now))
 
+_access_key = None
+
+
+def server_access_key():
+    """Made on first use if this copy has none. The filler this server starts inherits it through JOB_APPLY_KEY."""
+    global _access_key
+    if _access_key is None:
+        _access_key = access_key.load(CONFIG_PATH, create=True)
+        os.environ['JOB_APPLY_KEY'] = _access_key
+    return _access_key
+
+
+# Requests that need no key: a browser's CORS preflight (it never carries one) and the health check, which shows nothing.
+OPEN_PATHS = {'/test'}
+
+
 @app.before_request
 def only_the_extension():
     host = (request.host or '').rsplit(':', 1)[0]
     origin = request.headers.get('Origin', '')
     if host not in LOCAL_HOSTS or (origin and not origin.startswith('chrome-extension://')):
         return jsonify({"error": "Forbidden"}), 403
+    if request.method != 'OPTIONS' and request.path not in OPEN_PATHS:
+        if not access_key.matches(server_access_key(), request.headers.get(access_key.HEADER)):
+            return jsonify({"error": "Missing or wrong access key. Paste the key from private/access-key into the "
+                                     "extension's Settings (Access key)."}), 401
     if origin:
         note_extension_seen()
 
@@ -636,5 +657,6 @@ def smart_fill_stop(run_id):
 if __name__ == '__main__':
     # Not 5000 (macOS AirPlay) or 5060 (Chrome blocks it).
     port = int(os.environ.get('PORT', 5070))
+    server_access_key()
     print(f"Listening for the filler extension on port {port}...")
     app.run(host='127.0.0.1', port=port)

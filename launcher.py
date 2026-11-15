@@ -19,6 +19,7 @@ import time
 import webbrowser
 from urllib.parse import urlparse
 
+from server import access_key
 from server.platform_tools import find_libreoffice
 
 WINDOWS = sys.platform == 'win32'
@@ -447,6 +448,12 @@ def prepare(args, status_path, dialog):
     return True
 
 
+def dashboard_link(url, config_path):
+    """A one-time sign-in link to the dashboard, or the plain address if this copy has no key yet."""
+    key = access_key.load(config_path)
+    return access_key.open_link(url, key) if key else url
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Start, watch and close Job Apply.')
     parser.add_argument('--stop', action='store_true', help='close the running app')
@@ -479,7 +486,7 @@ def main(argv=None):
         if port_in_use(urlparse(url).port or args.dashboard_port):
             print('Job Apply is already running. Opening it.')
             if not args.no_browser:
-                webbrowser.open(url)
+                webbrowser.open(dashboard_link(url, args.config))
         else:
             print('Job Apply is already starting in its other window. The dashboard opens from there when it is ready.')
         return 0
@@ -497,12 +504,15 @@ def main(argv=None):
     if not ready:
         return 1
 
+    # Every part gets this copy's key; the server and dashboard refuse requests without it.
+    key_env = {'JOB_APPLY_KEY': access_key.load(args.config, create=True)}
     logs = os.path.join(data_dir, 'logs')
     services = [
         Service('Server', [VENV_PYTHON, os.path.join(ROOT, 'server', 'server.py')], os.path.join(logs, 'server.log'), port=args.server_port,
-                env={'PORT': str(args.server_port), 'JOB_APPLY_CONFIG': os.path.abspath(args.config), 'PYTHONUNBUFFERED': '1'}),
+                env={'PORT': str(args.server_port), 'JOB_APPLY_CONFIG': os.path.abspath(args.config), 'PYTHONUNBUFFERED': '1', **key_env}),
         Service('Dashboard', ['node', os.path.join(ROOT, 'finder', 'src', 'cli.js'), 'ui', '--no-open', '--port', str(args.dashboard_port), '--db', os.path.join(data_dir, 'jobs.db')],
-                os.path.join(logs, 'dashboard.log'), port=args.dashboard_port, cwd=os.path.join(ROOT, 'finder'), env={'NODE_NO_WARNINGS': '1'}),
+                os.path.join(logs, 'dashboard.log'), port=args.dashboard_port, cwd=os.path.join(ROOT, 'finder'),
+                env={'NODE_NO_WARNINGS': '1', 'JOB_APPLY_CONFIG': os.path.abspath(args.config), **key_env}),
     ]
 
     stopping = {'reason': None}
@@ -526,7 +536,7 @@ def main(argv=None):
         else:
             print(f'Job Apply is running at {dashboard_url}\nLeave this window open. Use "Close app" on the dashboard, or press Ctrl+C here, to close it.', flush=True)
         if not args.no_browser:
-            webbrowser.open(dashboard_url)
+            webbrowser.open(dashboard_link(dashboard_url, args.config))
             show_extension_help(data_dir)
 
         while not stopping['reason'] and not os.path.exists(close_request):

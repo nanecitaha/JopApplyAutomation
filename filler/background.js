@@ -23,6 +23,11 @@ async function serverBase() {
   const { settings } = await chrome.storage.local.get('settings');
   return ((settings && settings.tailorUrl) || 'http://localhost:5070').replace(/\/+$/, '');
 }
+// The copy's access key from Settings: the server refuses requests without it.
+async function serverHeaders(headers = {}) {
+  const { settings } = await chrome.storage.local.get('settings');
+  return settings && settings.accessKey ? { ...headers, 'X-Job-Apply-Key': settings.accessKey } : headers;
+}
 
 async function pushChanges(prev, next) {
   const before = (prev && prev.entries) || {};
@@ -30,7 +35,7 @@ async function pushChanges(prev, next) {
   const deleted = Object.keys(before).filter(id => !next.entries[id]);
   if (!entries.length && !deleted.length) return;
   try {
-    const res = await fetch(await serverBase() + '/bank/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries, deleted }) });
+    const res = await fetch(await serverBase() + '/bank/upsert', { method: 'POST', headers: await serverHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ entries, deleted }) });
     if (!res.ok) throw new Error(String(res.status));
   } catch (e) {
     await chrome.storage.local.set({ bankUnsent: true }); // sent whole on the next sync
@@ -47,10 +52,12 @@ async function syncBank() {
   const base = await serverBase();
   const { bank, bankUnsent } = await chrome.storage.local.get(['bank', 'bankUnsent']);
   if (bankUnsent && bank) {
-    await fetch(base + '/bank/upsert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: Object.values(bank.entries) }) });
+    const sent = await fetch(base + '/bank/upsert', { method: 'POST', headers: await serverHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ entries: Object.values(bank.entries) }) });
+    if (!sent.ok) throw new Error(sent.status === 401 ? 'The app refused the access key. Paste it into Settings.' : `The server returned HTTP ${sent.status}.`);
     await chrome.storage.local.set({ bankUnsent: false });
   }
-  const res = await fetch(base + '/bank');
+  const res = await fetch(base + '/bank', { headers: await serverHeaders() });
+  if (res.status === 401) throw new Error('The app refused the access key. Paste the key from private/access-key into Settings.');
   const { entries } = await res.json();
   if (entries && Object.keys(entries).length) await chrome.storage.local.set({ bank: { version: 1, entries } });
   return { ok: true, count: Object.keys(entries || {}).length };

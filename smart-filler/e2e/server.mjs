@@ -14,6 +14,10 @@ import { startMock } from '../mock/mock-workday.js';
 const ROOT = resolve(import.meta.dirname, '../..');
 const PORT = 5975;
 const BASE = `http://127.0.0.1:${PORT}`;
+// A throwaway access key: the server and the filler it starts both get it, and every call below sends it.
+process.env.JOB_APPLY_KEY = 'e2e-test-key';
+const plainFetch = globalThis.fetch;
+globalThis.fetch = (url, opts = {}) => plainFetch(url, String(url).startsWith(BASE) ? { ...opts, headers: { ...opts.headers, 'X-Job-Apply-Key': process.env.JOB_APPLY_KEY } } : opts);
 const TMP = mkdtempSync(join(tmpdir(), 'sf-e2e-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;

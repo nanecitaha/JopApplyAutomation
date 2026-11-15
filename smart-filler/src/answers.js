@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { keyHeaders } from '../../finder/src/shared/accessKey.js';
 import { resolveChoice } from './recovery.js';
 
 // The same matching rules as the extension filler, so an answer means the same thing in both.
@@ -70,7 +71,7 @@ export function serverApi(base, { budget = null, onUsage = () => {} } = {}) {
       throw new Error('The AI call limit for this job was reached.');
     }
     if (metered) usage.requests++;
-    const r = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });
+    const r = await fetch(base + path, { method: 'POST', headers: keyHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });
     if (metered) {
       const header = r.headers.get('X-Filler-AI-Usage');
       let rows;

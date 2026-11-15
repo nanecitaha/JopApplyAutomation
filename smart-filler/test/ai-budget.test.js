@@ -33,3 +33,25 @@ test('a job is limited by AI calls, not tokens: big calls go through until the c
     server.close();
   }
 });
+
+test('every call to the server carries the copy\'s access key', async () => {
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(req.headers['x-job-apply-key']);
+    res.setHeader('Content-Type', 'application/json');
+    req.resume();
+    req.on('end', () => res.end(JSON.stringify({ ok: true, action: 'stop', target: '', value: '', reason: 'test' })));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const before = process.env.JOB_APPLY_KEY;
+  process.env.JOB_APPLY_KEY = 'filler-test-key';
+  try {
+    const api = serverApi(`http://127.0.0.1:${server.address().port}`);
+    await api.repair({ kind: 'text', question: 'Field' });
+    assert.deepEqual(seen, ['filler-test-key']);
+  } finally {
+    if (before === undefined) delete process.env.JOB_APPLY_KEY;
+    else process.env.JOB_APPLY_KEY = before;
+    server.close();
+  }
+});

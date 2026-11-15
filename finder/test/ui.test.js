@@ -7,9 +7,11 @@ import { test } from 'node:test';
 import { openDb, recordCrawled, saveDescription } from '../src/db.js';
 import { buildArgs, createRunner } from '../src/runner.js';
 import { createApp } from '../src/ui.js';
+import { HEADER, sign } from '../src/shared/accessKey.js';
 
 const config = { root: '/proj', crawl: { maxJobs: 200 } };
 const NOW = new Date('2026-11-03T12:00:00Z');
+const KEY = 'test-key';
 
 // A fake child process whose output and exit the test controls.
 function fakeSpawn() {
@@ -47,19 +49,21 @@ async function fixture() {
     if (args[0] === 'off') on = false;
     return `Daily discovery: ${on ? 'ON' : 'OFF'} (time ${args[1] ?? '07:30'})\nLast run: none logged yet`;
   };
-  const app = createApp({ db, config, runner, schedule, readPage: () => '<html>page</html>', now: () => NOW });
+  const clock = { now: NOW };
+  const app = createApp({ db, config, runner, schedule, readPage: () => '<html>page</html>', now: () => clock.now, accessKey: KEY });
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.address().port}`;
   const call = async (path, body, headers = {}) => {
+    headers = { [HEADER]: KEY, ...headers };
     const res = await fetch(base + path, body === undefined ? { headers } : { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
     return { status: res.status, data: await res.json().catch(() => null), res };
   };
-  return { db, app, base, call, spawn, scheduleCalls, dir, close: () => app.close() };
+  return { db, app, base, call, spawn, scheduleCalls, dir, clock, close: () => app.close() };
 }
 
 test('serves the page with a locked-down content security policy', async () => {
   const f = await fixture();
-  const res = await fetch(`${f.base}/`);
+  const res = await fetch(`${f.base}/`, { headers: { [HEADER]: KEY } });
   assert.equal(res.status, 200);
   assert.match(await res.text(), /page/);
   assert.match(res.headers.get('content-security-policy'), /default-src 'none'/);
@@ -141,12 +145,12 @@ test('refuses other hosts, foreign origins and non-JSON posts', async () => {
   const url = 'https://job-boards.greenhouse.io/acme/jobs/1';
   const rebinding = await new Promise((resolve) => {
     import('node:http').then(({ request }) => {
-      request({ host: '127.0.0.1', port: f.app.address().port, path: '/api/summary', headers: { Host: 'evil.example' } }, (res) => resolve(res.statusCode)).end();
+      request({ host: '127.0.0.1', port: f.app.address().port, path: '/api/summary', headers: { Host: 'evil.example', [HEADER]: KEY } }, (res) => resolve(res.statusCode)).end();
     });
   });
   assert.equal(rebinding, 403);
   assert.equal((await f.call('/api/status', { url, status: 'Applied' }, { Origin: 'https://evil.example' })).status, 403);
-  const plain = await fetch(`${f.base}/api/status`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{}' });
+  const plain = await fetch(`${f.base}/api/status`, { method: 'POST', headers: { 'Content-Type': 'text/plain', [HEADER]: KEY }, body: '{}' });
   assert.equal(plain.status, 415);
   assert.equal(f.db.prepare('SELECT status FROM jobs WHERE url = ?').get(url).status, 'New');
   f.close();
@@ -516,11 +520,11 @@ test('View resume opens the resume sent with each application in the browser, an
   app(5, 'u5', '2026-11-05T10:00:00Z');
   resume('u5', outside, 'tailored', '2026-11-05T10:00:05Z');
 
-  const server = createApp({ db, config: { dbPath: join(root, 'jobs.db'), root: join(root, 'finder') }, runner: {}, schedule: async () => '', readPage: () => '' });
+  const server = createApp({ db, config: { dbPath: join(root, 'jobs.db'), root: join(root, 'finder') }, runner: {}, schedule: async () => '', readPage: () => '', accessKey: KEY });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    const get = (id) => fetch(`${base}/api/application/resume?id=${id}`);
+    const get = (id) => fetch(`${base}/api/application/resume?id=${id}`, { headers: { [HEADER]: KEY } });
     const one = await get(1);
     assert.equal(one.status, 200);
     assert.equal(one.headers.get('content-type'), 'application/pdf');
@@ -531,10 +535,69 @@ test('View resume opens the resume sent with each application in the browser, an
     assert.equal((await get(4)).status, 404);
     assert.equal((await get(5)).status, 403); // a row pointing outside the resume folders is never served
     assert.equal((await get(99)).status, 404);
-    const detail = await (await fetch(`${base}/api/application?id=3`)).json();
+    const detail = await (await fetch(`${base}/api/application?id=3`, { headers: { [HEADER]: KEY } })).json();
     assert.deepEqual(detail.resume, { source: 'backup' });
-    assert.equal((await (await fetch(`${base}/api/application?id=4`)).json()).resume, null);
+    assert.equal((await (await fetch(`${base}/api/application?id=4`, { headers: { [HEADER]: KEY } })).json()).resume, null);
   } finally {
     server.close();
+  }
+});
+
+test('the dashboard answers only a signed-in browser or the gateway', async () => {
+  const f = await fixture();
+  try {
+    const page = await fetch(`${f.base}/`);
+    assert.equal(page.status, 401);
+    assert.match(await page.text(), /Open Job Apply/);
+    assert.doesNotMatch(await (await fetch(`${f.base}/`)).text(), /page<\/html>/);
+    assert.equal((await f.call('/api/summary', undefined, { [HEADER]: 'wrong' })).status, 401);
+    assert.equal((await f.call('/api/summary', undefined, { [HEADER]: '' })).status, 401);
+    assert.equal((await f.call('/api/status', { url: 'x', status: 'Applied' }, { [HEADER]: 'nope' })).status, 401);
+    assert.equal((await fetch(`${f.base}/api/application/resume?id=1`)).status, 401);
+    assert.equal((await f.call('/api/summary')).status, 200); // the gateway sends the key itself
+  } finally {
+    f.close();
+  }
+});
+
+test('the launcher\'s one-time link signs a browser in once, and the sign-in expires', async () => {
+  const f = await fixture();
+  const cookieFrom = (res) => (res.headers.get('set-cookie') ?? '').split(';')[0];
+  const link = (t, key = KEY) => `${f.base}/open?t=${t}&sig=${sign(key, `open:${t}`)}`;
+  try {
+    const t = NOW.getTime();
+    const opened = await fetch(link(t));
+    assert.equal(opened.status, 200);
+    const setCookie = opened.headers.get('set-cookie');
+    assert.match(setCookie, new RegExp(`^ja_dash_${f.app.address().port}=`));
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Strict/);
+    const cookie = cookieFrom(opened);
+    const withCookie = await fetch(`${f.base}/`, { headers: { Cookie: cookie } });
+    assert.equal(withCookie.status, 200);
+    assert.equal((await fetch(`${f.base}/api/summary`, { headers: { Cookie: cookie } })).status, 200);
+
+    assert.equal((await fetch(link(t))).status, 401); // used once already
+    assert.equal((await fetch(link(t - 121_000))).status, 401); // too old
+    assert.equal((await fetch(link(t + 1, 'other-key'))).status, 401); // signed with another copy's key
+    assert.equal((await fetch(`${f.base}/open?t=${t + 2}&sig=`)).status, 401);
+    const forged = `${cookie.split('=')[0]}=${t}.${sign('other-key', `session:${t}`)}`;
+    assert.equal((await fetch(`${f.base}/api/summary`, { headers: { Cookie: forged } })).status, 401);
+
+    f.clock.now = new Date(t + 31 * 24 * 3600_000);
+    assert.equal((await fetch(`${f.base}/api/summary`, { headers: { Cookie: cookie } })).status, 401); // a month later
+  } finally {
+    f.close();
+  }
+});
+
+test('the dashboard cannot be framed by another site', async () => {
+  const f = await fixture();
+  try {
+    const res = await fetch(`${f.base}/`);
+    assert.match(res.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  } finally {
+    f.close();
   }
 });

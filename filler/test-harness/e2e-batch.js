@@ -202,7 +202,7 @@ const setTitles = () => {
 
 (async () => {
   await new Promise(r => site.listen(SITE_PORT, '127.0.0.1', r));
-  const server = spawn(py, ['server/e2e_server.py', String(SERVER_PORT)], { cwd: ROOT, env: { ...process.env, JOB_APPLY_CONFIG: configPath, PYTHONPATH: path.join(ROOT, 'server') }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const server = spawn(py, ['server/e2e_server.py', String(SERVER_PORT)], { cwd: ROOT, env: { ...process.env, JOB_APPLY_CONFIG: configPath, JOB_APPLY_KEY: 'e2e-test-key', PYTHONPATH: path.join(ROOT, 'server') }, stdio: ['ignore', 'pipe', 'pipe'] });
   spawned.push(server);
   let serverLog = '';
   server.stdout.on('data', d => { serverLog += d; });
@@ -221,7 +221,7 @@ const setTitles = () => {
     let [sw] = ctx.serviceWorkers();
     if (!sw) sw = await ctx.waitForEvent('serviceworker');
     const extId = sw.url().split('/')[2];
-    await sw.evaluate(async base => { await chrome.storage.local.set({ settings: { tailorUrl: base, autoDelay: 1, displayResumePath: false, resumeMode: 'tailor', tailorTimeout: 120, threshold: 0.6, useAi: true, pageTimeoutSec: 30 } }); }, `http://localhost:${SERVER_PORT}`);
+    await sw.evaluate(async base => { await chrome.storage.local.set({ settings: { tailorUrl: base, accessKey: 'e2e-test-key', autoDelay: 1, displayResumePath: false, resumeMode: 'tailor', tailorTimeout: 120, threshold: 0.6, useAi: true, pageTimeoutSec: 30 } }); }, `http://localhost:${SERVER_PORT}`);
 
     // Like the real side panel: it holds the focus, so the page never gets real focus events.
     await ctx.addInitScript(() => {

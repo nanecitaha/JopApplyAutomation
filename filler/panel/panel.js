@@ -1,6 +1,6 @@
 const M = globalThis.JAFMatch;
 const $ = id => document.getElementById(id);
-const DEFAULTS = { resumeMode: 'tailor', tailorUrl: 'http://localhost:5070', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: true, useAi: true, autoDelay: 15 };
+const DEFAULTS = { resumeMode: 'tailor', tailorUrl: 'http://localhost:5070', accessKey: '', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: true, useAi: true, autoDelay: 15 };
 
 let settings = { ...DEFAULTS };
 let tabId = null;
@@ -79,11 +79,12 @@ async function getResume(jd, techStack, page, stackError) {
   const timer = setTimeout(() => ctrl.abort(), settings.tailorTimeout * 1000);
   let res;
   try {
-    res = await fetch(base + '/tailor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
+    res = await fetch(base + '/tailor', { method: 'POST', headers: serverHeaders({ 'Content-Type': 'application/json' }), signal: ctrl.signal,
       body: JSON.stringify({ jd, techStack, stackError, jobUrl: (currentJob && currentJob.jobUrl) || page.url, pageTitle: page.title, copyPath: !!settings.displayResumePath }) });
   } catch (e) {
     throw new Error(e.name === 'AbortError' ? `Tailor API timed out after ${settings.tailorTimeout}s.` : `Tailor API not reachable at ${base}. Is it running?`);
   } finally { clearTimeout(timer); }
+  if (res.status === 401) throw new Error('The app refused the access key. Paste the key from private/access-key into Settings.');
   if (!res.ok) throw new Error(`Tailor API returned HTTP ${res.status}.`);
 
   const ct = res.headers.get('content-type') || '';
@@ -98,7 +99,8 @@ async function getResume(jd, techStack, page, stackError) {
   const name = body.fileName || path.split(/[\\/]/).pop() || 'resume.pdf';
   const fileUrl = body.url || (body.id ? `${base}/resume/${encodeURIComponent(body.id)}` : path ? `${base}/file?path=${encodeURIComponent(path)}` : null);
   if (!fileUrl) throw new Error('Tailor response has no id, url or path.');
-  const fr = await fetch(fileUrl);
+  // The key goes only to this app's own server, never to an address a response named.
+  const fr = await fetch(fileUrl, fileUrl.startsWith(base + '/') ? { headers: serverHeaders() } : {});
   if (!fr.ok) throw new Error(`Couldn't download the resume from ${fileUrl} (HTTP ${fr.status}). The API needs a file endpoint: see README.`);
   return blobToFile(await fr.blob(), name);
 }
@@ -314,7 +316,7 @@ async function doCoverLetter(frameId) {
     status('Attaching the cover letter…');
     const base = settings.tailorUrl.replace(/\/+$/, '');
     let res;
-    try { res = await fetch(base + '/cover-letter'); } catch (e) { throw new Error(`The app isn't reachable at ${base}.`); }
+    try { res = await fetch(base + '/cover-letter', { headers: serverHeaders() }); } catch (e) { throw new Error(`The app isn't reachable at ${base}.`); }
     if (res.status === 404) {
       const body = await res.json().catch(() => ({}));
       box.append(h('div', { class: 'blocker warn' }, `⚠ Cover letter: ${body.message || 'none is set up.'}`));
@@ -506,7 +508,7 @@ async function loadSettings() {
   settings = { ...DEFAULTS, ...(s || {}) };
   // Chrome blocks port 5060 (SIP) as unsafe, so move settings saved with it.
   settings.tailorUrl = settings.tailorUrl.replace(/:5060(?=\/|$)/, ':5070');
-  for (const k of ['resumeMode', 'tailorUrl', 'tailorTimeout', 'threshold', 'autoDelay']) $(k).value = settings[k];
+  for (const k of ['resumeMode', 'tailorUrl', 'accessKey', 'tailorTimeout', 'threshold', 'autoDelay']) $(k).value = settings[k];
   $('useAi').checked = !!settings.useAi;
   $('autoRun').checked = !!settings.autoRun;
   $('displayResumePath').checked = !!settings.displayResumePath;
@@ -515,6 +517,7 @@ async function loadSettings() {
 
 async function saveSettings() {
   settings = { resumeMode: $('resumeMode').value, tailorUrl: $('tailorUrl').value.trim() || DEFAULTS.tailorUrl,
+    accessKey: $('accessKey').value.trim(),
     tailorTimeout: Math.max(10, Number($('tailorTimeout').value) || 180),
     threshold: Math.min(0.95, Math.max(0.4, Number($('threshold').value) || 0.6)), autoRun: $('autoRun').checked,
     displayResumePath: $('displayResumePath').checked, useAi: $('useAi').checked,
@@ -529,6 +532,9 @@ async function saveSettings() {
 }
 
 // ---------- jobs from the database ----------
+// Every request to the app's server carries this copy's access key.
+const serverHeaders = (headers = {}) => settings.accessKey ? { ...headers, 'X-Job-Apply-Key': settings.accessKey } : headers;
+
 let openedJobUrl = null; // the job's Apply URL, in case the site redirects to a different address
 let currentJob = null;   // the batch's current job
 
@@ -536,10 +542,11 @@ async function jobApi(path, body) {
   const base = settings.tailorUrl.replace(/\/+$/, '');
   let res;
   try {
-    res = await fetch(base + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+    res = await fetch(base + path, body ? { method: 'POST', headers: serverHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) } : { headers: serverHeaders() });
   } catch (e) {
     return { message: `Server not reachable at ${base}. Is it running?` };
   }
+  if (res.status === 401) return { message: 'The app refused the access key. Paste the key from private/access-key into Settings.' };
   if (!(res.headers.get('content-type') || '').includes('json'))
     return { message: `${base}${path} returned HTTP ${res.status}. Restart server.py so it has this route.` };
   return res.json();
