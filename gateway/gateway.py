@@ -567,7 +567,7 @@ def load_gateway_secret(path):
 # ---------- the gateway ----------
 
 class Gateway:
-    def __init__(self, people, public_origin, secret, dashboard_port=4173, clock=time.time, backend_host='127.0.0.1', log=print):
+    def __init__(self, people, public_origin, secret, dashboard_port=4173, clock=time.time, backend_host='127.0.0.1', log=None):
         self.people = people
         self.public_origin = public_origin.rstrip('/')
         self.secret = secret
@@ -575,7 +575,7 @@ class Gateway:
         self.clock = clock
         self.sessions = Sessions(clock)
         self.backend_host = backend_host
-        self.log = log
+        self.log = log or (lambda line: print(line, flush=True))  # flushed: IIS writes it to a file as it comes
         self.ip_fails = {}
         self.ip_lock = threading.Lock()
 
