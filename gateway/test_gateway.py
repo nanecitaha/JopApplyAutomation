@@ -328,9 +328,11 @@ class SignIn(Base):
 
 
 DEVICE = 'chrome-device-0001'
+# Smart Filler's own id, from the key in filler/manifest.json: the gateway accepts /ext/ calls from it only.
+EXT_ORIGIN = 'chrome-extension://' + gw.extension_id_of(gw.filler_manifest()['key'])
 
 
-def ext_sign_in(browser, key, email, password, device=DEVICE, origin='chrome-extension://abcdefghijklmnop'):
+def ext_sign_in(browser, key, email, password, device=DEVICE, origin=EXT_ORIGIN):
     """Smart Filler's one-time sign-in, as the extension sends it: JSON, its key in a header, no cookie."""
     body = json.dumps({'email': email, 'password': password, 'device': device, 'version': '3.0.0'}).encode()
     status, text, headers = browser.request('POST', '/ext/sign-in', raw=body, content_type='application/json', origin=origin,
@@ -360,11 +362,15 @@ class SmartFillerKeys(Base):
         self.assertEqual((status, re.search(r'<p class="key">([^<]+)</p>', text).group(1)), (200, key))
         self.assertEqual(headers.get('Cache-Control'), 'no-store')
         self.assertNotIn(key, a.get('/gateway/admin')[1])  # only on the page that asked for it
-        # Admins keep the server's own key: no Show key or new key for them.
-        status, text, _ = a.post('/gateway/admin/key/show', {'csrf': a.csrf('/gateway/admin'), 'id': self.admin_id})
-        self.assertEqual(status, 400)
-        self.assertEqual(a.post('/gateway/admin/key/new', {'csrf': a.csrf('/gateway/admin'), 'id': self.admin_id})[0], 400)
-        self.assertIsNone(self.people.by_id(self.admin_id)['key_hash'])
+        # An admin's own Smart Filler key is a second one: their key_hash stays the server's own key.
+        self.people.write('UPDATE users SET key_hash = ? WHERE id = ?', (gw.fingerprint('server-copy-key'), self.admin_id))
+        self.assertEqual(a.post('/gateway/admin/key/show', {'csrf': a.csrf('/gateway/admin'), 'id': self.admin_id})[0], 400)  # none yet
+        self.assertEqual(a.post('/gateway/admin/key/new', {'csrf': a.csrf('/gateway/admin'), 'id': self.admin_id})[0], 200)
+        admin = self.people.by_id(self.admin_id)
+        admin_key = gw.extension_key(SECRET, self.admin_id, admin['key_salt'])
+        self.assertEqual((admin['key_hash'], admin['ext_key_hash']), (gw.fingerprint('server-copy-key'), gw.fingerprint(admin_key)))
+        self.assertEqual(self.people.by_key(admin_key)['id'], self.admin_id)
+        self.assertEqual(self.people.by_key('server-copy-key')['id'], self.admin_id)
 
     def test_a_chrome_signs_in_once_with_the_key_and_the_same_person_password(self):
         b, a, user, key = self.person_with_key()
@@ -442,16 +448,18 @@ class SmartFillerKeys(Base):
     def test_at_start_every_approved_person_has_a_key_that_matches_the_secret(self):
         b, user = self.ask_for_access()
         self.people.write("UPDATE users SET status = 'approved' WHERE id = ?", (user['id'],))  # approved before keys existed
-        self.assertEqual(self.people.ensure_keys(SECRET), 1)
+        self.assertEqual(self.people.ensure_keys(SECRET), 2)  # the person and the admin
         salt = self.people.by_id(user['id'])['key_salt']
         self.assertEqual(self.people.by_id(user['id'])['key_hash'], gw.fingerprint(gw.extension_key(SECRET, user['id'], salt)))
         self.assertEqual(self.people.ensure_keys(SECRET), 0)
-        self.assertEqual(self.people.ensure_keys('a-new-gateway-secret'), 1)  # a new secret: the fingerprint follows
+        self.assertEqual(self.people.ensure_keys('a-new-gateway-secret'), 2)  # a new secret: the fingerprints follow
         self.assertEqual(self.people.by_id(user['id'])['key_salt'], salt)
-        self.assertIsNone(self.people.by_id(self.admin_id)['key_salt'])  # never the admin
+        admin = self.people.by_id(self.admin_id)
+        self.assertIsNone(admin['key_hash'])  # the admin's server key is never touched; theirs is ext_key_hash
+        self.assertEqual(admin['ext_key_hash'], gw.fingerprint(gw.extension_key('a-new-gateway-secret', self.admin_id, admin['key_salt'])))
 
 
-def ext_call(browser, method, path, key, device=DEVICE, body=None, origin='chrome-extension://abcdefghijklmnop'):
+def ext_call(browser, method, path, key, device=DEVICE, body=None, origin=EXT_ORIGIN):
     """A Smart Filler call through the gateway: its key and Chrome id in headers, JSON, no cookie."""
     extra = {'X-Job-Apply-Device': device, 'X-Job-Apply-Version': '3.0.0'} if device else {}
     if key:
@@ -539,12 +547,78 @@ class SmartFillerCalls(Base):
         self.assertEqual(ext_call(Browser(self.port), 'GET', '/ext/smart-fill/0123456789', 'admin-copy-key')[0], 200)
         self.assertEqual([s['path'] for s in self.dashboard.seen], ['/smart-fill/start', '/smart-fill/0123456789'])
 
+    def test_searches_go_to_the_dashboard_as_the_person_without_the_key(self):
+        user, key = self.ready_person()
+        self.dashboard.seen.clear()
+        status, body, headers = ext_call(Browser(self.port), 'GET', '/ext/crawl/plan', key)
+        self.assertEqual((status, body), (200, {'user': user['id']}))
+        self.assertEqual(headers.get('X-Smart-Filler-Latest'), gw.filler_manifest()['version'])
+        seen = self.dashboard.seen[-1]
+        sent = {k.lower(): v for k, v in seen['headers'].items()}
+        self.assertEqual((seen['path'], sent['x-job-apply-user'], sent['x-job-apply-gateway']), ('/ext/crawl/plan', user['id'], SECRET))
+        self.assertNotIn('x-job-apply-key', sent)  # the dashboard takes the person from the gateway only
+        self.assertEqual(ext_call(Browser(self.port), 'POST', '/ext/crawl/jobs', key, body={'runId': 1, 'jobs': []})[0], 200)
+        self.assertEqual(ext_call(Browser(self.port), 'GET', '/ext/crawl/other', key)[0], 404)
+
     def test_when_the_app_is_down_the_extension_gets_a_plain_answer(self):
         user, key = self.ready_person()
         self.gateway.server_port = 9  # nothing listens there
         status, body, _ = ext_call(Browser(self.port), 'GET', '/ext/bank', key)
         self.assertEqual((status, body['ok']), (502, False))
         self.assertIn('not running', body['message'])
+
+
+class DownloadSmartFiller(Base):
+    """docs/phase-2-extension.md, section 2: the page, and a zip made for each person."""
+
+    def test_the_download_is_made_for_the_person_and_holds_only_the_extension(self):
+        import io
+        import zipfile
+        b, user = self.ask_for_access()
+        self.approve(user['id'])
+        self.first_sign_in(b, 'new@example.test')
+        # Before Getting started: the page says so, and there is no download yet.
+        self.assertIn('Finish <a href="/gateway/start">Getting started</a> first', b.get('/gateway/extension')[1])
+        self.assertEqual(b.get('/gateway/extension/download')[2].get('Location'), '/gateway/extension')
+        self.finish_start(user['id'])
+        b = Browser(self.port)
+        self.sign_in(b, 'new@example.test', NEW_PASSWORD)
+        status, text, headers = b.get('/gateway/extension')
+        self.assertEqual(status, 200)
+        self.assertIn('Download Smart Filler', text)
+        self.assertIn('Developer mode', text)
+        self.assertIn('img-src', headers.get('Content-Security-Policy', ''))
+        self.assertIn('href="/gateway/extension">Smart Filler</a>', b.get('/gateway/account')[1])  # in the menu
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        conn.request('GET', '/gateway/extension/download', headers={'Cookie': '; '.join(f'{k}={v}' for k, v in b.cookies.items()),
+                                                                   'X-Forwarded-For': b.ip, 'Accept': 'text/html'})
+        res = conn.getresponse()
+        data = res.read()
+        conn.close()
+        self.assertEqual((res.status, res.getheader('Content-Type'), res.getheader('Cache-Control')), (200, 'application/zip', 'no-store'))
+        self.assertIn('smart-filler.zip', res.getheader('Content-Disposition'))
+        names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+        self.assertTrue(all(n.startswith('smart-filler/') for n in names))
+        for wanted in ('manifest.json', 'background.js', 'content.js', 'lib/connection.js', 'panel/panel.html', 'crawl/runner.js',
+                       'crawl/finder/crawlers/linkedin.js', 'connection.json'):
+            self.assertIn('smart-filler/' + wanted, names)
+        self.assertFalse([n for n in names if 'test-harness' in n or n.endswith(('package.json', 'sync-finder.mjs', '.gitignore'))])
+        connection = json.loads(zipfile.ZipFile(io.BytesIO(data)).read('smart-filler/connection.json'))
+        key = gw.extension_key(SECRET, user['id'], self.people.by_id(user['id'])['key_salt'])
+        self.assertEqual(connection, {'site': ORIGIN, 'server': ORIGIN + '/ext', 'key': key, 'for': 'New Person'})
+        manifest = json.loads(zipfile.ZipFile(io.BytesIO(data)).read('smart-filler/manifest.json'))
+        self.assertEqual((manifest['name'], 'chrome-extension://' + gw.extension_id_of(manifest['key'])), ('Smart Filler', EXT_ORIGIN))
+        self.assertEqual(self.people.one("SELECT COUNT(*) AS n FROM user_activity WHERE user_id = ? AND action = 'extension.download'", (user['id'],))['n'], 1)
+        self.assertNotIn(key, '\n'.join(self.logged))
+        # Pictures: only names the page uses, and only files that exist.
+        self.assertEqual(b.get('/gateway/extension/img/../gateway.png')[0], 404)
+        self.assertEqual(b.get('/gateway/extension/img/no-such-step.png')[0], 404)
+
+    def test_someone_signed_out_or_waiting_gets_no_download(self):
+        self.assertEqual(Browser(self.port).get('/gateway/extension/download')[2].get('Location'), '/gateway/login')
+        b, user = self.ask_for_access()
+        self.first_sign_in(b, 'new@example.test')
+        self.assertEqual(b.get('/gateway/extension/download')[0], 404)  # pending: not approved yet
 
 
 class KeysUploadsAndBilling(Base):

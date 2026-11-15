@@ -1,6 +1,11 @@
-// Background worker: owns all writes to the answer bank so frames and the panel never overwrite each other.
-importScripts('lib/match.js');
+// Background worker: owns all writes to the answer bank so frames and the panel never overwrite each other, and runs
+// the searches the website asks for (crawl/runner.js). A module (manifest "type": "module").
+import './lib/match.js';
+import './lib/connection.js';
+import { crawlHandlers, startCrawlLoop } from './crawl/runner.js';
 const M = globalThis.JAFMatch;
+const C = globalThis.SFConnection;
+startCrawlLoop();
 
 const enablePanel = () => chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 chrome.runtime.onInstalled.addListener(async () => { await ensureBank(); enablePanel(); });
@@ -19,14 +24,14 @@ async function load() {
   return (await chrome.storage.local.get('bank')).bank;
 }
 // The database on the server holds the bank; chrome.storage keeps the copy the matching reads.
+// Where the server is and the key: from the download (connection.json), else from Settings.
 async function serverBase() {
   const { settings } = await chrome.storage.local.get('settings');
-  return ((settings && settings.tailorUrl) || 'http://localhost:5070').replace(/\/+$/, '');
+  return (await C.target(settings)).base;
 }
-// The copy's access key from Settings: the server refuses requests without it.
 async function serverHeaders(headers = {}) {
   const { settings } = await chrome.storage.local.get('settings');
-  return settings && settings.accessKey ? { ...headers, 'X-Job-Apply-Key': settings.accessKey } : headers;
+  return C.headers(settings, headers);
 }
 
 async function pushChanges(prev, next) {
@@ -53,11 +58,12 @@ async function syncBank() {
   const { bank, bankUnsent } = await chrome.storage.local.get(['bank', 'bankUnsent']);
   if (bankUnsent && bank) {
     const sent = await fetch(base + '/bank/upsert', { method: 'POST', headers: await serverHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ entries: Object.values(bank.entries) }) });
-    if (!sent.ok) throw new Error(sent.status === 401 ? 'The app refused the access key. Paste it into Settings.' : `The server returned HTTP ${sent.status}.`);
+    if (!sent.ok) throw new Error(sent.status === 401 ? await C.noteRefusal(sent) : `The server returned HTTP ${sent.status}.`);
     await chrome.storage.local.set({ bankUnsent: false });
   }
   const res = await fetch(base + '/bank', { headers: await serverHeaders() });
-  if (res.status === 401) throw new Error('The app refused the access key. Make a key on your Account page and paste it into Settings.');
+  if (res.status === 401) throw new Error(await C.noteRefusal(res));
+  await C.noteLatest(res);
   const { entries } = await res.json();
   if (entries && Object.keys(entries).length) await chrome.storage.local.set({ bank: { version: 1, entries } });
   return { ok: true, count: Object.keys(entries || {}).length };
@@ -157,7 +163,7 @@ async function importBank({ data, mode }) {
 }
 
 const handlers = { saveItems: m => saveItems(m.items), addAlias, addNotAlias, putEntry, deleteEntry, importBank,
-  getBank: () => load(), syncBank, resetBank: async () => { await store(M.seedBank()); return { ok: true }; } };
+  getBank: () => load(), syncBank, resetBank: async () => { await store(M.seedBank()); return { ok: true }; }, ...crawlHandlers };
 
 chrome.runtime.onMessage.addListener((msg, sender, send) => {
   const h = msg && !msg.target && handlers[msg.type];

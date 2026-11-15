@@ -19,10 +19,25 @@ const SCHEMA = readFileSync(join(DB_DIR, 'schema.sql'), 'utf8');
 const USERS = readFileSync(join(DB_DIR, 'users.sql'), 'utf8');
 const MIGRATE = readFileSync(join(DB_DIR, 'migrate.sql'), 'utf8');
 const QUEUE_FILL = readFileSync(join(DB_DIR, 'queue.sql'), 'utf8');
+const ADDED_COLUMNS = JSON.parse(readFileSync(join(DB_DIR, 'added-columns.json'), 'utf8')).columns;
+
+// Columns added after their table was first made (db/added-columns.json; store.py adds the same ones).
+function addColumns(db) {
+  for (const [table, column, kind] of ADDED_COLUMNS) {
+    const have = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!have.length || have.includes(column)) continue;
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${kind}`);
+    } catch (e) {
+      if (!/duplicate column/i.test(e.message)) throw e; // the server added it a moment ago
+    }
+  }
+}
 
 // db/migrate.sql, then queue.sql (which gives every job without a queue position its place), for every person. The
 // server does the same in store.py.
 function migrate(db) {
+  addColumns(db);
   db.exec(MIGRATE);
   db.exec(QUEUE_FILL);
 }
@@ -250,8 +265,10 @@ export function recordCrawled(db, items, { now = new Date(), bigTech }) {
 
 // Jobs still waiting for a description (descriptions are shared). By default only postings in someone's queue (New,
 // not manual-only); `all` ignores that.
+// The VPS describes jobs in admins' lists only: everyone else's Smart Filler reads their postings (extCrawl.js).
 export function jobsToDescribe(db, { all = false, limit = 50 } = {}) {
-  const queue = all ? '' : "AND EXISTS (SELECT 1 FROM user_jobs u /* every person */ WHERE u.url = j.url AND u.status = 'New' AND u.manual_only = 0)";
+  const queue = `AND EXISTS (SELECT 1 FROM user_jobs u /* every person */ WHERE u.url = j.url ${all ? '' : "AND u.status = 'New' AND u.manual_only = 0"}
+    AND u.user_id IN (SELECT id FROM users WHERE role = 'admin' AND status = 'approved'))`;
   return db
     .prepare(
       `SELECT j.url, j.ats, j.title, j.company, j.location, j.posted_at FROM jobs j LEFT JOIN job_details d ON d.url = j.url
@@ -291,7 +308,8 @@ export function setApplyUrl(db, url, applyUrl) {
 // before links were read at all. Open, still unapplied jobs only, oldest first.
 export function uncheckedApplyLinks(db, source, limit = 200) {
   return db.prepare(`SELECT j.url FROM jobs j WHERE j.ats = ? AND j.apply_checked_at IS NULL AND j.closed_at IS NULL
-    AND EXISTS (SELECT 1 FROM user_jobs u /* every person */ WHERE u.url = j.url AND u.source = ? AND u.status IN ('New', 'ReadyToApply', 'NeedsHuman'))
+    AND EXISTS (SELECT 1 FROM user_jobs u /* every person */ WHERE u.url = j.url AND u.source = ? AND u.status IN ('New', 'ReadyToApply', 'NeedsHuman')
+      AND u.user_id IN (SELECT id FROM users WHERE role = 'admin' AND status = 'approved'))
     ORDER BY j.rowid LIMIT ?`).all(source, source, limit).map((r) => r.url);
 }
 

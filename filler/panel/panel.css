@@ -54,3 +54,10 @@ hr { border: 0; border-top: 1px solid #e5e7eb; margin: 16px 0; }
 #batchCount { width: 58px; }
 .s-ai b { color: #9333ea; }
 [hidden] { display: none !important; }
+
+/* Smart Filler: the one-time sign-in, a newer version, and what a search is doing (docs/phase-2-extension.md). */
+.signin { padding: 16px; }
+.signin h2 { font-size: 16px; margin: 0 0 8px; }
+.notice { background: #eff6ff; border-bottom: 1px solid #bfdbfe; padding: 8px 12px; font-size: 12px; }
+.notice a { color: #1d4ed8; }
+#crawlLine { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; }

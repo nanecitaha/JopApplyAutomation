@@ -1,0 +1,12 @@
+{
+  "_": "Columns added to tables after they were first made. CREATE TABLE IF NOT EXISTS doesn't add them to an older database, so the server (store.py) and the dashboard (db.js) both add any that are missing, whichever opens the database first.",
+  "columns": [
+    ["users", "key_salt", "TEXT"],
+    ["users", "ext_key_hash", "TEXT"],
+    ["user_devices", "signed_in_at", "TEXT"],
+    ["user_devices", "removed_at", "TEXT"],
+    ["search_runs", "via", "TEXT"],
+    ["search_runs", "device", "TEXT"],
+    ["search_runs", "crawl_id", "INTEGER"]
+  ]
+}

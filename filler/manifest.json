@@ -1,11 +1,29 @@
 {
   "manifest_version": 3,
-  "name": "Job Application Filler",
-  "version": "2.1.0",
-  "description": "Fills job application forms from your answer bank, attaches your tailored resume and flags blockers.",
-  "permissions": ["storage", "unlimitedStorage", "sidePanel", "scripting", "webNavigation", "tabs"],
-  "host_permissions": ["<all_urls>"],
-  "background": { "service_worker": "background.js" },
-  "action": { "default_title": "Job Application Filler" },
-  "side_panel": { "default_path": "panel/panel.html" }
+  "name": "Smart Filler",
+  "version": "3.0.0",
+  "description": "WeApplyWise Smart Filler: finds jobs in your own Chrome and fills applications from your answer bank, with your tailored resume.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjkFzsG+0fa8Zp30dN9+cpyBBwVClF8NzJ6M+jRuEDUxYJsaj5xsmoVrBl90oPa+c9n4IZxhCHBvdVGUZG+n7Ylpsd2naEZeLFY3doUbuqUobvInu3r48xTG80/ubhPj3SA6zweTqBvxJJnJz3Qf0rtTEU1mNw863/fcHR0VvL9xa+5DikJ4a6BiNOhYDcKWGHwFEIi6AmfUhezZzodIOkXJFXJdajceswL2LZWQn1CGaN+i0j4d5735yFbFSTTXEeBgQXjf3iDvy6M1/bhSEYIdPn5dWAl9DXucEfkZD39dRbKHynILpTo65VV5HIdR0427aFEkY5xSsnOSMel3RKwIDAQAB",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "sidePanel",
+    "scripting",
+    "webNavigation",
+    "tabs",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Smart Filler"
+  },
+  "side_panel": {
+    "default_path": "panel/panel.html"
+  }
 }

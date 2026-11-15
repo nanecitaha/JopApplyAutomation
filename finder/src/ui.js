@@ -9,6 +9,7 @@ import { crawlerNames } from './crawlers/index.js';
 import { boardLabel, platformName } from './boards.js';
 import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, STATUSES, touchSearches } from './db.js';
 import { importBoards } from './discover.js';
+import { askExtension, crawlAllowed, extensionRoutes, extensionStatus, followBoard, followedBoards, unfollowBoard } from './extCrawl.js';
 import { moveJob, placeByDate } from './queue.js';
 import { applySortToQueue, deleteQueueOrder, listQueueOrders, restoreQueueOrder, saveQueueOrder } from './queueOrders.js';
 import { buildArgs, createRunner } from './runner.js';
@@ -20,6 +21,8 @@ import '../../filler/lib/match.js'; // the filler's question normalizer, so appr
 const PAGE = join(dirname(fileURLToPath(import.meta.url)), 'ui.html');
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const PAGE_LIMIT = 200;
+// What a person's Smart Filler runs instead of the server (docs/phase-2-extension.md, section 4).
+const EXTENSION_TASKS = new Set(['crawl', 'searches', 'findJobs', 'discover']);
 
 // The launcher writes its status beside the database, and watches for a request to close there.
 const STALE_AFTER_MS = 15_000;
@@ -411,9 +414,9 @@ export function cleanSearch(body, config) {
   return { id: body.id ? Number(body.id) : undefined, url, maxJobs: Number(maxJobs), label: String(body.label ?? '').trim().slice(0, 80) || fallback };
 }
 
-function boardsView(db) {
+function boardsView(db, boards = null) {
   const counts = Object.fromEntries(db.prepare('SELECT ats, board, COUNT(*) AS n FROM jobs WHERE closed_at IS NULL GROUP BY ats, board').all().map((r) => [`${r.ats}/${r.board}`, r.n]));
-  return listBoards(db).map((b) => ({
+  return (boards ?? listBoards(db)).map((b) => ({
     ats: b.ats,
     region: b.region,
     slug: b.slug,
@@ -435,12 +438,12 @@ async function scheduleInfo(schedule) {
   }
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 20_000) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 20_000) throw fail(413, 'Request too large.');
+    if (size > limit) throw fail(413, 'Request too large.');
     chunks.push(chunk);
   }
   try {
@@ -490,12 +493,12 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
   if (!accessKey) throw new Error('The dashboard needs an access key.');
   const usedLinks = new Map(); // signature -> time, so each one-time link works once
   const cookieName = (req) => `ja_dash_${req.socket.localPort}`; // cookies ignore the port, and several copies can share a browser
-  const person = (where, value) => db.prepare(`SELECT id, name, role, folder FROM users WHERE ${where} AND status = 'approved'`).get(value) ?? null;
+  const person = (where, ...values) => db.prepare(`SELECT id, name, role, folder FROM users WHERE (${where}) AND status = 'approved'`).get(...values) ?? null;
   // Who is asking, or null. A request saying it is someone (a key, or the gateway's header) is only ever that person
   // or no one: it never falls back to the cookie.
   const signedInAs = (req) => {
     const key = req.headers[HEADER.toLowerCase()];
-    if (key) return person('key_hash = ?', fingerprint(key));
+    if (key) return person('key_hash = ? OR ext_key_hash = ?', fingerprint(key), fingerprint(key));
     const gateway = req.headers['x-job-apply-gateway'];
     if (gateway) {
       const secret = typeof gatewaySecret === 'function' ? gatewaySecret() : gatewaySecret;
@@ -542,6 +545,9 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     },
     'GET /api/run': ({ me }) => runner.snapshot(me.id),
     'POST /api/run': ({ my, me, body }) => {
+      // Searches for everyone but admins run in their own Smart Filler; an admin chooses (where: 'chrome' | 'server').
+      if (EXTENSION_TASKS.has(body.task) && (me.role !== 'admin' || body.where === 'chrome')) return askExtension(my, me, body.task, body, now());
+      if (me.role !== 'admin') throw fail(403, 'This runs on the server for admins only.');
       if (body.task === 'searches') {
         const wanted = Array.isArray(body.ids) ? new Set(body.ids.map(Number)) : null;
         const searches = listSearches(my).filter((s) => !wanted || wanted.has(s.id));
@@ -574,20 +580,27 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
       if (!deleteSearch(my, Number(body.id))) throw fail(404, 'No such saved search.');
       return listSearches(my);
     },
-    'GET /api/boards': () => boardsView(db),
-    'POST /api/boards': ({ me, body }) => {
-      adminOnly(me);
+    // Admins see and change the shared list the server polls; everyone else, the boards their Smart Filler reads.
+    'GET /api/boards': ({ my, me }) => boardsView(db, me.role === 'admin' ? null : followedBoards(my, now())),
+    'POST /api/boards': ({ my, me, body }) => {
       const url = String(body.url ?? '').trim();
       if (!/^https?:\/\//i.test(url)) throw fail(400, 'Paste a company job-board URL, for example https://jobs.lever.co/acme');
+      if (me.role !== 'admin') return { added: followBoard(my, url, now()), boards: boardsView(db, followedBoards(my, now())) };
       const { found, added } = importBoards(db, [url]);
       if (!found) throw fail(400, 'Not a supported board URL. Supported: Greenhouse (boards.greenhouse.io/company), Lever (jobs.lever.co/company), Ashby (jobs.ashbyhq.com/company).');
       return { added, boards: boardsView(db) };
     },
-    'POST /api/boards/delete': ({ me, body }) => {
-      adminOnly(me);
+    'POST /api/boards/delete': ({ my, me, body }) => {
+      if (me.role !== 'admin') {
+        if (!unfollowBoard(my, { ats: body.ats, region: body.region ?? '', slug: body.slug })) throw fail(404, 'No such board.');
+        return boardsView(db, followedBoards(my, now()));
+      }
       if (!removeBoard(db, { ats: body.ats, region: body.region ?? '', slug: body.slug })) throw fail(404, 'No such board.');
       return boardsView(db);
     },
+    // What Smart Filler in this person's Chrome was asked and did, and whether a new search may start.
+    'GET /api/ext/status': ({ my, me }) => ({ ...extensionStatus(my), allowed: crawlAllowed(my, me, now()), admin: me.role === 'admin' }),
+    ...extensionRoutes({ bigTech: () => loadBigTech(config), now }),
     'POST /api/run/stop': ({ me }) => runner.stop(me.id),
     // The app's processes, setup checks and Close app are the admin's alone.
     'GET /api/app': ({ me }) => {
@@ -659,7 +672,8 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
       if (req.method === 'POST') {
         if (req.headers.origin && !LOCAL_HOSTS.has(hostnameOf(req.headers.origin))) throw fail(403, 'Forbidden origin.');
         if (!req.headers['content-type']?.startsWith('application/json')) throw fail(415, 'Send JSON.');
-        body = await readJson(req);
+        // What Smart Filler found (jobs, posting text) is far bigger than a button's request.
+        body = await readJson(req, url.pathname.startsWith('/ext/crawl/') ? 8_000_000 : 20_000);
       }
       const result = await route({ query: url.searchParams, body, me, my, via: req.headers['x-job-apply-gateway'] ? 'gateway' : 'dashboard' });
       // Who did what (user_activity): every change a person makes on the dashboard, by its path, with only the ids or

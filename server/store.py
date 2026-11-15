@@ -89,19 +89,18 @@ def migrate(conn):
     add_columns(conn)
 
 
-# Columns added to tables after they were first made (CREATE TABLE IF NOT EXISTS doesn't add them to an old database).
-ADDED_COLUMNS = (
-    ('users', 'key_salt', 'TEXT'),           # Smart Filler keys (docs/phase-2-extension.md)
-    ('user_devices', 'signed_in_at', 'TEXT'),
-    ('user_devices', 'removed_at', 'TEXT'),
-)
-
-
 def add_columns(conn):
-    for table, column, kind in ADDED_COLUMNS:
+    """Columns added after their table was first made (db/added-columns.json, which the dashboard reads too)."""
+    with open(os.path.join(ROOT, 'db', 'added-columns.json'), encoding='utf-8') as f:
+        columns = json.load(f)['columns']
+    for table, column, kind in columns:
         have = {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}
-        if column not in have:
-            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+        if have and column not in have:
+            try:
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+            except sqlite3.OperationalError as e:
+                if 'duplicate column' not in str(e):  # the dashboard added it a moment ago
+                    raise
     conn.commit()
 
 
@@ -158,7 +157,8 @@ def person_for_key_hash(conn, key_hash):
     """The approved person whose key has this fingerprint, or None. Reads users only: no person needed yet."""
     if not key_hash:
         return None
-    return conn.execute("SELECT id, name, role, status FROM users WHERE key_hash = ? AND status = 'approved'", (key_hash,)).fetchone()
+    return conn.execute("SELECT id, name, role, status FROM users WHERE (key_hash = ? OR ext_key_hash = ?) AND status = 'approved'",
+                        (key_hash, key_hash)).fetchone()
 
 
 def person(conn, user_id):

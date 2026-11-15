@@ -3,6 +3,7 @@ import { boardLabel, boardsFromUrls } from './boards.js';
 import { resolveCompanyNames } from './companyNames.js';
 import { addBoards, listBoards, queryJobs, recordPoll, recordPollFailure } from './db.js';
 import { RateLimitError } from './http.js';
+import { admins } from './shared/scoped.js';
 
 const DELAY_MS = 400;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -21,7 +22,8 @@ export async function discover({ db, bigTech, only, fetchImpl = fetch, sleep = w
   for (const board of boards) {
     try {
       const jobs = await listJobs(board, fetchImpl);
-      results.push({ board: boardLabel(board), ...recordPoll(db, board, jobs, { now: now(), bigTech }) });
+      // The VPS polls for admins only; everyone else's Smart Filler reads the boards they follow (extCrawl.js).
+      results.push({ board: boardLabel(board), ...recordPoll(db, board, jobs, { now: now(), bigTech, people: admins(db) }) });
     } catch (e) {
       recordPollFailure(db, board, e.message, now());
       results.push({ board: boardLabel(board), error: e.message });

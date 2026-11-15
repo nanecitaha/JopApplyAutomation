@@ -2,10 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Job Application Filler</title>
+  <title>Smart Filler</title>
   <link rel="stylesheet" href="panel.css">
 </head>
 <body>
+  <section id="signin" class="signin" hidden>
+    <h2>Sign in once</h2>
+    <p class="muted">Use your website email and password. This Chrome is then linked to your account; you won't be asked again
+      unless a new key is made or this Chrome is removed on your Account page.</p>
+    <form id="signinForm">
+      <label>Email <input id="signinEmail" type="email" autocomplete="username" required></label>
+      <label>Password <input id="signinPassword" type="password" autocomplete="current-password" required></label>
+      <div class="row"><button class="primary" id="signinBtn">Sign in</button></div>
+    </form>
+    <div id="signinMsg" class="muted"></div>
+  </section>
+  <div id="newerVersion" class="notice" hidden></div>
   <nav>
     <button class="tab active" data-tab="run">Run</button>
     <button class="tab" data-tab="bank">Answer bank</button>
@@ -39,6 +51,7 @@
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6M9 15l3 3 3-3"/></svg>
       </button>
     </div>
+    <div id="crawlLine" class="muted" hidden></div>
     <div id="status" class="muted">Open a job application and press Fill.</div>
     <div id="blockers"></div>
     <div id="resume"></div>
@@ -77,9 +90,12 @@
         <option value="off">Don't upload</option>
       </select>
     </label>
-    <label>Server URL <input id="tailorUrl" type="url"></label>
-    <label>Access key <input id="accessKey" type="password" autocomplete="off" spellcheck="false"></label>
-    <div class="muted">Your key from your Account page (Make my key). The app refuses the extension without it.</div>
+    <div id="connectionFields">
+      <label>Server URL <input id="tailorUrl" type="url"></label>
+      <label>Access key <input id="accessKey" type="password" autocomplete="off" spellcheck="false"></label>
+      <div class="muted">For a copy loaded from the app's folder only. A Smart Filler downloaded from the website is already linked.</div>
+    </div>
+    <div id="connectedAs" class="muted" hidden></div>
     <label>Tailor timeout (seconds) <input id="tailorTimeout" type="number" min="10" max="600"></label>
     <label>Fixed resume file <input id="fixedFile" type="file" accept=".pdf,.doc,.docx"></label>
     <div id="fixedName" class="muted"></div>
@@ -94,6 +110,7 @@
   </section>
 
   <script src="../lib/match.js"></script>
+  <script src="../lib/connection.js"></script>
   <script src="panel.js"></script>
 </body>
 </html>

@@ -141,13 +141,56 @@ EXT_SERVER_PATTERN = re.compile(r'^/applications/\d{1,12}/(submitting|finish)$')
 EXT_ADMIN_PATTERN = re.compile(r'^/smart-fill/(start|[0-9a-f]{10}|[0-9a-f]{10}/stop)$')
 
 
+FILLER_DIR = os.path.join(ROOT, 'filler')
+STATIC_DIR = os.path.join(ROOT, 'gateway', 'static', 'extension')
+# What goes into a person's Smart Filler download: the extension's own files only.
+ZIP_SKIP_DIRS = {'test-harness', 'node_modules', '.git', '__pycache__'}
+ZIP_SKIP_FILES = {'package.json', 'package-lock.json', '.gitignore', 'connection.json', '.DS_Store', 'sync-finder.mjs'}
+
+
+def filler_manifest():
+    with open(os.path.join(FILLER_DIR, 'manifest.json'), encoding='utf-8') as f:
+        return json.load(f)
+
+
+def extension_id_of(public_key_b64):
+    """Chrome's id for an extension with this manifest key: the first 32 hex digits of the key's SHA-256, as a-p."""
+    digest = hashlib.sha256(base64.b64decode(public_key_b64)).hexdigest()[:32]
+    return ''.join(chr(ord('a') + int(c, 16)) for c in digest)
+
+
+def extension_zip(public_origin, key, name):
+    """A person's Smart Filler: the extension's files, plus connection.json with the website's address and their key.
+    Made in memory for each download; never saved."""
+    import io
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as z:
+        for folder, dirs, files in os.walk(FILLER_DIR):
+            dirs[:] = sorted(d for d in dirs if d not in ZIP_SKIP_DIRS)
+            for file_name in sorted(files):
+                if file_name in ZIP_SKIP_FILES:
+                    continue
+                path = os.path.join(folder, file_name)
+                z.write(path, 'smart-filler/' + os.path.relpath(path, FILLER_DIR).replace(os.sep, '/'))
+        z.writestr('smart-filler/connection.json', json.dumps({'site': public_origin, 'server': public_origin + '/ext', 'key': key,
+                                                               'for': name}, indent=2) + '\n')
+    return buffer.getvalue()
+
+
+# Smart Filler's searches (the dashboard's /ext/crawl/*, finder/src/extCrawl.js).
+EXT_DASHBOARD_PATTERN = re.compile(r'^/ext/crawl/(plan|requests|requests/taken|run/start|run/finish|jobs|boards|apply-links|postings|work)$')
+
+
 def ext_route(path):
-    """The server path an /ext/ call goes to and whether only admins may use it, or None."""
+    """Where an /ext/ call goes: ('server' | 'dashboard', its path there, admins only?), or None."""
     inner = path[len('/ext'):]
     if inner in EXT_SERVER or EXT_SERVER_PATTERN.fullmatch(inner):
-        return inner, False
+        return 'server', inner, False
     if EXT_ADMIN_PATTERN.fullmatch(inner):
-        return inner, True
+        return 'server', inner, True
+    if EXT_DASHBOARD_PATTERN.fullmatch(path):
+        return 'dashboard', path, False
     return None
 
 
@@ -521,43 +564,50 @@ class People:
 
     # ----- Smart Filler keys and the Chromes that signed in with them (docs/phase-2-extension.md) -----
 
+    @staticmethod
+    def key_column(user):
+        """Where a person's Smart Filler key fingerprint goes. An admin's key_hash stays the server's own key
+        (private/access-key, used by the VPS's own fillers and tools), so theirs goes in ext_key_hash."""
+        return 'ext_key_hash' if user['role'] == 'admin' else 'key_hash'
+
     def make_key(self, user_id, secret, by=None, ip=None):
-        """A new Smart Filler key for a person who isn't an admin: a new salt, its fingerprint kept, the old key stopped,
-        and every Chrome has to sign in once again. Admins keep the server's own key (private/access-key), which the
-        VPS's own fillers use."""
+        """A new Smart Filler key: a new salt, its fingerprint kept, the old key stopped, and every Chrome has to sign in
+        once again."""
         user = self.by_id(user_id)
-        if not user or user['role'] == 'admin' or user['status'] != 'approved':
-            raise ValueError('Only an approved person who is not an admin gets a key here.')
+        if not user or user['status'] != 'approved':
+            raise ValueError('Only an approved person gets a key.')
         salt = secrets.token_hex(16)
         with self.lock:
-            self.conn.execute('UPDATE users SET key_salt = ?, key_hash = ?, key_created_at = ? WHERE id = ?',
+            self.conn.execute(f'UPDATE users SET key_salt = ?, {self.key_column(user)} = ?, key_created_at = ? WHERE id = ?',
                               (salt, fingerprint(extension_key(secret, user_id, salt)), now_iso(self.clock()), user_id))
             self.conn.execute('UPDATE user_devices SET signed_in_at = NULL WHERE user_id = ?', (user_id,))
             self.conn.commit()
         self.activity(user_id, 'key.new', detail={'by': by or user_id}, ip=ip)
 
     def key_of(self, user, secret):
-        """The person's current key, to show an admin or to put in their download. None for admins and people without one."""
-        if not user or user['role'] == 'admin' or not user['key_salt']:
+        """The person's current Smart Filler key, to show an admin or to put in their download, or None."""
+        if not user or not user['key_salt']:
             return None
         return extension_key(secret, user['id'], user['key_salt'])
 
     def ensure_keys(self, secret):
-        """At start: every approved person who isn't an admin has a key, and each fingerprint matches the gateway's
-        secret (a new secret means new keys). Returns how many were made or fixed."""
+        """At start: every approved person has a Smart Filler key, and each fingerprint matches the gateway's secret (a
+        new secret means new keys). Returns how many were made or fixed."""
         changed = 0
-        for u in self.all("SELECT * FROM users WHERE status = 'approved' AND role != 'admin'"):
+        for u in self.all("SELECT * FROM users WHERE status = 'approved'"):
             if not u['key_salt']:
                 self.make_key(u['id'], secret, 'start')
                 changed += 1
-            elif u['key_hash'] != fingerprint(extension_key(secret, u['id'], u['key_salt'])):
-                self.write('UPDATE users SET key_hash = ? WHERE id = ?', (fingerprint(extension_key(secret, u['id'], u['key_salt'])), u['id']))
+            elif u[self.key_column(u)] != fingerprint(extension_key(secret, u['id'], u['key_salt'])):
+                self.write(f'UPDATE users SET {self.key_column(u)} = ? WHERE id = ?', (fingerprint(extension_key(secret, u['id'], u['key_salt'])), u['id']))
                 changed += 1
         return changed
 
     def by_key(self, key):
-        """The approved person whose key this is, or None."""
-        return self.one("SELECT * FROM users WHERE key_hash = ? AND status = 'approved'", (fingerprint(key),)) if key else None
+        """The approved person whose key this is (an admin's server key or Smart Filler key too), or None."""
+        if not key:
+            return None
+        return self.one("SELECT * FROM users WHERE (key_hash = ? OR ext_key_hash = ?) AND status = 'approved'", (fingerprint(key), fingerprint(key)))
 
     def device_signed_in(self, user_id, device, ip, agent, version=None):
         """This Chrome did its one-time sign-in: from now on its key alone is enough."""
@@ -708,6 +758,7 @@ table{border-collapse:collapse;width:100%;margin:.6em 0 1.4em}th,td{text-align:l
 vertical-align:top;font-size:14px}td form{display:inline}td input{display:inline;width:6em;padding:.25em}td button{margin:0;padding:.25em .6em;font-size:14px}
 .err{color:#b00020}.ok{color:#1b5e20}.note{color:#555}code,.key{font-family:ui-monospace,monospace;word-break:break-all;background:#f3f3f3;padding:.1em .3em}
 nav{margin-bottom:1.2em}nav a{margin-right:1em}
+a.button{display:inline-block;background:#2563eb;color:#fff;padding:.6em 1.2em;border-radius:6px;text-decoration:none;font-weight:600}
 @media (prefers-color-scheme:dark){body{color:#eee;background:#161616}input,select{background:#222;color:#eee;border:1px solid #555}
 th,td{border-color:#333}.err{color:#ff8a80}.ok{color:#a5d6a7}.note{color:#aaa}code,.key{background:#2a2a2a}}'''
 
@@ -761,7 +812,8 @@ def nav_html(user, csrf, people=None):
         unread = people.unread_for_person(user['id']) if people else 0
         mine = f'<a href="/gateway/messages">Messages{f" ({unread})" if unread else ""}</a>' if user['status'] == 'approved' else ''
     dashboard = ('<a href="/">Dashboard</a>' if done else '<a href="/gateway/start">Getting started</a>') if user['status'] == 'approved' else ''
-    return (f'<nav>{dashboard}{mine}<a href="/gateway/account">Account</a>{admin}<form method="post" action="/gateway/logout" style="display:inline">'
+    filler = '<a href="/gateway/extension">Smart Filler</a>' if user['status'] == 'approved' else ''
+    return (f'<nav>{dashboard}{filler}{mine}<a href="/gateway/account">Account</a>{admin}<form method="post" action="/gateway/logout" style="display:inline">'
             f'<input type="hidden" name="csrf" value="{esc(csrf)}"><button style="margin:0">Sign out</button></form></nav>')
 
 
@@ -807,17 +859,90 @@ nothing to copy or paste. Each Chrome signs in once with your email and password
     return page('Your account', ''.join(parts), nav_html(user, csrf, people))
 
 
+EXTENSION_STEPS = (
+    ('step-1-unzip', 'Unzip it into a folder you keep',
+     'Right-click <b>smart-filler.zip</b> and choose <b>Extract All</b> (on a Mac, double-click it). Put the <b>smart-filler</b> '
+     'folder somewhere it can stay, like Documents. Chrome runs Smart Filler from that folder: if you delete the folder, '
+     'Smart Filler stops.'),
+    ('step-2-extensions', 'Open Chrome\'s extensions page',
+     'In Chrome, type <b>chrome://extensions</b> in the address bar and press Enter.'),
+    ('step-3-developer-mode', 'Turn on Developer mode',
+     'At the top right of that page, switch on <b>Developer mode</b>. It only lets you add an extension from a folder.'),
+    ('step-4-load-unpacked', 'Load the folder',
+     'Click <b>Load unpacked</b> and choose the <b>smart-filler</b> folder (the one with manifest.json inside). '
+     '<b>Smart Filler</b> appears in the list.'),
+    ('step-5-pin', 'Pin it and open it',
+     'Click the puzzle piece next to the address bar, then the pin next to <b>Smart Filler</b>. Click its icon: '
+     'its panel opens on the right side of Chrome.'),
+    ('step-6-sign-in', 'Sign in once',
+     'The panel asks for your email and password: the same ones as this website. That links this Chrome to your account. '
+     'It doesn\'t ask again on this Chrome.'),
+    ('step-7-search', 'Find jobs and apply',
+     'Sign in to LinkedIn in Chrome as you normally do (only if you want LinkedIn searches). Then press <b>Find jobs</b> '
+     'on your dashboard here: Smart Filler runs the searches in your Chrome and the jobs show up on your dashboard. '
+     'Open a job application and press <b>Fill this page</b> in the panel; you check it and press Submit yourself.'),
+)
+EXTENSION_FAQ = (
+    ('Chrome says "Disable developer mode extensions"',
+     'Chrome shows that bubble for every extension added from a folder. Press the X (not Disable). It\'s safe to keep.'),
+    ('Why does it ask to "read and change all your data on all websites"?',
+     'Smart Filler fills application forms on any company\'s job site, so it needs to work on every site. It only reads a '
+     'page when it searches or fills it.'),
+    ('What does it send to the website?',
+     'The jobs it finds, the job descriptions, the questions on an application form and what it filled in, so your '
+     'dashboard and answers stay up to date. It never sends your passwords, your cookies, or pages from other sites.'),
+    ('LinkedIn shows a check or asks me to sign in',
+     'Smart Filler stops that search at once and tells you. Sign in to LinkedIn or finish the check yourself, wait a '
+     'while, and run the search again. It never tries to get around a check.'),
+    ('How many jobs can I find?',
+     'Up to 50 new jobs per search or job board, and 4 searches or boards in a row (200 jobs). Then start applying: '
+     'the next search opens after you started an application and 6 hours have passed. With 500 jobs waiting, apply to '
+     'some before searching again.'),
+    ('How do I update it?',
+     'When the panel says a new version is ready, download it here again, unzip it, put its files into your '
+     'smart-filler folder (replace the old ones), and press the round Reload arrow on Smart Filler in '
+     'chrome://extensions. You stay signed in.'),
+    ('It asks me to sign in again',
+     'This happens after the admin made you a new key, after you removed this Chrome on your Account page, or on a new '
+     'Chrome. Download Smart Filler again if it says it isn\'t linked any more.'),
+    ('How do I remove it?',
+     'On chrome://extensions, click <b>Remove</b> on Smart Filler, then delete the smart-filler folder. Remove the Chrome '
+     'on your Account page too.'),
+)
+
+
+def extension_help_page(people, user, csrf, version, ready, has_key):
+    """The Download Smart Filler page: the button, the steps with their pictures, and the usual questions."""
+    if not ready:
+        button = '<p>Finish <a href="/gateway/start">Getting started</a> first, then come back here.</p>'
+    elif not has_key:
+        button = '<p class="err">Your Smart Filler key isn\'t made yet. Ask the admin.</p>'
+    else:
+        button = (f'<p><a class="button" href="/gateway/extension/download">Download Smart Filler</a> '
+                  f'<span class="note">version {esc(version)}, made for you: it is linked to your account, so there is nothing '
+                  'to type in. Don\'t share the file.</span></p>')
+    steps = []
+    for i, (name, title, text) in enumerate(EXTENSION_STEPS, 1):
+        picture = (f'<img src="/gateway/extension/img/{name}.png" alt="{esc(title)}" style="max-width:100%;border:1px solid #ddd;border-radius:6px">'
+                   if os.path.isfile(os.path.join(STATIC_DIR, name + '.png')) else '')
+        steps.append(f'<h3>{i}. {esc(title)}</h3><p>{text}</p>{picture}')
+    faq = ''.join(f'<h3>{esc(q)}</h3><p>{a}</p>' for q, a in EXTENSION_FAQ)
+    body = (f'<p>Smart Filler is the Chrome extension that finds jobs for you and fills applications, in your own Chrome, '
+            f'signed in to your own accounts. This website keeps your jobs, resumes and answers.</p>{button}'
+            f'<h2>Add it to Chrome</h2>{"".join(steps)}<h2>Questions</h2>{faq}')
+    return page('Smart Filler', body, nav_html(user, csrf, people))
+
+
 def admin_key_cell(people, p, hidden):
     """A person's Smart Filler key on the Admin page: when it was made, how many Chromes use it, Show key, New key."""
-    if p['role'] == 'admin':
-        return '<span class="note">Admins use this server\'s own key (private/access-key).</span>'
     if p['status'] != 'approved':
         return ''
     if not p['key_salt']:
         return '<span class="note">No key yet: made when the gateway starts.</span>'
     chromes = people.one('SELECT COUNT(*) AS n FROM user_devices WHERE user_id = ? AND signed_in_at IS NOT NULL AND removed_at IS NULL', (p['id'],))['n']
     target = f'<input type="hidden" name="id" value="{esc(p["id"])}">'
-    return (f'<span class="note">made {when(p["key_created_at"])}, {chromes} Chrome{"" if chromes == 1 else "s"} signed in</span>'
+    admin_note = '<br><span class="note">For your own Chrome; the server keeps its own key.</span>' if p['role'] == 'admin' else ''
+    return (f'<span class="note">made {when(p["key_created_at"])}, {chromes} Chrome{"" if chromes == 1 else "s"} signed in</span>{admin_note}'
             f'<form method="post" action="/gateway/admin/key/show">{hidden}{target}<button>Show key</button></form>'
             f'<form method="post" action="/gateway/admin/key/new">{hidden}{target}<button>New key</button></form>')
 
@@ -1042,8 +1167,14 @@ class Gateway:
     def __init__(self, people, public_origin, secret, dashboard_port=4173, clock=time.time, backend_host='127.0.0.1', log=None, server_port=5070,
                  redirect_hosts=(), extension_id=None):
         self.server_port = server_port
-        # Smart Filler's fixed id (its manifest key): when set, /ext/ calls must come from chrome-extension://<it>.
-        self.extension_id = extension_id
+        # Smart Filler's fixed id (its manifest key): /ext/ calls must come from chrome-extension://<it>. Worked out from
+        # filler/manifest.json when not given; None (any extension) only when the manifest has no key.
+        try:
+            manifest = filler_manifest()
+        except (OSError, ValueError):
+            manifest = {}
+        self.extension_version = manifest.get('version', '')
+        self.extension_id = extension_id or (extension_id_of(manifest['key']) if manifest.get('key') else None)
         self.people = people
         self.public_origin = public_origin.rstrip('/')
         # Old or other addresses (like the server's IP) that send people to public_origin with a 301. The new address
@@ -1278,7 +1409,9 @@ class Gateway:
                 self.route()
 
             def json_reply(self, status, data):
-                return self.reply(status, json.dumps(data), 'application/json')
+                # Smart Filler shows "a new version is ready" when this is newer than itself.
+                latest = {'X-Smart-Filler-Latest': gw.extension_version} if gw.extension_version else {}
+                return self.reply(status, json.dumps(data), 'application/json', headers=latest)
 
             def extension(self, path):
                 """Smart Filler's calls (docs/phase-2-extension.md). No cookie: its key says who it is. The page's
@@ -1311,17 +1444,21 @@ class Gateway:
                 route = ext_route(path)
                 if not route:
                     return self.json_reply(404, {'ok': False, 'message': 'Not found.'})
-                inner, admins_only = route
+                target, inner, admins_only = route
                 if admins_only and user['role'] != 'admin':
                     return self.json_reply(403, {'ok': False, 'message': 'Only admins can start this on the server.'})
                 query = urlsplit(self.path).query
-                # The server checks the key itself, and that it names the same person as the gateway's header.
-                extra = {KEY_HEADER: key, 'X-Forwarded-For': self.client_ip()}
+                extra = {'X-Forwarded-For': self.client_ip()}
                 for name in (DEVICE_HEADER, VERSION_HEADER):
                     if self.headers.get(name):
                         extra[name] = self.headers.get(name)[:64]
+                if target == 'server':
+                    # The server checks the key itself, and that it names the same person as the gateway's header.
+                    extra[KEY_HEADER] = key
+                # The dashboard takes the person from the gateway's secret and header only (no key is sent to it).
+                port = gw.server_port if target == 'server' else gw.dashboard_port
                 try:
-                    return self.proxy(user, gw.server_port, inner + ('?' + query if query else ''), extra, as_json=True)
+                    return self.proxy(user, port, inner + ('?' + query if query else ''), extra, as_json=True)
                 except ValueError:  # the body is over MAX_BODY
                     return self.json_reply(413, {'ok': False, 'message': 'That is too large.'})
 
@@ -1429,6 +1566,8 @@ class Gateway:
                     return self.go('/gateway/login', [f'{SESSION_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'])
                 if path == '/gateway/account':
                     return self.reply(200, account_page(people, user, session['csrf']))
+                if path.startswith('/gateway/extension') and user['status'] == 'approved':
+                    return self.extension_page(path, user, session)
                 if path == '/gateway/account/device/remove' and unsafe_method(self) and user['status'] == 'approved':
                     try:
                         people.remove_device(user['id'], int(form.get('id') or 0), user['id'], ip)
@@ -1497,6 +1636,31 @@ class Gateway:
                     except (ValueError, TypeError) as e:
                         return self.reply(400, admin_page(people, user, session['csrf'], str(e)))
                     return self.reply(200, admin_page(people, user, session['csrf'], note, ok=True))
+                return self.reply(404, page('Not found', ''))
+
+            def extension_page(self, path, user, session):
+                """Download Smart Filler: the page with its steps, the person's own zip, and the step pictures."""
+                people = gw.people
+                ready = user['role'] == 'admin' or people.start_state(user) == 'done'
+                shot = re.fullmatch(r'/gateway/extension/img/([a-z0-9-]{1,40})\.png', path)
+                if shot:
+                    file_path = os.path.join(STATIC_DIR, shot.group(1) + '.png')
+                    if not os.path.isfile(file_path):
+                        return self.reply(404, page('Not found', ''))
+                    with open(file_path, 'rb') as f:
+                        return self.reply(200, f.read(), 'image/png', headers={'Cache-Control': 'private, max-age=3600'})
+                if path == '/gateway/extension/download' and not unsafe_method(self):
+                    key = people.key_of(user, gw.secret)
+                    if not ready or not key:
+                        return self.go('/gateway/extension')
+                    people.activity(user['id'], 'extension.download', gw.extension_version, ip=self.client_ip())
+                    return self.reply(200, extension_zip(gw.public_origin, key, user['name']), 'application/zip',
+                                      headers={'Content-Disposition': 'attachment; filename="smart-filler.zip"'})
+                if path == '/gateway/extension':
+                    return self.reply(200, extension_help_page(people, user, session['csrf'], gw.extension_version, ready,
+                                                               bool(people.key_of(user, gw.secret))),
+                                      headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                                                                          "form-action 'self'; frame-ancestors 'none'"})
                 return self.reply(404, page('Not found', ''))
 
             def getting_started(self, path, user, session, form, upload, ip):
@@ -1630,6 +1794,8 @@ class Gateway:
                             self.send_header(k, v)
                     for k, v in SECURITY_HEADERS.items():
                         self.send_header(k, v)
+                    if as_json and gw.extension_version:
+                        self.send_header('X-Smart-Filler-Latest', gw.extension_version)
                     self.send_header('Transfer-Encoding', 'chunked')
                     self.end_headers()
                     self.status_sent = res.status

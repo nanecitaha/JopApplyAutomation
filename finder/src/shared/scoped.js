@@ -22,6 +22,12 @@ export function everyone(db) {
   return (db.raw ?? db).prepare("SELECT id FROM users WHERE status = 'approved' ORDER BY created_at").all().map((r) => r.id);
 }
 
+// The approved admins. What the VPS itself does on job sites (Discover, Describe, a crawl's leftover Apply links) is for
+// them only: everyone else's searches run in their own Smart Filler (docs/phase-2-extension.md).
+export function admins(db) {
+  return (db.raw ?? db).prepare("SELECT id FROM users WHERE status = 'approved' AND role = 'admin' ORDER BY created_at").all().map((r) => r.id);
+}
+
 // The admin: the person the command-line tools work for when none is named.
 export function adminId(db) {
   return (db.raw ?? db).prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'approved' ORDER BY created_at LIMIT 1").get()?.id ?? null;

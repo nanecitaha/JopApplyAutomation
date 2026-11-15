@@ -116,11 +116,15 @@ test("one person's ids reach none of the other's rows, and nothing of theirs cha
   }
 });
 
-test('boards, the schedule and closing the app are for the admin only', async () => {
+test('the shared boards, the schedule and closing the app are for the admin only', async () => {
   const f = await twoPeople();
   try {
-    assert.equal((await f.other('/api/boards', { url: 'https://jobs.lever.co/acme' })).status, 403);
-    assert.equal((await f.other('/api/boards/delete', { ats: 'lever', slug: 'acme' })).status, 403);
+    // Someone else's board is their own (their Smart Filler reads it); the shared list the server polls is unchanged.
+    const followed = await f.other('/api/boards', { url: 'https://jobs.lever.co/acme' });
+    assert.equal(followed.status, 200);
+    assert.deepEqual(followed.data.boards.map((b) => b.label), ['lever/acme']);
+    assert.deepEqual((await f.admin('/api/boards')).data, []);
+    assert.equal((await f.other('/api/boards/delete', { ats: 'lever', slug: 'other' })).status, 404);
     assert.equal((await f.other('/api/schedule', { action: 'on' })).status, 403);
     assert.equal((await f.other('/api/app/close', {})).status, 403);
     assert.equal((await f.other('/api/app')).status, 403); // the app's processes and setup checks

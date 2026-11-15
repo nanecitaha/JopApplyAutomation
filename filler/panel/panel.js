@@ -84,7 +84,11 @@ async function getResume(jd, techStack, page, stackError) {
   } catch (e) {
     throw new Error(e.name === 'AbortError' ? `Tailor API timed out after ${settings.tailorTimeout}s.` : `Tailor API not reachable at ${base}. Is it running?`);
   } finally { clearTimeout(timer); }
-  if (res.status === 401) throw new Error('The app refused the access key. Make a key on your Account page and paste it into Settings.');
+  if (res.status === 401) {
+    const message = await SFConnection.noteRefusal(res);
+    showSignInIfNeeded();
+    throw new Error(message);
+  }
   if (!res.ok) throw new Error(`Tailor API returned HTTP ${res.status}.`);
 
   const ct = res.headers.get('content-type') || '';
@@ -503,12 +507,27 @@ async function importBankFile(file) {
 }
 
 // ---------- settings ----------
+// A download from the website (connection.json) says where the server is and carries the key; Settings don't show them.
+let connection = null;
+let idHeaders = {};
 async function loadSettings() {
   const { settings: s, fixedResume } = await chrome.storage.local.get(['settings', 'fixedResume']);
   settings = { ...DEFAULTS, ...(s || {}) };
   // Chrome blocks port 5060 (SIP) as unsafe, so move settings saved with it.
   settings.tailorUrl = settings.tailorUrl.replace(/:5060(?=\/|$)/, ':5070');
   for (const k of ['resumeMode', 'tailorUrl', 'accessKey', 'tailorTimeout', 'threshold', 'autoDelay']) $(k).value = settings[k];
+  connection = await SFConnection.load();
+  idHeaders = { 'X-Job-Apply-Device': await SFConnection.device(), 'X-Job-Apply-Version': SFConnection.version() };
+  if (connection) {
+    settings.tailorUrl = connection.server;
+    settings.accessKey = connection.key;
+  }
+  $('connectionFields').hidden = !!connection;
+  $('connectedAs').hidden = !connection;
+  if (connection) {
+    const { signedIn } = await chrome.storage.local.get('signedIn');
+    $('connectedAs').textContent = `Linked to ${connection.site || connection.server}${signedIn && signedIn.name ? ` as ${signedIn.name}` : ''}.`;
+  }
   $('useAi').checked = !!settings.useAi;
   $('autoRun').checked = !!settings.autoRun;
   $('displayResumePath').checked = !!settings.displayResumePath;
@@ -516,8 +535,9 @@ async function loadSettings() {
 }
 
 async function saveSettings() {
-  settings = { resumeMode: $('resumeMode').value, tailorUrl: $('tailorUrl').value.trim() || DEFAULTS.tailorUrl,
-    accessKey: $('accessKey').value.trim(),
+  // A linked copy's address and key come from its download, so they aren't saved from the (hidden) fields.
+  settings = { resumeMode: $('resumeMode').value, tailorUrl: connection ? DEFAULTS.tailorUrl : ($('tailorUrl').value.trim() || DEFAULTS.tailorUrl),
+    accessKey: connection ? '' : $('accessKey').value.trim(),
     tailorTimeout: Math.max(10, Number($('tailorTimeout').value) || 180),
     threshold: Math.min(0.95, Math.max(0.4, Number($('threshold').value) || 0.6)), autoRun: $('autoRun').checked,
     displayResumePath: $('displayResumePath').checked, useAi: $('useAi').checked,
@@ -532,8 +552,8 @@ async function saveSettings() {
 }
 
 // ---------- jobs from the database ----------
-// Every request to the app's server carries this copy's access key.
-const serverHeaders = (headers = {}) => settings.accessKey ? { ...headers, 'X-Job-Apply-Key': settings.accessKey } : headers;
+// Every request to the app's server carries this copy's access key, and which Chrome and version it is.
+const serverHeaders = (headers = {}) => ({ ...headers, ...(settings.accessKey ? { 'X-Job-Apply-Key': settings.accessKey } : {}), ...idHeaders });
 
 let openedJobUrl = null; // the job's Apply URL, in case the site redirects to a different address
 let currentJob = null;   // the batch's current job
@@ -546,7 +566,12 @@ async function jobApi(path, body) {
   } catch (e) {
     return { message: `Server not reachable at ${base}. Is it running?` };
   }
-  if (res.status === 401) return { message: 'The app refused the access key. Make a key on your Account page and paste it into Settings.' };
+  if (res.status === 401) {
+    const message = await SFConnection.noteRefusal(res);
+    await showSignInIfNeeded();
+    return { message };
+  }
+  SFConnection.noteLatest(res);
   if (!(res.headers.get('content-type') || '').includes('json'))
     return { message: `${base}${path} returned HTTP ${res.status}. Restart server.py so it has this route.` };
   return res.json();
@@ -854,7 +879,61 @@ $('resetBank').addEventListener('click', async () => {
   renderBank();
 });
 
+// ---------- Smart Filler: the one-time sign-in, a newer version, and the searches it runs ----------
+// A linked copy (from the website) signs in once per Chrome; until then, only the sign-in screen shows.
+async function showSignInIfNeeded() {
+  const { signedIn } = await chrome.storage.local.get('signedIn');
+  const needed = !!connection && !signedIn;
+  $('signin').hidden = !needed;
+  document.querySelector('nav').hidden = needed;
+  document.querySelectorAll('.view').forEach(v => { v.style.display = needed ? 'none' : ''; });
+  return needed;
+}
+$('signinForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('signinBtn').disabled = true;
+  $('signinMsg').textContent = 'Signing in…';
+  const r = await SFConnection.signIn(settings, $('signinEmail').value.trim(), $('signinPassword').value);
+  $('signinPassword').value = '';
+  $('signinBtn').disabled = false;
+  $('signinMsg').textContent = r.ok ? '' : r.message;
+  if (r.ok) {
+    await showSignInIfNeeded();
+    await loadSettings();
+    try { await bg({ type: 'syncBank' }); } catch (err) { /* tried again later */ }
+    refreshSpend();
+  }
+});
+
+async function showNewerVersion() {
+  const { newerVersion } = await chrome.storage.local.get('newerVersion');
+  const box = $('newerVersion');
+  box.hidden = !(newerVersion && SFConnection.isNewer(newerVersion));
+  if (!box.hidden) {
+    box.textContent = '';
+    const site = connection && (connection.site || connection.server.replace(/\/ext$/, ''));
+    box.append(`Smart Filler ${newerVersion} is ready. `, site ? h('a', { href: `${site}/gateway/extension`, target: '_blank' }, 'Download it') : 'Download it from the website',
+      ', put its files in this folder, and press Reload on chrome://extensions.');
+  }
+}
+
+// What the searches running in this Chrome are doing (crawl/runner.js writes crawlStatus).
+async function showCrawl() {
+  const { crawlStatus } = await chrome.storage.local.get('crawlStatus');
+  const line = $('crawlLine');
+  line.hidden = !crawlStatus || !crawlStatus.text || (!crawlStatus.running && Date.now() - (crawlStatus.at || 0) > 30 * 60_000);
+  line.textContent = crawlStatus ? crawlStatus.text : '';
+}
+chrome.storage.onChanged.addListener(changes => {
+  if (changes.crawlStatus) showCrawl();
+  if (changes.newerVersion) showNewerVersion();
+  if (changes.signedIn) showSignInIfNeeded();
+});
+
 loadSettings().then(async () => {
+  showNewerVersion();
+  showCrawl();
+  if (await showSignInIfNeeded()) return;
   try { await bg({ type: 'syncBank' }); } catch (e) { /* the copy in the extension still works */ }
   refreshSpend();
   if (settings.autoRun) run();

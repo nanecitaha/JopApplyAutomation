@@ -122,8 +122,10 @@
     <summary><h2>What to apply to</h2></summary>
     <div class="row">
       <button class="btn needs-idle" id="find-jobs">Find new jobs</button>
+      <label id="run-where-box" hidden>Run on <select id="run-where"><option value="server">this server</option><option value="chrome">my Chrome (Smart Filler)</option></select></label>
       <span class="muted" id="find-status">Runs your boards and saved searches, then fetches the descriptions.</span>
     </div>
+    <p class="muted" id="ext-status" hidden></p>
     <p class="muted" id="queue-line"></p>
     <form class="settings" id="settings-form">
       <label>Job titles to apply to <span class="muted">(comma separated; leave empty to apply to every title)</span><textarea id="set-include" rows="2" placeholder="software engineer, backend engineer, full stack developer"></textarea></label>
@@ -306,7 +308,21 @@ const safeHref = (url) => (/^https?:\/\//i.test(url ?? '') ? url : null);
 // Add jobs by link (one or more, comma separated): each is read and put in the list; the result says what happened.
 // Admins reaching the dashboard through the sign-in gateway get a link to its Admin page.
 document.addEventListener('DOMContentLoaded', () => {
-  api('/api/me').then((me) => { $('#admin-link').hidden = !(me.role === 'admin' && me.via === 'gateway'); }).catch(() => {});
+  api('/api/me').then((who) => {
+    me = who;
+    $('#admin-link').hidden = !(who.role === 'admin' && who.via === 'gateway');
+    // Admins choose where searches run; for everyone else they run in Smart Filler, and the server's own Describe
+    // (it reads job sites from the server) isn't theirs.
+    $('#run-where-box').hidden = who.role !== 'admin';
+    try { $('#run-where').value = localStorage.getItem('runWhere') || 'server'; } catch { /* storage off */ }
+    $('#run-where').addEventListener('change', () => { try { localStorage.setItem('runWhere', $('#run-where').value); } catch { /* storage off */ } loadExtStatus(); });
+    if (who.role !== 'admin') {
+      $('#run-describe').closest('.run-card').hidden = true;
+      $('#find-status').textContent = 'Runs your saved searches and boards in Smart Filler, in your Chrome.';
+      $('#search-help').textContent = 'A saved search is a LinkedIn or Greenhouse candidate-portal search page. Smart Filler runs it in your Chrome, signed in as you: up to 50 new jobs per search and 4 searches in a row, then apply before searching again.';
+    }
+    loadExtStatus();
+  }).catch(() => {});
 });
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -560,11 +576,41 @@ async function refreshRun() {
   return run.running;
 }
 
+// Searches run in Smart Filler, in the person's own Chrome (an admin picks: this server or their Chrome). Then the
+// answer says it was sent, and the Smart Filler line follows what it does.
+const EXTENSION_TASKS = ['crawl', 'searches', 'findJobs', 'discover'];
+let me = null;
+const runWhere = () => (me?.role === 'admin' ? $('#run-where').value : 'chrome');
 const start = (task, { after, ...body } = {}) => attempt(async () => {
-  await api('/api/run', { task, ...body });
-  await refreshRun();
+  const result = await api('/api/run', { task, ...body, ...(EXTENSION_TASKS.includes(task) ? { where: runWhere() } : {}) });
+  if (result?.queued) {
+    toast(result.message);
+    loadExtStatus();
+  } else {
+    await refreshRun();
+  }
   after?.();
 });
+
+const ago = (iso) => (iso ? clock(iso) : '');
+async function loadExtStatus() {
+  const s = await api('/api/ext/status').catch(() => null);
+  const line = $('#ext-status');
+  if (!s || (me?.role === 'admin' && runWhere() !== 'chrome' && !s.waiting && !s.runs.length)) { line.hidden = true; return; }
+  line.hidden = false;
+  const last = s.runs[0];
+  const parts = [];
+  if (!s.devices) parts.push('Smart Filler isn\'t signed in on any Chrome yet: get it from the Smart Filler page (top menu on the website).');
+  if (s.waiting) parts.push(`Waiting for Smart Filler to start (asked ${ago(s.waiting.askedAt)}). Keep Chrome open.`);
+  if (last && !last.endedAt) parts.push(`Smart Filler is searching ${last.sites}: ${last.found} found, ${last.added} new so far.`);
+  else if (last) parts.push(`Last search ${ago(last.endedAt)}: ${last.sites}, ${last.added} new${last.status !== 'ok' ? ` (${last.status}${last.error ? `: ${last.error}` : ''})` : ''}.`);
+  if (!s.allowed.ok && !s.waiting && !(last && !last.endedAt)) parts.push(s.allowed.message);
+  line.textContent = parts.join(' ');
+  if (s.waiting || (last && !last.endedAt)) {
+    clearTimeout(loadExtStatus.timer);
+    loadExtStatus.timer = setTimeout(() => { loadExtStatus(); loadJobs(); loadSummary(); }, 8000);
+  }
+}
 $('#find-jobs').addEventListener('click', start('findJobs'));
 $('#run-discover').addEventListener('click', start('discover'));
 $('#run-describe').addEventListener('click', () => start('describe', { limit: $('#describe-limit').value, all: $('#describe-all').checked })());
@@ -628,11 +674,7 @@ $('#save-crawl').addEventListener('click', attempt(async () => {
   toast('Search saved.');
   await loadSearches();
 }));
-$('#run-all').addEventListener('click', attempt(async () => {
-  await api('/api/run', { task: 'searches' });
-  await refreshRun();
-  loadSearches();
-}));
+$('#run-all').addEventListener('click', () => start('searches', { after: loadSearches })());
 
 /* ---------- boards ---------- */
 async function loadBoards() {

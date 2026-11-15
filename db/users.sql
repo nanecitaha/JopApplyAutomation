@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS users (
   totp_last_step INTEGER,                    -- the last code step used, so each code works once
   key_hash TEXT UNIQUE,                      -- null until approved
   key_created_at TEXT,
-  key_salt TEXT,                             -- the key is HMAC(gateway secret, id + salt); never stored. Admins: null
+  key_salt TEXT,                             -- the Smart Filler key is HMAC(gateway secret, id + salt); never stored
+  ext_key_hash TEXT,                         -- admins only: their Smart Filler key's fingerprint (key_hash stays the server's own key)
   created_at TEXT NOT NULL,
   decided_at TEXT,
   decided_by TEXT REFERENCES users (id),
@@ -122,9 +123,34 @@ CREATE TABLE IF NOT EXISTS search_runs (
   new_jobs INTEGER NOT NULL DEFAULT 0,
   new_postings INTEGER NOT NULL DEFAULT 0,
   status TEXT CHECK (status IN ('ok', 'failed', 'stopped')),
-  error TEXT
+  error TEXT,
+  via TEXT,                                  -- vps | extension (null: before Smart Filler crawled)
+  device TEXT,                               -- the Chrome (user_devices.device) of an extension run
+  crawl_id INTEGER                           -- an extension run: the first run of its crawl (up to 4 back to back)
 );
 CREATE INDEX IF NOT EXISTS search_runs_user ON search_runs (user_id, started_at);
+
+-- Which job boards each person's Smart Filler reads (docs/phase-2-extension.md). Boards themselves are shared.
+CREATE TABLE IF NOT EXISTS user_boards (
+  user_id TEXT NOT NULL REFERENCES users (id),
+  ats TEXT NOT NULL,
+  region TEXT NOT NULL DEFAULT '',
+  slug TEXT NOT NULL,
+  added_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, ats, region, slug)
+);
+
+-- What the website asked a person's Smart Filler to run (Search now, Find jobs). The extension asks for these.
+CREATE TABLE IF NOT EXISTS extension_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL REFERENCES users (id),
+  kind TEXT NOT NULL,                        -- crawl | searches | findJobs | discover
+  detail TEXT,                               -- JSON: the search ids or URL
+  asked_at TEXT NOT NULL,
+  taken_at TEXT,
+  device TEXT
+);
+CREATE INDEX IF NOT EXISTS extension_requests_user ON extension_requests (user_id, taken_at);
 
 -- One row per person per month.
 CREATE TABLE IF NOT EXISTS billing (
