@@ -697,7 +697,7 @@ class Gateway:
             def client_ip(self):
                 # Behind the reverse proxy (the gateway only listens on 127.0.0.1): it appends the real address last.
                 forwarded = self.headers.get('X-Forwarded-For')
-                return forwarded.split(',')[-1].strip() if forwarded else self.client_address[0]
+                return address_only(forwarded.split(',')[-1]) if forwarded else self.client_address[0]
 
             def reply(self, status, body, content_type='text/html; charset=utf-8', headers=None):
                 data = body.encode() if isinstance(body, str) else body
@@ -956,10 +956,29 @@ def multipart(content_type, body):
     return fields, upload
 
 
+def address_only(value):
+    """The visitor's address without the port IIS adds to it: 203.0.113.5:51234 and [2001:db8::1]:51234 become
+    203.0.113.5 and 2001:db8::1, so the sign-in limits count the address, not each connection."""
+    value = value.strip()
+    if value.startswith('['):
+        return value[1:value.find(']')] if ']' in value else value
+    if value.count(':') == 1:
+        return value.split(':')[0]
+    return value
+
+
+def listen_address(listen, env=os.environ):
+    """--listen, else the port IIS gives the gateway when it runs it (ASPNETCORE_PORT), else 127.0.0.1:8470."""
+    if listen:
+        return listen
+    port = env.get('ASPNETCORE_PORT')
+    return f'127.0.0.1:{int(port)}' if port else '127.0.0.1:8470'
+
+
 def serve(gateway, listen):
     host, _, port = listen.rpartition(':')
     if host not in ('127.0.0.1', 'localhost', '[::1]'):
-        raise SystemExit('The gateway only listens on this machine. Put HTTPS (Caddy) in front of it.')
+        raise SystemExit('The gateway only listens on this machine. Put HTTPS (IIS or Caddy) in front of it.')
     server = ThreadingHTTPServer((host.strip('[]'), int(port)), gateway.handler())
     server.daemon_threads = True
     print(f'Job Apply gateway on http://{listen}/ for {gateway.public_origin}', flush=True)
@@ -995,7 +1014,7 @@ def main(argv=None):
     parser.add_argument('--db', default=default_db, help='the app database (default: %(default)s)')
     sub = parser.add_subparsers(dest='command', required=True)
     s = sub.add_parser('serve')
-    s.add_argument('--listen', default='127.0.0.1:8470')
+    s.add_argument('--listen', help='default: the port IIS gives (ASPNETCORE_PORT), else 127.0.0.1:8470')
     s.add_argument('--public-origin', required=True, help='the address people use, like https://jobs.example.com')
     s.add_argument('--dashboard-port', type=int, default=default_port)
     for cmd in ('set-password', 'reset-2fa', 'unlock'):
@@ -1008,7 +1027,7 @@ def main(argv=None):
         if not urlsplit(args.public_origin).scheme == 'https':
             raise SystemExit('--public-origin must be an https:// address.')
         secret = load_gateway_secret(os.path.join(os.path.dirname(os.path.abspath(config_path)), 'gateway-secret'))
-        return serve(Gateway(people, args.public_origin, secret, args.dashboard_port), args.listen)
+        return serve(Gateway(people, args.public_origin, secret, args.dashboard_port), listen_address(args.listen))
     if args.command == 'list':
         for u in people.all('SELECT name, email, role, status, last_seen_at FROM users ORDER BY role, name'):
             print(f'{u["name"]} <{u["email"]}>: {u["role"]}, {u["status"]}, last seen {u["last_seen_at"] or "never"}')

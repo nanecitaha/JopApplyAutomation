@@ -396,6 +396,15 @@ class Proxy(Base):
 
 
 class ShapeAndCommands(unittest.TestCase):
+    def test_behind_iis_the_port_comes_from_iis_and_addresses_lose_their_port(self):
+        self.assertEqual(gw.listen_address(None, {'ASPNETCORE_PORT': '23456'}), '127.0.0.1:23456')
+        self.assertEqual(gw.listen_address(None, {}), '127.0.0.1:8470')
+        self.assertEqual(gw.listen_address('127.0.0.1:9000', {'ASPNETCORE_PORT': '23456'}), '127.0.0.1:9000')
+        self.assertEqual(gw.address_only(' 203.0.113.5:51234'), '203.0.113.5')
+        self.assertEqual(gw.address_only('203.0.113.5'), '203.0.113.5')
+        self.assertEqual(gw.address_only('[2001:db8::1]:51234'), '2001:db8::1')
+        self.assertEqual(gw.address_only('2001:db8::1'), '2001:db8::1')
+
     def test_a_one_person_database_is_refused(self):
         d = tempfile.mkdtemp()
         try:
