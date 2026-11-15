@@ -280,6 +280,9 @@ panel for a running search (the website can't stop it either; it ends after its 
 1. Check nothing is running (applications in progress or submitting, smart-filler, crawl or accounts processes).
 2. Back up `data\jobs.db`.
 3. In the live folder: `git merge --ff-only phase-2` on `dev`.
+3a. Let the gateway read the extension's files (for the download and Smart Filler's id): give `IIS APPPOOL\JobApply`
+   read access to `filler\` (`icacls filler /grant "IIS APPPOOL\JobApply:(OI)(CI)RX"`), like `gateway\` has. Without
+   it, the download page says it isn't available, and `/ext/` accepts any extension's origin.
 4. Restart the app (scheduled task "Job Apply (start)") and the gateway (`Restart-WebAppPool JobApply`). On start the
    database gets the new columns and tables, and every approved person gets a Smart Filler key (any key pasted before
    stops working).

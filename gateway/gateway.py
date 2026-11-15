@@ -1653,9 +1653,14 @@ class Gateway:
                     key = people.key_of(user, gw.secret)
                     if not ready or not key:
                         return self.go('/gateway/extension')
+                    try:
+                        data = extension_zip(gw.public_origin, key, user['name'])
+                    except OSError as e:  # the gateway can't read filler\ (its app pool needs read access there)
+                        gw.log(f'Smart Filler download failed: {e.__class__.__name__}')
+                        return self.reply(503, page('Smart Filler', '<p class="err">The download isn\'t available right now. '
+                                                                    'Tell the admin (Messages).</p>', nav_html(user, session['csrf'], people)))
                     people.activity(user['id'], 'extension.download', gw.extension_version, ip=self.client_ip())
-                    return self.reply(200, extension_zip(gw.public_origin, key, user['name']), 'application/zip',
-                                      headers={'Content-Disposition': 'attachment; filename="smart-filler.zip"'})
+                    return self.reply(200, data, 'application/zip', headers={'Content-Disposition': 'attachment; filename="smart-filler.zip"'})
                 if path == '/gateway/extension':
                     return self.reply(200, extension_help_page(people, user, session['csrf'], gw.extension_version, ready,
                                                                bool(people.key_of(user, gw.secret))),
