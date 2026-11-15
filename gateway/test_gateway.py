@@ -116,10 +116,9 @@ class Base(unittest.TestCase):
         self.logged = []
         self.people = gw.People(self.db_path, clock=self.clock)
         self.admin_id = '00000000-0000-4000-8000-0000000000a1'
-        self.admin_secret = gw.new_totp_secret()
-        self.people.write("""INSERT INTO users (id, name, email, role, status, password_hash, totp_secret, created_at, folder)
-                             VALUES (?, 'Test Admin', ?, 'admin', 'approved', ?, ?, 'x', '.')""",
-                          (self.admin_id, ADMIN_EMAIL, gw.hash_password(ADMIN_PASSWORD), self.admin_secret))
+        self.people.write("""INSERT INTO users (id, name, email, role, status, password_hash, created_at, folder)
+                             VALUES (?, 'Test Admin', ?, 'admin', 'approved', ?, 'x', '.')""",
+                          (self.admin_id, ADMIN_EMAIL, gw.hash_password(ADMIN_PASSWORD)))
         self.dashboard = FakeDashboard()
         self.gateway = gw.Gateway(self.people, ORIGIN, SECRET, self.dashboard.port, clock=self.clock, log=self.logged.append)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), self.gateway.handler())
@@ -133,18 +132,14 @@ class Base(unittest.TestCase):
         self.people.conn.close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def code(self, secret, ahead=0):
-        return gw.totp(secret, int(self.clock() // 30) + ahead)
-
-    def sign_in(self, browser, email, password, code=''):
+    def sign_in(self, browser, email, password):
         csrf = browser.csrf('/_gw/login')
-        return browser.post('/_gw/login', {'csrf': csrf, 'email': email, 'password': password, 'code': code})
+        return browser.post('/_gw/login', {'csrf': csrf, 'email': email, 'password': password})
 
     def admin(self):
         b = Browser(self.port)
-        status, _, headers = self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD, self.code(self.admin_secret))
+        status, _, headers = self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD)
         self.assertEqual((status, headers.get('Location')), (303, '/'))
-        self.clock.t += 30  # each code works once
         return b
 
     def ask_for_access(self, name='New Person', email='new@example.test'):
@@ -162,16 +157,9 @@ class Base(unittest.TestCase):
         return a
 
     def first_sign_in(self, browser, email):
-        """Password, then setting up the code. Returns the code secret."""
+        """Email and password are all it takes: straight to the dashboard (or the Account page while waiting)."""
         status, _, headers = self.sign_in(browser, email, NEW_PASSWORD)
-        self.assertEqual((status, headers.get('Location')), (303, '/_gw/setup'))
-        _, text, _ = browser.get('/_gw/setup')
-        secret = re.search(r'Secret: <span class="key">([A-Z2-7]+)</span>', text).group(1)
-        csrf = re.search(r'name="csrf" value="([^"]+)"', text).group(1)
-        status, _, headers = browser.post('/_gw/setup', {'csrf': csrf, 'code': self.code(secret)})
         self.assertEqual((status, headers.get('Location')), (303, '/'))
-        self.clock.t += 30
-        return secret
 
 
 class RequestAndApproval(Base):
@@ -180,7 +168,7 @@ class RequestAndApproval(Base):
         self.assertEqual((user['status'], user['role'], user['name']), ('pending', 'user', 'New Person'))
         self.assertTrue(user['password_hash'].startswith('scrypt$'))
         self.assertNotIn(NEW_PASSWORD, open(self.db_path, 'rb').read().decode('latin-1'))
-        # They can sign in and set up their code, but only see that they are waiting.
+        # They can sign in, but only see that they are waiting.
         self.first_sign_in(b, 'new@example.test')
         status, _, headers = b.get('/')
         self.assertEqual((status, headers.get('Location')), (303, '/_gw/account'))
@@ -197,7 +185,7 @@ class RequestAndApproval(Base):
         self.assertEqual(names, {'first_name': 'New', 'last_name': 'Person', 'full_name': 'New Person'})
         # Their status changed, so they sign in again; then they reach the dashboard as themselves.
         b = Browser(self.port)
-        self.sign_in(b, 'new@example.test', NEW_PASSWORD, self.code(self.people.by_id(user['id'])['totp_secret']))
+        self.sign_in(b, 'new@example.test', NEW_PASSWORD)
         status, text, _ = b.get('/api/jobs', accept='application/json')
         self.assertEqual((status, json.loads(text)), (200, {'user': user['id']}))
 
@@ -247,28 +235,27 @@ class RequestAndApproval(Base):
 class SignIn(Base):
     def test_wrong_tries_say_nothing_about_which_part_lock_the_account_and_are_all_recorded(self):
         b = Browser(self.port)
-        for password, code in [('wrong-password-123', self.code(self.admin_secret)), (ADMIN_PASSWORD, '000000')]:
-            status, text, _ = self.sign_in(b, ADMIN_EMAIL, password, code)
-            self.assertEqual(status, 401)
-            self.assertIn('That email, password or code is not right.', text)
-        status, text, _ = self.sign_in(b, 'nobody@example.test', 'whatever-password', '123456')
-        self.assertIn('That email, password or code is not right.', text)
-        for _ in range(3):
+        status, text, _ = self.sign_in(b, ADMIN_EMAIL, 'wrong-password-123')
+        self.assertEqual(status, 401)
+        self.assertIn('That email or password is not right.', text)
+        status, text, _ = self.sign_in(b, 'nobody@example.test', 'whatever-password')
+        self.assertIn('That email or password is not right.', text)
+        for _ in range(4):
             self.sign_in(b, ADMIN_EMAIL, 'wrong-password-123')
-        status, text, _ = self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD, self.code(self.admin_secret))
+        status, text, _ = self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD)
         self.assertIn('locked', text)
         results = [r['result'] for r in self.people.all('SELECT result FROM user_sign_ins ORDER BY id')]
-        self.assertEqual(results[:3], ['wrong_password', 'wrong_code', 'wrong_password'])
+        self.assertEqual(results[:2], ['wrong_password', 'wrong_password'])
         self.assertEqual(results[-1], 'locked')
-        row = self.people.one("SELECT ip, user_agent, name_tried FROM user_sign_ins WHERE result = 'wrong_code'")
+        row = self.people.one("SELECT ip, user_agent, name_tried FROM user_sign_ins WHERE result = 'wrong_password' ORDER BY id")
         self.assertEqual(tuple(row), ('203.0.113.7', 'TestBrowser/1', ADMIN_EMAIL))
         self.clock.t += gw.LOCK_SECONDS + 1
-        self.assertEqual(self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD, self.code(self.admin_secret))[0], 303)
+        self.assertEqual(self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD)[0], 303)
 
-    def test_a_code_works_once(self):
-        code = self.code(self.admin_secret)
-        self.assertEqual(self.sign_in(Browser(self.port), ADMIN_EMAIL, ADMIN_PASSWORD, code)[0], 303)
-        self.assertEqual(self.sign_in(Browser(self.port), ADMIN_EMAIL, ADMIN_PASSWORD, code)[0], 401)
+    def test_there_is_no_code_step(self):
+        self.assertEqual(self.sign_in(Browser(self.port), ADMIN_EMAIL, ADMIN_PASSWORD)[0], 303)
+        self.assertNotIn('name="code"', Browser(self.port).get('/_gw/login')[1])
+        self.assertEqual(Browser(self.port).get('/_gw/setup')[2].get('Location'), '/_gw/login')
 
     def test_sessions_end_when_idle_or_on_sign_out_and_the_end_is_recorded(self):
         a = self.admin()
@@ -284,7 +271,7 @@ class SignIn(Base):
     def test_a_removed_person_is_signed_out_at_once_and_their_key_stops(self):
         b, user = self.ask_for_access()
         a = self.approve(user['id'])
-        secret = self.first_sign_in(b, 'new@example.test')
+        self.first_sign_in(b, 'new@example.test')
         b.post('/_gw/account/key', {'csrf': b.csrf('/_gw/account')})
         self.assertIsNotNone(self.people.by_id(user['id'])['key_hash'])
         a.post('/_gw/admin/remove', {'csrf': a.csrf('/_gw/admin'), 'id': user['id']})
@@ -292,7 +279,7 @@ class SignIn(Base):
         removed = self.people.by_id(user['id'])
         self.assertEqual((removed['status'], removed['key_hash']), ('removed', None))
         self.assertEqual(self.people.one('SELECT end_reason FROM user_sign_ins WHERE user_id = ? AND result = ? ORDER BY id DESC', (user['id'], 'ok'))['end_reason'], 'removed')
-        status, text, _ = self.sign_in(Browser(self.port), 'new@example.test', NEW_PASSWORD, self.code(secret, 1))
+        status, text, _ = self.sign_in(Browser(self.port), 'new@example.test', NEW_PASSWORD)
         self.assertIn('removed', text)
 
     def test_changes_need_the_page_own_origin_and_its_form_value(self):
@@ -302,15 +289,14 @@ class SignIn(Base):
         self.assertEqual(a.post('/api/run', {'task': 'x'}, origin=None)[0], 403)
         self.assertIsNone(self.people.by_id(self.admin_id)['key_hash'])
 
-    def test_the_log_never_has_passwords_codes_or_keys(self):
-        code = self.code(self.admin_secret)
+    def test_the_log_never_has_passwords_or_keys(self):
         b = Browser(self.port)
-        self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD, code)
+        self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD)
         _, text, _ = b.post('/_gw/account/key', {'csrf': b.csrf('/_gw/account')})
         key = re.search(r'<p class="key">([^<]+)</p>', text).group(1)
         b.get('/api/jobs?secret=query-text', accept='application/json')
         log = '\n'.join(self.logged)
-        for secret in (ADMIN_PASSWORD, code, key, 'query-text', SECRET):
+        for secret in (ADMIN_PASSWORD, key, 'query-text', SECRET):
             self.assertNotIn(secret, log)
 
 
@@ -337,8 +323,8 @@ class KeysUploadsAndBilling(Base):
     def approved_newcomer(self):
         b, user = self.ask_for_access()
         self.approve(user['id'])
-        secret = self.first_sign_in(b, 'new@example.test')
-        return b, user, secret
+        self.first_sign_in(b, 'new@example.test')
+        return b, user, None
 
     def test_uploads_land_in_the_persons_folder_and_are_recorded(self):
         b, user, _ = self.approved_newcomer()

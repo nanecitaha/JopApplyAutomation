@@ -2,7 +2,7 @@
 """The sign-in front door for Job Apply: several people on one app, each reaching only their own (docs/multi-user.md).
 
 People ask for access on its Request access page; the admin approves them on its Admin page; then they sign in with
-their email, password and a code from an authenticator app, and reach their own dashboard. Their Account page shows
+their email and password, and reach their own dashboard. Their Account page shows
 their status, makes their key for the extension (shown once: only its fingerprint is kept), takes their uploads, and
 shows their AI use. Everyone is in the one database's users table; every sign-in attempt is in user_sign_ins.
 
@@ -12,7 +12,7 @@ from a reverse proxy in front of it (Caddy), the only thing open to the internet
 
     python gateway/gateway.py set-password EMAIL           (the admin's first, after the migration)
     python gateway/gateway.py serve --public-origin https://jobs.example.com [--listen 127.0.0.1:8470]
-    python gateway/gateway.py list | reset-2fa EMAIL | unlock EMAIL
+    python gateway/gateway.py list | unlock EMAIL
 """
 import argparse
 import base64
@@ -28,14 +28,13 @@ import os
 import re
 import secrets
 import sqlite3
-import struct
 import sys
 import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATEWAY_HEADER = 'X-Job-Apply-Gateway'
@@ -44,7 +43,6 @@ SESSION_COOKIE = '__Host-ja_gw'
 LOGIN_COOKIE = '__Host-ja_gw_login'
 IDLE_SECONDS = 8 * 3600            # signed out after this long without a request
 SESSION_SECONDS = 7 * 24 * 3600    # and after this long in any case
-SETUP_SECONDS = 10 * 60            # to finish setting up the code after the password was right
 MAX_FAILS = 5                      # wrong sign-ins in a row before a person is locked
 LOCK_SECONDS = 15 * 60
 IP_FAILS = 20                      # wrong sign-ins (or access requests) from one address in IP_WINDOW before it's refused
@@ -116,33 +114,6 @@ def check_password(password, stored):
 DUMMY_HASH = hash_password(secrets.token_urlsafe(16))  # checked for unknown emails, so they take as long as known ones
 
 
-def new_totp_secret():
-    return base64.b32encode(secrets.token_bytes(20)).decode().rstrip('=')
-
-
-def totp(secret, step):
-    key = base64.b32decode(secret + '=' * (-len(secret) % 8))
-    mac = hmac.new(key, struct.pack('>Q', step), hashlib.sha1).digest()
-    offset = mac[-1] & 0x0F
-    return '%06d' % ((struct.unpack('>I', mac[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000)
-
-
-def totp_step(secret, code, now, last_step):
-    """The time step the code belongs to (30 seconds, one step either way for clock drift), or None. A code is used once."""
-    code = re.sub(r'\s', '', code or '')
-    if not re.fullmatch(r'\d{6}', code):
-        return None
-    current = int(now // 30)
-    for step in (current - 1, current, current + 1):
-        if step > (last_step or 0) and hmac.compare_digest(totp(secret, step), code):
-            return step
-    return None
-
-
-def otpauth_uri(account, secret, issuer='Job Apply'):
-    return f'otpauth://totp/{quote(issuer)}:{quote(account)}?secret={secret}&issuer={quote(issuer)}&period=30&digits=6'
-
-
 def fingerprint(value):
     return hashlib.sha256(str(value).encode()).hexdigest()
 
@@ -187,9 +158,9 @@ class People:
 
     @staticmethod
     def stamp(user):
-        """Changes when the password, the code, the role or the status change: a session made before is ended. (A new
+        """Changes when the password, the role or the status change: a session made before is ended. (A new
         key for the extension doesn't sign the web page out.)"""
-        return fingerprint('|'.join(str(user[k] or '') for k in ('password_hash', 'totp_secret', 'status', 'role')))
+        return fingerprint('|'.join(str(user[k] or '') for k in ('password_hash', 'status', 'role')))
 
     def request(self, name, address, password):
         """A new person asking for access: pending, nothing unlocked. Returns their id."""
@@ -370,12 +341,12 @@ class Sessions:
         self.lock = threading.Lock()
         self.by_token = {}
 
-    def create(self, user, row_id, setup=False):
+    def create(self, user, row_id):
         token = secrets.token_urlsafe(32)
         now = self.clock()
         with self.lock:
             self.by_token[token] = {'id': user['id'], 'stamp': People.stamp(user), 'created': now, 'seen': now, 'noted': now,
-                                    'row': row_id, 'setup': setup, 'csrf': secrets.token_urlsafe(24)}
+                                    'row': row_id, 'csrf': secrets.token_urlsafe(24)}
         return token
 
     def find(self, token):
@@ -387,7 +358,7 @@ class Sessions:
             s = self.by_token.get(token)
             if not s:
                 return None, None
-            limit = SETUP_SECONDS if s['setup'] else IDLE_SECONDS
+            limit = IDLE_SECONDS
             why = 'idle' if now - s['seen'] > limit else 'expired' if now - s['created'] > SESSION_SECONDS else None
             if why:
                 del self.by_token[token]
@@ -432,7 +403,6 @@ def login_page(csrf, message=''):
 <input type="hidden" name="csrf" value="{esc(csrf)}">
 <label>Email<input name="email" type="email" autocomplete="username" autocapitalize="none" required></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-<label>Code from your authenticator app (leave empty the first time)<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*"></label>
 <button>Sign in</button></form><p class="narrow">New here? <a href="/_gw/request">Ask for access</a>.</p>''')
 
 
@@ -449,16 +419,6 @@ it, and its AI use for you, to run it and to bill AI use. It never records your 
 <label>Password ({PASSWORD_RULE})<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required></label>
 <label>Password again<input name="again" type="password" autocomplete="new-password" required></label>
 <button>Send request</button></form>''')
-
-
-def setup_page(csrf, account, secret, message=''):
-    return page('Set up your sign-in code', f'''{message_html(message)}<div class="narrow">
-<p>Add this to an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, ...), then type the code it shows.
-From now on you sign in with it.</p><p>Secret: <span class="key">{esc(secret)}</span></p>
-<p class="note">Or as a link: <span class="key">{esc(otpauth_uri(account, secret))}</span></p></div>
-<form class="narrow" method="post" action="/_gw/setup"><input type="hidden" name="csrf" value="{esc(csrf)}">
-<label>Code from the app<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required></label>
-<button>Finish</button></form>''')
 
 
 def nav_html(user, csrf):
@@ -591,10 +551,9 @@ class Gateway:
         with self.ip_lock:
             self.ip_fails.setdefault(ip, []).append(self.clock())
 
-    def sign_in(self, address, password, code, ip, agent=''):
-        """(token, None) signed in; (token, 'setup') the password was right and the code still has to be set up; or
-        (None, message). The message never says which part was wrong."""
-        wrong = 'That email, password or code is not right.'
+    def sign_in(self, address, password, ip, agent=''):
+        """(token, None) signed in, or (None, message). The message never says which part was wrong."""
+        wrong = 'That email or password is not right.'
         p = self.people
         if self.ip_blocked(ip):
             p.sign_in_row(None, address, ip, agent, 'blocked_ip')
@@ -618,41 +577,13 @@ class Gateway:
         if user['status'] in ('rejected', 'removed'):
             p.sign_in_row(user['id'], address, ip, agent, 'not_approved')
             return None, 'Your request was not approved.' if user['status'] == 'rejected' else 'Your access was removed.'
-        if not user['totp_secret']:
-            # First sign-in: the password was right; the code is set up next, in a short session that can do nothing else.
-            row = p.sign_in_row(user['id'], address, ip, agent, 'ok')
-            return self.sessions.create(user, row, setup=True), 'setup'
-        step = totp_step(user['totp_secret'], code, now, user['totp_last_step'])
-        if step is None:
-            self.ip_failed(ip)
-            fails = user['failed_sign_ins'] + 1
-            lock = now_iso(now + LOCK_SECONDS) if fails >= MAX_FAILS else None
-            p.write('UPDATE users SET failed_sign_ins = ?, locked_until = ? WHERE id = ?', (0 if lock else fails, lock, user['id']))
-            p.sign_in_row(user['id'], address, ip, agent, 'wrong_code')
-            return None, wrong
-        p.write('UPDATE users SET failed_sign_ins = 0, locked_until = NULL, totp_last_step = ? WHERE id = ?', (step, user['id']))
+        p.write('UPDATE users SET failed_sign_ins = 0, locked_until = NULL WHERE id = ?', (user['id'],))
         user = p.by_id(user['id'])
         row = p.sign_in_row(user['id'], address, ip, agent, 'ok')
         token = self.sessions.create(user, row)
         p.session_row(user['id'], row, token)
         self.log(f'signed in: {user["email"]} from {ip}')
         return token, None
-
-    def finish_setup(self, token, code):
-        s, _ = self.sessions.find(token)
-        if not s or not s['setup']:
-            return None, 'Sign in again.'
-        user = self.people.by_id(s['id'])
-        secret = s.get('secret')
-        step = totp_step(secret, code, self.clock(), 0) if secret else None
-        if not step:
-            return None, "That code didn't match. Check the phone's clock and try again."
-        self.people.write('UPDATE users SET totp_secret = ?, totp_last_step = ? WHERE id = ?', (secret, step, user['id']))
-        self.sessions.end(token)
-        user = self.people.by_id(user['id'])
-        new = self.sessions.create(user, s['row'])
-        self.people.session_row(user['id'], s['row'], new)
-        return new, None
 
     def user_for(self, token, ip=''):
         """The signed-in person and their session, or (None, None). A session ends when its person's password, code,
@@ -772,11 +703,11 @@ class Gateway:
                 if unsafe and not gw.same_origin(self.headers):
                     return self.reply(403, page('Not allowed', '<p>This request did not come from the Job Apply page.</p>'))
                 try:
-                    if path in ('/_gw/login', '/_gw/request', '/_gw/setup'):
+                    if path in ('/_gw/login', '/_gw/request'):
                         return self.anonymous(path, cookies)
                     token = cookie_of(cookies, SESSION_COOKIE)
                     user, session = gw.user_for(token, self.client_ip())
-                    if not user or session['setup']:
+                    if not user:
                         if self.command == 'GET' and 'text/html' in (self.headers.get('Accept') or ''):
                             return self.go('/_gw/login')
                         return self.reply(401, json.dumps({'error': 'Signed out. Reload the page to sign in.'}), 'application/json')
@@ -799,27 +730,11 @@ class Gateway:
                     form = self.form()
                     if not self.anonymous_csrf_ok(form):
                         return self.anonymous_form(lambda c: login_page(c, 'The sign-in page expired. Try again.'), 403)
-                    token, outcome = gw.sign_in(form.get('email'), form.get('password'), form.get('code'), ip, self.headers.get('User-Agent'))
+                    token, outcome = gw.sign_in(form.get('email'), form.get('password'), ip, self.headers.get('User-Agent'))
                     if not token:
                         return self.anonymous_form(lambda c: login_page(c, outcome), 401)
                     self.who = (form.get('email') or '').strip()
-                    return self.go('/_gw/setup' if outcome == 'setup' else '/', self.session_cookie(token))
-                if path == '/_gw/setup':
-                    token = cookie_of(cookies, SESSION_COOKIE)
-                    s, _ = gw.sessions.find(token)
-                    if not s or not s['setup']:
-                        return self.go('/_gw/login')
-                    user = gw.people.by_id(s['id'])
-                    s.setdefault('secret', new_totp_secret())
-                    if not unsafe_method(self):
-                        return self.reply(200, setup_page(s['csrf'], user['email'], s['secret']))
-                    form = self.form()
-                    if not hmac.compare_digest(s['csrf'], form.get('csrf', '')):
-                        return self.reply(403, setup_page(s['csrf'], user['email'], s['secret'], 'The page expired. Try again.'))
-                    new, message = gw.finish_setup(token, form.get('code'))
-                    if not new:
-                        return self.reply(401, setup_page(s['csrf'], user['email'], s['secret'], message))
-                    return self.go('/', self.session_cookie(new))
+                    return self.go('/', self.session_cookie(token))
                 # /_gw/request
                 if not unsafe_method(self):
                     return self.anonymous_form(request_page)
@@ -876,7 +791,7 @@ class Gateway:
                         target = form.get('id', '')
                         if path == '/_gw/admin/decide':
                             people.decide(target, user['id'], form.get('decision') == 'approve', ip=ip)
-                            note = 'Approved: they can sign in, set up their code and make their key.' if form.get('decision') == 'approve' else 'Rejected.'
+                            note = 'Approved: they can sign in and make their key.' if form.get('decision') == 'approve' else 'Rejected.'
                         elif path == '/_gw/admin/limits':
                             people.set_limits(target, form.get('tokens', ''), form.get('usd', ''), form.get('price', ''), user['id'], ip)
                             note = 'Limits saved.'
@@ -1017,7 +932,7 @@ def main(argv=None):
     s.add_argument('--listen', help='default: the port IIS gives (ASPNETCORE_PORT), else 127.0.0.1:8470')
     s.add_argument('--public-origin', required=True, help='the address people use, like https://jobs.example.com')
     s.add_argument('--dashboard-port', type=int, default=default_port)
-    for cmd in ('set-password', 'reset-2fa', 'unlock'):
+    for cmd in ('set-password', 'unlock'):
         sub.add_parser(cmd).add_argument('email')
     sub.add_parser('list')
     args = parser.parse_args(argv)
@@ -1038,9 +953,6 @@ def main(argv=None):
     if args.command == 'set-password':
         people.write('UPDATE users SET password_hash = ?, failed_sign_ins = 0, locked_until = NULL WHERE id = ?', (hash_password(ask_password()), user['id']))
         print('Done. Anyone signed in as them is signed out.')
-    elif args.command == 'reset-2fa':
-        people.write('UPDATE users SET totp_secret = NULL, totp_last_step = NULL WHERE id = ?', (user['id'],))
-        print('Done. They set up a new code at their next sign-in (after their password).')
     elif args.command == 'unlock':
         people.write('UPDATE users SET failed_sign_ins = 0, locked_until = NULL WHERE id = ?', (user['id'],))
         print('Done.')

@@ -53,7 +53,7 @@ SQLite has no per-row permissions, so the app enforces it:
 
 **`users`**: one row per person.
 `id` (GUID, key) · `name` (locked) · `email` (unique) · `role` (`admin` | `user`) · `status` (`pending` | `approved` |
-`rejected` | `removed`) · `password_hash` (scrypt) · `totp_secret` (null until set up) · `totp_last_step` · `key_hash`
+`rejected` | `removed`) · `password_hash` (scrypt) · `totp_secret` · `totp_last_step` (both unused: sign-in is email and password) · `key_hash`
 (SHA-256 of the key) · `key_created_at` · `created_at` · `decided_at` · `decided_by` · `decision_note` · `last_seen_at` ·
 `last_seen_ip` · `failed_sign_ins` · `locked_until` · `ai_token_limit` (null = none) · `ai_cost_limit_usd` (null = none) ·
 `ai_tokens_used` · `ai_cost_usd` (running totals, kept equal to `ai_usage`) · `price_per_usd` (what the owner charges per
@@ -161,7 +161,7 @@ Only test data and other ports (5975, 5082 and up). Never the live app on 5070/4
 3. **Static check:** every SQL string naming a per-person table includes `user_id`.
 4. **Two-person test:** two test users, each with jobs, searches, queue, answers, files, applications; every endpoint of
    the server and dashboard answers only with that person's rows; ids of the other person's rows give 404.
-5. **Sign-in and approval:** request, pending can't sign in, approve, first sign-in sets up the code, reject, remove
+5. **Sign-in and approval:** request, pending can't sign in, approve, reject, remove
    (key and sessions stop at once); every attempt lands in `user_sign_ins`.
 6. **Locked name:** a person can't change it by API, dashboard or bank import; the admin can.
 7. **AI limits and billing:** a call over the limit is refused before it is made; `ai_usage`, `users` totals and

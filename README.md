@@ -57,7 +57,7 @@ The dashboard then lists what's still missing at the top:
 - **Moving from a Mac:** copy `private/` and `data/` with the app closed, but not `data/chrome-profile` or `data/accounts-profile`. Chrome's saved sign-ins only work on the system that made them, so sign in again (LinkedIn, MyGreenhouse) on the new machine. Run only one copy of the app at a time, or the two databases drift apart.
 - **Keep it private:** the database holds site passwords and `private/` holds your API key. The app only listens on the machine itself; keep ports 5070 and 4173 closed to the internet, and allow Remote Desktop only from your own address.
 - **Several people:** one Job Apply serves everyone, each with their own jobs, searches, queue, answers, files and AI use, in the one database (`docs/multi-user.md`). People ask for access on the gateway's Request access page, the admin approves them on its Admin page, and each person's Account page gives them their key for the extension and takes their uploads. Their files go in `data/users/<id>/`. Everyone uses the owner's Anthropic key; each person's AI use is recorded and capped, and billed monthly.
-- **From a phone or another computer:** the sign-in gateway in `gateway/` puts the dashboard behind HTTPS, a password and an authenticator code. See `gateway/README.md`.
+- **From a phone or another computer:** the sign-in gateway in `gateway/` puts the dashboard behind HTTPS and a password. See `gateway/README.md`.
 - **Moving an existing database to several people** (once, with a backup): `python -m server.multi_user_migrate --db data/jobs.db --admin-name "Your Name" --admin-email you@example.com`. The app refuses to start on the old one-person database until then.
 
 ## Setting up for a new person

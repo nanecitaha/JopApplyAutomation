@@ -1,7 +1,7 @@
 # Sign-in gateway
 
 The front door for everyone who uses this Job Apply (docs/multi-user.md). People ask for access, the admin approves
-them, and then each one signs in with their email, password and a code from an authenticator app, and reaches their
+them, and then each one signs in with their email and password, and reaches their
 own dashboard. Nobody but the admin signs in to the machine itself.
 
 ```
@@ -16,7 +16,7 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 
 - **Request access** (`/_gw/request`): name, email and a password. The request waits; nothing opens until it is approved.
   It says what is recorded about each person.
-- **Sign in** (`/_gw/login`): email, password and code. The first time, after the password, it sets up the code.
+- **Sign in** (`/_gw/login`): email and password.
 - **Account** (`/_gw/account`): whether you are approved; **Make my key** / **Make a new key** for the extension (shown
   once: only its fingerprint is kept, and a new one stops the old one); uploads (resume template, backup resume,
   experience.json, answer style, an answer bank export); this month's AI use and your limit.
@@ -26,23 +26,23 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 
 ## How it keeps people apart
 
-- **Everyone is in the users table** of the app's one database. Passwords are scrypt hashes; codes are standard 6-digit
-  authenticator codes (TOTP), each usable once; a key is kept only as its SHA-256.
+- **Everyone is in the users table** of the app's one database. Passwords are scrypt hashes and need 12 characters with
+  upper and lower case, a number and a special character; a key is kept only as its SHA-256.
 - **The dashboard trusts only the gateway's secret** (`private/gateway-secret`, made on first start) to say who a request
   is for, never a cookie or anything the browser sent.
 - **Wrong tries:** 5 in a row lock the account for 15 minutes. 20 from one address in 15 minutes block that address (access
   requests count too).
-- **Sessions** end after 8 hours without use, after 7 days in any case, and at once when the password, code or status
+- **Sessions** end after 8 hours without use, after 7 days in any case, and at once when the password or status
   changes (approved, removed). Every sign-in attempt and how each session ended is in `user_sign_ins`.
 - **Changes** (anything but viewing) must come from the gateway's own page (Origin check) and carry the page's own form
   value, so another site can't press buttons for you.
-- The log has one line per request: time, address, email, method, path and status. It never has passwords, codes, keys or
+- The log has one line per request: time, address, email, method, path and status. It never has passwords, keys or
   query strings.
 
 ## Setting it up
 
 1. **The database:** move it to the several-people shape once (README, "Moving an existing database").
-2. **Your password:** `python gateway/gateway.py set-password you@example.com`. Your code is set up at your first sign-in.
+2. **Your password:** `python gateway/gateway.py set-password you@example.com`.
 3. **A name for the machine:** a DNS name, like `jobs.example.com`, pointing at this machine's address.
 4. **The gateway:** `python gateway/gateway.py serve --public-origin https://jobs.example.com`.
 5. **HTTPS:** install Caddy, copy `Caddyfile.example` to `Caddyfile` with your name in it, and run `caddy run --config Caddyfile`.
@@ -66,7 +66,6 @@ IIS runs the gateway itself through the ASP.NET Core Module (out of process): it
    startup, writing `renew.log` next to the Posh-ACME data.
 4. **Firewall:** 443 and 80 only, as above.
 
-**Managing people from the command line:** `list`, `set-password EMAIL`, `reset-2fa EMAIL` (lost phone: they set up a
-new code at their next sign-in), `unlock EMAIL`.
+**Managing people from the command line:** `list`, `set-password EMAIL`, `unlock EMAIL`.
 
 **Tests:** `python -m unittest gateway.test_gateway` uses a test database, test people and a stand-in dashboard only.
