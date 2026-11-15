@@ -48,7 +48,7 @@ The dashboard then lists what's still missing at the top:
 
 **Location on the resume:** put `{{LOCATION}}` in `Template.docx` where your city goes, in the font you want. A job you'd work in person, hybrid or on-site, gets its own city there, like `Arlington, VA`. A remote-only job gets your `home_location`. If a job offers remote and in-person, the in-person city wins. Anything unclear, such as "Chicago Office" or a location with no city, gets your `home_location`. The panel shows which location each resume used. The form's location questions, like "Location (City)", get the same city, and the AI is told to use it too. That city is never saved to your answer bank, so your home stays your answer for every other job.
 
-**The extension is one step you do yourself, once.** Chrome doesn't let programs install an unpacked extension. The first start opens `chrome://extensions` and shows the folder: turn on Developer mode, click **Load unpacked**, and choose `filler`. Chrome remembers it. The dashboard's setup list clears this item once the side panel has been opened.
+**The extension is one step you do yourself, once.** Chrome doesn't let programs install an unpacked extension. The first start opens `chrome://extensions` and shows the folder: turn on Developer mode, click **Load unpacked**, and choose `filler`. Chrome remembers it. Then open the side panel's Settings and paste the text in `private/access-key` (made on the first start) into **Access key**: the server refuses the extension without it. The dashboard's setup list clears this item once the side panel has been opened.
 
 ## On Windows (including a Windows VPS)
 
@@ -56,6 +56,8 @@ The dashboard then lists what's still missing at the top:
 - **Daily search:** `node src/cli.js schedule on` (in `finder/`) or the dashboard's switch uses Windows Task Scheduler. The task runs while you're signed in to Windows. On a VPS, close the Remote Desktop window to disconnect; don't sign out, or Chrome, running batches and the daily task stop.
 - **Moving from a Mac:** copy `private/` and `data/` with the app closed, but not `data/chrome-profile` or `data/accounts-profile`. Chrome's saved sign-ins only work on the system that made them, so sign in again (LinkedIn, MyGreenhouse) on the new machine. Run only one copy of the app at a time, or the two databases drift apart.
 - **Keep it private:** the database holds site passwords and `private/` holds your API key. The app only listens on the machine itself; keep ports 5070 and 4173 closed to the internet, and allow Remote Desktop only from your own address.
+- **Several people on one machine:** each person gets their own Windows account and their own copy, with its own `private/`, `data/` and ports (`"ports": {"server": 5071, "dashboard": 4174}` in that copy's `private/config.json`). `windows/new-user.ps1` sets one up. Every copy has its own access key, so nobody can use another person's ports. Windows Server allows two Remote Desktop sessions at once without extra licenses.
+- **From a phone or another computer:** the sign-in gateway in `gateway/` puts each person's dashboard behind HTTPS, a password and an authenticator code. See `gateway/README.md`.
 
 ## Setting up for a new person
 
@@ -69,7 +71,7 @@ Each person's answers differ, so nothing carries over. **Whoever sets this up, i
 
 ## Running
 
-**Start:** double-click **Job Apply**. It starts the server and dashboard, opens the dashboard, and restarts anything that crashes. If something keeps crashing, it stops trying and the dashboard shows that. Keep its window open.
+**Start:** double-click **Job Apply**. It starts the server and dashboard, opens the dashboard signed in, and restarts anything that crashes. The dashboard only opens this way (or through the gateway): a bookmark of it says to open Job Apply. If something keeps crashing, it stops trying and the dashboard shows that. Keep its window open.
 
 **Close:** use one of these. Each one also stops anything the app started, such as a running search:
 - **Close app** at the top of the dashboard

@@ -1,0 +1,14 @@
+# HTTPS in front of the Job Apply gateway. Copy to Caddyfile, put your own address in place of jobs.example.com
+# (a DNS name pointing at this machine), and run: caddy run --config Caddyfile
+# Caddy gets and renews the certificate itself; it needs ports 80 and 443 open to the internet for that.
+# Only 443 (and 80, which just redirects) is opened. 5070, 4173 and the gateway's own port stay on 127.0.0.1.
+jobs.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8470 {
+		# The gateway reads the visitor's address from here for its sign-in limits.
+		header_up X-Forwarded-For {remote_host}
+	}
+	log {
+		output file caddy-access.log
+	}
+}

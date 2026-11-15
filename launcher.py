@@ -448,6 +448,17 @@ def prepare(args, status_path, dialog):
     return True
 
 
+def copy_ports(config_path, server_port=None, dashboard_port=None):
+    """Each copy on a shared machine needs its own ports: "ports": {"server": 5071, "dashboard": 4174} in its config."""
+    try:
+        with open(config_path, encoding='utf-8') as f:
+            ports = json.load(f).get('ports') or {}
+    except (OSError, ValueError, AttributeError):
+        ports = {}
+    pick = lambda given, saved, default: int(given or (saved if isinstance(saved, int) and 1024 <= saved <= 65535 else default))
+    return pick(server_port, ports.get('server'), 5070), pick(dashboard_port, ports.get('dashboard'), 4173)
+
+
 def dashboard_link(url, config_path):
     """A one-time sign-in link to the dashboard, or the plain address if this copy has no key yet."""
     key = access_key.load(config_path)
@@ -458,11 +469,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Start, watch and close Job Apply.')
     parser.add_argument('--stop', action='store_true', help='close the running app')
     parser.add_argument('--no-browser', action='store_true', help="don't open anything or show dialogs")
-    parser.add_argument('--server-port', type=int, default=5070)
-    parser.add_argument('--dashboard-port', type=int, default=4173)
+    parser.add_argument('--server-port', type=int, help='default: "ports" in the config, else 5070')
+    parser.add_argument('--dashboard-port', type=int, help='default: "ports" in the config, else 4173')
     parser.add_argument('--data-dir', default=os.path.join(ROOT, 'data'))
     parser.add_argument('--config', default=os.path.join(ROOT, 'private', 'config.json'))
     args = parser.parse_args(argv)
+    args.server_port, args.dashboard_port = copy_ports(args.config, args.server_port, args.dashboard_port)
     dialog = not args.no_browser
 
     data_dir = os.path.abspath(args.data_dir)

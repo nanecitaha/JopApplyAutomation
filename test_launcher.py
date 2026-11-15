@@ -270,5 +270,32 @@ class Checks(Base):
         self.assertEqual(launcher.wait_for_ports([], timeout=0), [])
 
 
+
+class CopiesOnOneMachine(Base):
+    def config(self, data):
+        path = os.path.join(self.dir, 'config.json')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(data if isinstance(data, str) else __import__('json').dumps(data))
+        return path
+
+    def test_each_copy_takes_its_ports_from_its_config(self):
+        self.assertEqual(launcher.copy_ports(self.config({'ports': {'server': 5071, 'dashboard': 4174}})), (5071, 4174))
+        self.assertEqual(launcher.copy_ports(self.config({})), (5070, 4173))
+        self.assertEqual(launcher.copy_ports(self.config({'ports': {'server': 'x', 'dashboard': 80}})), (5070, 4173))
+        self.assertEqual(launcher.copy_ports(self.config('not json')), (5070, 4173))
+        self.assertEqual(launcher.copy_ports(os.path.join(self.dir, 'missing.json')), (5070, 4173))
+        self.assertEqual(launcher.copy_ports(self.config({'ports': {'server': 5071}}), 5975, 5080), (5975, 5080))
+
+    def test_the_dashboard_opens_signed_in_once_the_copy_has_a_key(self):
+        config = self.config({})
+        with mock.patch.dict(os.environ, {'JOB_APPLY_KEY': ''}):
+            self.assertEqual(launcher.dashboard_link('http://127.0.0.1:4174/', config), 'http://127.0.0.1:4174/')
+            key = launcher.access_key.load(config, create=True)
+            link = launcher.dashboard_link('http://127.0.0.1:4174/', config)
+        self.assertTrue(link.startswith('http://127.0.0.1:4174/open?t='))
+        self.assertNotIn(key, link)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, 'access-key')))
+
+
 if __name__ == '__main__':
     unittest.main()
