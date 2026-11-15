@@ -34,7 +34,13 @@ browser.
   `key = HMAC-SHA256(gateway secret, "extension-key:" + user id + ":" + key_salt)`. The database keeps only the salt
   and the key's SHA-256 fingerprint (`users.key_hash`, as today), so a copy of the database alone gives no keys.
   Making a new key = a new salt.
-- **Removing someone** ends their key, as today.
+- **Admins keep the server's own key** (`private/access-key`), which the VPS's own fillers and tools already use, so
+  it is never replaced from the Admin page. An admin's own download (step 3) carries that key.
+- **Removing someone** ends their key and every Chrome they signed in on, as today.
+- **Built (step 1)**: keys at approval and at gateway start (`ensure_keys`), Show key and New key on the Admin page,
+  `POST /ext/sign-in` (the one-time sign-in; JSON `email`, `password`, `device`, `version`, key in
+  `X-Job-Apply-Key`), and the Chromes list with Remove on the Account page. `--extension-id` limits `/ext/` to
+  Smart Filler's fixed id once it exists.
 - Keys made before this change stop working once a person's new key is made; at the switch every approved person gets
   one.
 

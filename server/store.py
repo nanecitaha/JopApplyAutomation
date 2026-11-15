@@ -86,6 +86,23 @@ def migrate(conn):
             conn.executescript(f.read())
     conn.commit()
     allow_cover_letter_files(conn)
+    add_columns(conn)
+
+
+# Columns added to tables after they were first made (CREATE TABLE IF NOT EXISTS doesn't add them to an old database).
+ADDED_COLUMNS = (
+    ('users', 'key_salt', 'TEXT'),           # Smart Filler keys (docs/phase-2-extension.md)
+    ('user_devices', 'signed_in_at', 'TEXT'),
+    ('user_devices', 'removed_at', 'TEXT'),
+)
+
+
+def add_columns(conn):
+    for table, column, kind in ADDED_COLUMNS:
+        have = {r[1] for r in conn.execute(f'PRAGMA table_info({table})')}
+        if column not in have:
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
+    conn.commit()
 
 
 def allow_cover_letter_files(conn):

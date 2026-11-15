@@ -74,9 +74,9 @@ class Browser:
     def __init__(self, port, ip='203.0.113.7'):
         self.port, self.ip, self.cookies = port, ip, {}
 
-    def request(self, method, path, form=None, origin=ORIGIN, raw=None, content_type=None, accept='text/html', host=None):
+    def request(self, method, path, form=None, origin=ORIGIN, raw=None, content_type=None, accept='text/html', host=None, extra=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
-        headers = {'Accept': accept, 'X-Forwarded-For': self.ip, 'User-Agent': 'TestBrowser/1'}
+        headers = {'Accept': accept, 'X-Forwarded-For': self.ip, 'User-Agent': 'TestBrowser/1', **(extra or {})}
         if host:
             headers['Host'] = host
         if self.cookies:
@@ -280,20 +280,19 @@ class SignIn(Base):
         a = self.approve(user['id'])
         self.finish_start(user['id'])
         self.first_sign_in(b, 'new@example.test')
-        b.post('/gateway/account/key', {'csrf': b.csrf('/gateway/account')})
-        self.assertIsNotNone(self.people.by_id(user['id'])['key_hash'])
+        self.assertIsNotNone(self.people.by_id(user['id'])['key_hash'])  # made at approval
         a.post('/gateway/admin/remove', {'csrf': a.csrf('/gateway/admin'), 'id': user['id']})
         self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 401)
         removed = self.people.by_id(user['id'])
-        self.assertEqual((removed['status'], removed['key_hash']), ('removed', None))
+        self.assertEqual((removed['status'], removed['key_hash'], removed['key_salt']), ('removed', None, None))
         self.assertEqual(self.people.one('SELECT end_reason FROM user_sign_ins WHERE user_id = ? AND result = ? ORDER BY id DESC', (user['id'], 'ok'))['end_reason'], 'removed')
         status, text, _ = self.sign_in(Browser(self.port), 'new@example.test', NEW_PASSWORD)
         self.assertIn('removed', text)
 
     def test_changes_need_the_page_own_origin_and_its_form_value(self):
         a = self.admin()
-        self.assertEqual(a.post('/gateway/account/key', {'csrf': a.csrf('/gateway/account')}, origin='https://evil.test')[0], 403)
-        self.assertEqual(a.post('/gateway/account/key', {'csrf': 'forged'})[0], 403)
+        self.assertEqual(a.post('/gateway/account/device/remove', {'csrf': a.csrf('/gateway/account'), 'id': '1'}, origin='https://evil.test')[0], 403)
+        self.assertEqual(a.post('/gateway/account/device/remove', {'csrf': 'forged', 'id': '1'})[0], 403)
         self.assertEqual(a.post('/api/run', {'task': 'x'}, origin=None)[0], 403)
         self.assertIsNone(self.people.by_id(self.admin_id)['key_hash'])
 
@@ -316,26 +315,142 @@ class SignIn(Base):
         self.assertEqual(gw.Gateway(self.people, ORIGIN, SECRET, redirect_hosts=['jobs.test:443', '192.0.2.10']).redirect_hosts, {'192.0.2.10'})
 
     def test_the_log_never_has_passwords_or_keys(self):
-        b = Browser(self.port)
-        self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD)
-        _, text, _ = b.post('/gateway/account/key', {'csrf': b.csrf('/gateway/account')})
+        b, user = self.ask_for_access()
+        a = self.approve(user['id'])
+        _, text, _ = a.post('/gateway/admin/key/show', {'csrf': a.csrf('/gateway/admin'), 'id': user['id']})
         key = re.search(r'<p class="key">([^<]+)</p>', text).group(1)
-        b.get('/api/jobs?secret=query-text', accept='application/json')
+        self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD)[0], 200)
+        a.get('/api/jobs?secret=query-text', accept='application/json')
         log = '\n'.join(self.logged)
-        for secret in (ADMIN_PASSWORD, key, 'query-text', SECRET):
+        for secret in (ADMIN_PASSWORD, NEW_PASSWORD, key, 'query-text', SECRET):
             self.assertNotIn(secret, log)
 
 
+DEVICE = 'chrome-device-0001'
+
+
+def ext_sign_in(browser, key, email, password, device=DEVICE, origin='chrome-extension://abcdefghijklmnop'):
+    """Smart Filler's one-time sign-in, as the extension sends it: JSON, its key in a header, no cookie."""
+    body = json.dumps({'email': email, 'password': password, 'device': device, 'version': '3.0.0'}).encode()
+    status, text, headers = browser.request('POST', '/ext/sign-in', raw=body, content_type='application/json', origin=origin,
+                                            accept='application/json', extra={'X-Job-Apply-Key': key} if key else None)
+    return status, json.loads(text), headers
+
+
+class SmartFillerKeys(Base):
+    def person_with_key(self):
+        b, user = self.ask_for_access()
+        a = self.approve(user['id'])
+        user = self.people.by_id(user['id'])
+        return b, a, user, gw.extension_key(SECRET, user['id'], user['key_salt'])
+
+    def test_approval_makes_a_key_the_person_never_sees_and_admins_can_show(self):
+        b, a, user, key = self.person_with_key()
+        self.assertEqual(user['key_hash'], gw.fingerprint(key))
+        self.assertNotIn(key, open(self.db_path, 'rb').read().decode('latin-1'))  # only the salt and the fingerprint
+        self.finish_start(user['id'])
+        self.first_sign_in(b, 'new@example.test')
+        account = b.get('/gateway/account')[1]
+        self.assertNotIn(key, account)
+        self.assertIn('nothing to copy or paste', account)
+        # Only admins reach Show key, and it shows the same key the download will carry.
+        self.assertEqual(b.post('/gateway/admin/key/show', {'csrf': b.csrf('/gateway/account'), 'id': user['id']})[0], 404)
+        status, text, headers = a.post('/gateway/admin/key/show', {'csrf': a.csrf('/gateway/admin'), 'id': user['id']})
+        self.assertEqual((status, re.search(r'<p class="key">([^<]+)</p>', text).group(1)), (200, key))
+        self.assertEqual(headers.get('Cache-Control'), 'no-store')
+        self.assertNotIn(key, a.get('/gateway/admin')[1])  # only on the page that asked for it
+        # Admins keep the server's own key: no Show key or new key for them.
+        status, text, _ = a.post('/gateway/admin/key/show', {'csrf': a.csrf('/gateway/admin'), 'id': self.admin_id})
+        self.assertEqual(status, 400)
+        self.assertEqual(a.post('/gateway/admin/key/new', {'csrf': a.csrf('/gateway/admin'), 'id': self.admin_id})[0], 400)
+        self.assertIsNone(self.people.by_id(self.admin_id)['key_hash'])
+
+    def test_a_chrome_signs_in_once_with_the_key_and_the_same_person_password(self):
+        b, a, user, key = self.person_with_key()
+        self.assertFalse(self.people.device_allowed(user['id'], DEVICE))
+        browser = Browser(self.port, ip='198.51.100.20')
+        # Wrong key, no Chrome id, a web page's Origin: all refused, nothing allowed.
+        self.assertEqual(ext_sign_in(browser, 'not-a-key', 'new@example.test', NEW_PASSWORD)[0], 401)
+        self.assertEqual(ext_sign_in(browser, key, 'new@example.test', NEW_PASSWORD, device='')[0], 400)
+        self.assertEqual(ext_sign_in(browser, key, 'new@example.test', NEW_PASSWORD, origin='https://evil.test')[0], 403)
+        # The admin's right password with this person's key is a wrong password, and locks nobody.
+        status, body, _ = ext_sign_in(browser, key, ADMIN_EMAIL, ADMIN_PASSWORD)
+        self.assertEqual((status, body['message']), (401, 'That email or password is not right.'))
+        self.assertEqual(self.people.by_id(self.admin_id)['failed_sign_ins'], 0)
+        status, _, _ = ext_sign_in(browser, key, 'new@example.test', 'Wrong-password-123')
+        self.assertEqual((status, self.people.by_id(user['id'])['failed_sign_ins']), (401, 1))
+        self.assertFalse(self.people.device_allowed(user['id'], DEVICE))
+        # Right: this Chrome is allowed from now on, with no session or cookie.
+        status, body, headers = ext_sign_in(browser, key, 'new@example.test', NEW_PASSWORD)
+        self.assertEqual((status, body), (200, {'ok': True, 'name': 'New Person'}))
+        self.assertNotIn('Set-Cookie', headers)
+        self.assertTrue(self.people.device_allowed(user['id'], DEVICE))
+        self.assertFalse(self.people.device_allowed(user['id'], 'another-chrome-01'))
+        row = self.people.one("SELECT via, result FROM user_sign_ins WHERE user_id = ? ORDER BY id DESC", (user['id'],))
+        self.assertEqual(tuple(row), ('extension', 'ok'))
+        self.assertEqual(self.people.by_id(user['id'])['failed_sign_ins'], 0)
+        # Wrong tries lock the account the same way as the website's sign-in.
+        for _ in range(gw.MAX_FAILS):
+            ext_sign_in(browser, key, 'new@example.test', 'Wrong-password-123', device='another-chrome-01')
+        status, body, _ = ext_sign_in(browser, key, 'new@example.test', NEW_PASSWORD, device='another-chrome-01')
+        self.assertEqual(status, 401)
+        self.assertIn('locked', body['message'])
+
+    def test_only_smart_filler_own_id_when_it_is_set(self):
+        b, a, user, key = self.person_with_key()
+        self.gateway.extension_id = 'ourfixedextensionid'
+        self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD, origin='chrome-extension://otherextension')[0], 403)
+        self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD, origin='chrome-extension://ourfixedextensionid')[0], 200)
+        self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD, origin=None)[0], 200)
+        status, body, _ = Browser(self.port).request('GET', '/ext/nothing-here', origin=None, accept='application/json')
+        self.assertEqual(status, 404)
+
+    def test_a_new_key_stops_the_old_one_and_every_chrome_signs_in_again(self):
+        b, a, user, key = self.person_with_key()
+        ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD)
+        self.assertTrue(self.people.device_allowed(user['id'], DEVICE))
+        status, text, _ = a.post('/gateway/admin/key/new', {'csrf': a.csrf('/gateway/admin'), 'id': user['id']})
+        self.assertEqual(status, 200, text)
+        self.assertIsNone(self.people.by_key(key))
+        self.assertFalse(self.people.device_allowed(user['id'], DEVICE))
+        fresh = self.people.by_id(user['id'])
+        new_key = gw.extension_key(SECRET, user['id'], fresh['key_salt'])
+        self.assertNotEqual(new_key, key)
+        self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD)[0], 401)
+        self.assertEqual(ext_sign_in(Browser(self.port), new_key, 'new@example.test', NEW_PASSWORD)[0], 200)
+
+    def test_a_person_removes_a_chrome_and_it_has_to_sign_in_again(self):
+        b, a, user, key = self.person_with_key()
+        ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD)
+        self.finish_start(user['id'])
+        self.first_sign_in(b, 'new@example.test')
+        self.assertIn('TestBrowser/1', b.get('/gateway/account')[1])
+        row = self.people.devices(user['id'])[0]
+        # Someone else's Chrome can't be removed by its id.
+        other, other_user = self.ask_for_access('Other Person', 'other@example.test')
+        self.approve(other_user['id'])
+        self.finish_start(other_user['id'])
+        self.first_sign_in(other, 'other@example.test')
+        self.assertEqual(other.post('/gateway/account/device/remove', {'csrf': other.csrf('/gateway/account'), 'id': str(row['id'])})[0], 400)
+        self.assertTrue(self.people.device_allowed(user['id'], DEVICE))
+        status, text, _ = b.post('/gateway/account/device/remove', {'csrf': b.csrf('/gateway/account'), 'id': str(row['id'])})
+        self.assertEqual(status, 200, text)
+        self.assertFalse(self.people.device_allowed(user['id'], DEVICE))
+        self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD)[0], 200)  # signs in again
+
+    def test_at_start_every_approved_person_has_a_key_that_matches_the_secret(self):
+        b, user = self.ask_for_access()
+        self.people.write("UPDATE users SET status = 'approved' WHERE id = ?", (user['id'],))  # approved before keys existed
+        self.assertEqual(self.people.ensure_keys(SECRET), 1)
+        salt = self.people.by_id(user['id'])['key_salt']
+        self.assertEqual(self.people.by_id(user['id'])['key_hash'], gw.fingerprint(gw.extension_key(SECRET, user['id'], salt)))
+        self.assertEqual(self.people.ensure_keys(SECRET), 0)
+        self.assertEqual(self.people.ensure_keys('a-new-gateway-secret'), 1)  # a new secret: the fingerprint follows
+        self.assertEqual(self.people.by_id(user['id'])['key_salt'], salt)
+        self.assertIsNone(self.people.by_id(self.admin_id)['key_salt'])  # never the admin
+
+
 class KeysUploadsAndBilling(Base):
-    def test_the_key_is_shown_once_and_only_its_fingerprint_is_kept(self):
-        a = self.admin()
-        _, text, _ = a.post('/gateway/account/key', {'csrf': a.csrf('/gateway/account')})
-        key = re.search(r'<p class="key">([^<]+)</p>', text).group(1)
-        self.assertEqual(self.people.by_id(self.admin_id)['key_hash'], gw.fingerprint(key))
-        self.assertNotIn(key, a.get('/gateway/account')[1])
-        self.assertNotIn(key, open(self.db_path, 'rb').read().decode('latin-1'))
-        a.post('/gateway/account/key', {'csrf': a.csrf('/gateway/account')})
-        self.assertNotEqual(self.people.by_id(self.admin_id)['key_hash'], gw.fingerprint(key))  # the old one stopped
 
     def upload(self, browser, kind, name, data, path='/gateway/account/upload'):
         csrf = browser.csrf('/gateway/start' if path.startswith('/gateway/start') else '/gateway/account')
@@ -439,9 +554,6 @@ class GettingStartedAndMessages(Base):
         b, user = self.newcomer()
         self.assertEqual(b.get('/')[2].get('Location'), '/gateway/start')
         self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 403)
-        b.post('/gateway/account/key', {'csrf': b.csrf('/gateway/account')})
-        self.assertIsNone(self.people.by_id(user['id'])['key_hash'])
-        self.assertIn('Finish <a href="/gateway/start">Getting started</a> first', b.get('/gateway/account')[1])
         self.assertEqual(self.dashboard.seen, [])
         a = self.admin()
         self.assertEqual(a.get('/api/jobs', accept='application/json')[0], 200)

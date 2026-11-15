@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   totp_last_step INTEGER,                    -- the last code step used, so each code works once
   key_hash TEXT UNIQUE,                      -- null until approved
   key_created_at TEXT,
+  key_salt TEXT,                             -- the key is HMAC(gateway secret, id + salt); never stored. Admins: null
   created_at TEXT NOT NULL,
   decided_at TEXT,
   decided_by TEXT REFERENCES users (id),
@@ -71,6 +72,8 @@ CREATE TABLE IF NOT EXISTS user_devices (
   extension_version TEXT,
   browser TEXT,
   system TEXT,
+  signed_in_at TEXT,                         -- Smart Filler's one-time sign-in on this Chrome (null: not yet, or a new key since)
+  removed_at TEXT,                           -- the person or the admin removed this Chrome
   UNIQUE (user_id, device)
 );
 

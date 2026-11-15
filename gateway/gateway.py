@@ -3,8 +3,8 @@
 
 People ask for access on its Request access page; the admin approves them on its Admin page; then they sign in with
 their email and password, and reach their own dashboard. Their Account page shows
-their status, makes their key for the extension (shown once: only its fingerprint is kept), takes their uploads, and
-shows their AI use. Everyone is in the one database's users table; every sign-in attempt is in user_sign_ins.
+their status and the Chromes their Smart Filler signed in on, takes their uploads, and shows their AI use. Their key
+for Smart Filler is made when they're approved, never shown to them, and shown to admins (docs/phase-2-extension.md). Everyone is in the one database's users table; every sign-in attempt is in user_sign_ins.
 
 It passes a signed-in person's requests to the dashboard on 127.0.0.1, naming them with its own secret
 (private/gateway-secret), never with a cookie or anything the browser sent. It listens on 127.0.0.1 only. HTTPS comes
@@ -119,6 +119,16 @@ def fingerprint(value):
     return hashlib.sha256(str(value).encode()).hexdigest()
 
 
+def extension_key(secret, user_id, salt):
+    """A person's key for Smart Filler (docs/phase-2-extension.md, section 1). Never stored: worked out from the
+    gateway's secret and the person's key_salt, so the database alone gives no keys. A new salt is a new key."""
+    digest = hmac.new(secret.encode(), f'extension-key:{user_id}:{salt}'.encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip('=')
+
+
+DEVICE = re.compile(r'^[A-Za-z0-9_-]{8,64}$')
+
+
 # ---------- the people (users table) ----------
 
 class People:
@@ -193,8 +203,9 @@ class People:
         self.write('INSERT INTO user_activity (user_id, at, action, target, detail, ip, via) VALUES (?, ?, ?, ?, ?, ?, ?)',
                    (user_id, now_iso(self.clock()), action, target, json.dumps(detail)[:2000] if detail is not None else None, ip, via))
 
-    def decide(self, user_id, by, approve, note=None, ip=None):
-        """Approves (folder made, name locked into their answer bank) or rejects a pending person."""
+    def decide(self, user_id, by, approve, note=None, ip=None, key_secret=None):
+        """Approves (folder made, name locked into their answer bank, their Smart Filler key made when the gateway's
+        secret is given) or rejects a pending person."""
         user = self.by_id(user_id)
         if not user or user['status'] != 'pending':
             raise ValueError('That request is not waiting any more.')
@@ -215,6 +226,8 @@ class People:
                 self.conn.execute("UPDATE users SET status = 'approved', decided_at = ?, decided_by = ?, decision_note = ? WHERE id = ?",
                                   (stamp, by, note, user_id))
                 self.conn.commit()
+            if key_secret:
+                self.make_key(user_id, key_secret, by, ip)
         else:
             self.write("UPDATE users SET status = 'rejected', decided_at = ?, decided_by = ?, decision_note = ? WHERE id = ?",
                        (stamp, by, note, user_id))
@@ -225,8 +238,12 @@ class People:
         user = self.by_id(user_id)
         if not user or user['role'] == 'admin':
             raise ValueError('That person can not be removed here.')
-        self.write("UPDATE users SET status = 'removed', key_hash = NULL, decided_at = ?, decided_by = ? WHERE id = ?",
-                   (now_iso(self.clock()), by, user_id))
+        stamp = now_iso(self.clock())
+        with self.lock:
+            self.conn.execute("UPDATE users SET status = 'removed', key_hash = NULL, key_salt = NULL, decided_at = ?, decided_by = ? WHERE id = ?",
+                              (stamp, by, user_id))
+            self.conn.execute('UPDATE user_devices SET removed_at = ? WHERE user_id = ? AND removed_at IS NULL', (stamp, user_id))
+            self.conn.commit()
         self.activity(by, 'admin.remove', user_id, ip=ip)
 
     def rename(self, user_id, name, by, ip=None):
@@ -480,12 +497,72 @@ class People:
         self.write('UPDATE messages SET status = ? WHERE user_id = ?', (status, user_id))
         self.activity(by, f'admin.message.{status}', user_id, ip=ip)
 
-    def new_key(self, user_id, ip=None):
-        """A new key for the extension. Returned once, to show; only its fingerprint is kept. The old one stops working."""
-        key = secrets.token_urlsafe(32)
-        self.write('UPDATE users SET key_hash = ?, key_created_at = ? WHERE id = ?', (fingerprint(key), now_iso(self.clock()), user_id))
-        self.activity(user_id, 'key.new', ip=ip)
-        return key
+    # ----- Smart Filler keys and the Chromes that signed in with them (docs/phase-2-extension.md) -----
+
+    def make_key(self, user_id, secret, by=None, ip=None):
+        """A new Smart Filler key for a person who isn't an admin: a new salt, its fingerprint kept, the old key stopped,
+        and every Chrome has to sign in once again. Admins keep the server's own key (private/access-key), which the
+        VPS's own fillers use."""
+        user = self.by_id(user_id)
+        if not user or user['role'] == 'admin' or user['status'] != 'approved':
+            raise ValueError('Only an approved person who is not an admin gets a key here.')
+        salt = secrets.token_hex(16)
+        with self.lock:
+            self.conn.execute('UPDATE users SET key_salt = ?, key_hash = ?, key_created_at = ? WHERE id = ?',
+                              (salt, fingerprint(extension_key(secret, user_id, salt)), now_iso(self.clock()), user_id))
+            self.conn.execute('UPDATE user_devices SET signed_in_at = NULL WHERE user_id = ?', (user_id,))
+            self.conn.commit()
+        self.activity(user_id, 'key.new', detail={'by': by or user_id}, ip=ip)
+
+    def key_of(self, user, secret):
+        """The person's current key, to show an admin or to put in their download. None for admins and people without one."""
+        if not user or user['role'] == 'admin' or not user['key_salt']:
+            return None
+        return extension_key(secret, user['id'], user['key_salt'])
+
+    def ensure_keys(self, secret):
+        """At start: every approved person who isn't an admin has a key, and each fingerprint matches the gateway's
+        secret (a new secret means new keys). Returns how many were made or fixed."""
+        changed = 0
+        for u in self.all("SELECT * FROM users WHERE status = 'approved' AND role != 'admin'"):
+            if not u['key_salt']:
+                self.make_key(u['id'], secret, 'start')
+                changed += 1
+            elif u['key_hash'] != fingerprint(extension_key(secret, u['id'], u['key_salt'])):
+                self.write('UPDATE users SET key_hash = ? WHERE id = ?', (fingerprint(extension_key(secret, u['id'], u['key_salt'])), u['id']))
+                changed += 1
+        return changed
+
+    def by_key(self, key):
+        """The approved person whose key this is, or None."""
+        return self.one("SELECT * FROM users WHERE key_hash = ? AND status = 'approved'", (fingerprint(key),)) if key else None
+
+    def device_signed_in(self, user_id, device, ip, agent, version=None):
+        """This Chrome did its one-time sign-in: from now on its key alone is enough."""
+        stamp = now_iso(self.clock())
+        self.write("""INSERT INTO user_devices (user_id, device, first_seen_at, last_seen_at, last_ip, extension_version, browser, signed_in_at)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                      ON CONFLICT(user_id, device) DO UPDATE SET last_seen_at = excluded.last_seen_at, last_ip = excluded.last_ip,
+                        extension_version = COALESCE(excluded.extension_version, extension_version),
+                        browser = COALESCE(excluded.browser, browser), signed_in_at = excluded.signed_in_at, removed_at = NULL""",
+                   (user_id, device, stamp, stamp, ip, (version or '')[:20] or None, (agent or '')[:200] or None, stamp))
+        self.activity(user_id, 'extension.sign_in', device, ip=ip, via='extension')
+
+    def device_allowed(self, user_id, device):
+        """Whether this Chrome did its one-time sign-in since the key was made, and wasn't removed since."""
+        return bool(device) and bool(self.one('SELECT 1 FROM user_devices WHERE user_id = ? AND device = ? AND signed_in_at IS NOT NULL AND removed_at IS NULL',
+                                              (user_id, device)))
+
+    def devices(self, user_id):
+        return self.all('SELECT * FROM user_devices WHERE user_id = ? AND signed_in_at IS NOT NULL AND removed_at IS NULL ORDER BY last_seen_at DESC', (user_id,))
+
+    def remove_device(self, user_id, row_id, by, ip=None):
+        """One Chrome stops working until it signs in again."""
+        cur = self.write('UPDATE user_devices SET removed_at = ?, signed_in_at = NULL WHERE user_id = ? AND id = ? AND removed_at IS NULL',
+                         (now_iso(self.clock()), user_id, row_id))
+        if not cur.rowcount:
+            raise ValueError('That Chrome is not signed in.')
+        self.activity(by, 'extension.remove', str(row_id), ip=ip)
 
     def save_upload(self, user, kind, file_name, data, ip=None):
         """One upload into the person's folder (replacing the last of its kind). An answer bank export also fills their
@@ -541,10 +618,10 @@ class People:
         self.activity(user['id'], 'file.upload', kind, {'size': len(data)}, ip=ip)
         return note
 
-    def sign_in_row(self, user_id, name_tried, ip, agent, result, session=None):
+    def sign_in_row(self, user_id, name_tried, ip, agent, result, session=None, via='dashboard'):
         cur = self.write("""INSERT INTO user_sign_ins (user_id, name_tried, at, ip, user_agent, via, result, session_id, last_active_at)
-                            VALUES (?, ?, ?, ?, ?, 'dashboard', ?, ?, ?)""",
-                         (user_id, (name_tried or '')[:200], now_iso(self.clock()), ip, (agent or '')[:300], result,
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                         (user_id, (name_tried or '')[:200], now_iso(self.clock()), ip, (agent or '')[:300], via, result,
                           fingerprint(session)[:32] if session else None, now_iso(self.clock()) if session else None))
         return cur.lastrowid
 
@@ -675,20 +752,20 @@ def dollars(v):
     return f'-${-v:,.2f}' if v < -0.005 else f'${max(v, 0):,.2f}'
 
 
-def account_page(people, user, csrf, message='', ok=False, new_key=None):
+def account_page(people, user, csrf, message='', ok=False):
     status = {'pending': 'Waiting for the admin to approve your request.', 'approved': 'Approved.',
               'rejected': 'Your request was not approved.', 'removed': 'Your access was removed.'}[user['status']]
     parts = [message_html(message, ok), f'<p>{esc(user["name"])} &middot; {esc(user["email"])}</p><p><b>{esc(status)}</b></p>']
     if user['status'] == 'approved':
-        if new_key:
-            parts.append(f'<p class="ok">Your new key. Copy it now: it is shown only this once.</p><p class="key">{esc(new_key)}</p>'
-                         '<p class="note">In the Job Apply extension: Settings, Access key. Any key made before stops working.</p>')
-        if people.start_state(user) != 'done':
-            parts.append('<h2>Key for the extension</h2><p>Finish <a href="/gateway/start">Getting started</a> first.</p>')
-        else:
-            made = f'Your key was made {esc((user["key_created_at"] or "")[:16].replace("T", " "))} UTC.' if user['key_hash'] else 'You have no key yet.'
-            parts.append(f'''<h2>Key for the extension</h2><p>{made}</p><form method="post" action="/gateway/account/key">
-<input type="hidden" name="csrf" value="{esc(csrf)}"><button>{"Make a new key" if user["key_hash"] else "Make my key"}</button></form>''')
+        # The key itself is never shown here: it goes into the person's Smart Filler download (docs/phase-2-extension.md).
+        devices = people.devices(user['id'])
+        hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+        rows = ''.join(f'''<tr><td>{esc((d["browser"] or "Chrome")[:80])}</td><td>{when(d["signed_in_at"])}</td><td>{when(d["last_seen_at"])}<br>
+<span class="note">{esc(d["last_ip"] or "")}</span></td><td><form method="post" action="/gateway/account/device/remove">{hidden}
+<input type="hidden" name="id" value="{d["id"]}"><button>Remove</button></form></td></tr>''' for d in devices) or '<tr><td colspan="4">None yet.</td></tr>'
+        parts.append(f'''<h2>Smart Filler</h2><p class="note">Smart Filler is linked to your account when you download it: there is
+nothing to copy or paste. Each Chrome signs in once with your email and password.</p>
+<table><tr><th>Chrome</th><th>Signed in (UTC)</th><th>Last used (UTC)</th><th></th></tr>{rows}</table>''')
         rows = ''.join(f'<option value="{k}">{esc(v[0])}</option>' for k, v in UPLOADS.items())
         files = people.all('SELECT kind, file_name, size, uploaded_at FROM user_files WHERE user_id = ? AND replaced_at IS NULL ORDER BY kind', (user['id'],))
         listed = ''.join(f'<tr><td>{esc(UPLOADS.get(f["kind"], (f["kind"],))[0])}</td><td>{esc(f["file_name"])}</td><td>{f["size"]:,} bytes</td>'
@@ -708,8 +785,25 @@ def account_page(people, user, csrf, message='', ok=False, new_key=None):
     return page('Your account', ''.join(parts), nav_html(user, csrf, people))
 
 
-def admin_page(people, me, csrf, message='', ok=False):
+def admin_key_cell(people, p, hidden):
+    """A person's Smart Filler key on the Admin page: when it was made, how many Chromes use it, Show key, New key."""
+    if p['role'] == 'admin':
+        return '<span class="note">Admins use this server\'s own key (private/access-key).</span>'
+    if p['status'] != 'approved':
+        return ''
+    if not p['key_salt']:
+        return '<span class="note">No key yet: made when the gateway starts.</span>'
+    chromes = people.one('SELECT COUNT(*) AS n FROM user_devices WHERE user_id = ? AND signed_in_at IS NOT NULL AND removed_at IS NULL', (p['id'],))['n']
+    target = f'<input type="hidden" name="id" value="{esc(p["id"])}">'
+    return (f'<span class="note">made {when(p["key_created_at"])}, {chromes} Chrome{"" if chromes == 1 else "s"} signed in</span>'
+            f'<form method="post" action="/gateway/admin/key/show">{hidden}{target}<button>Show key</button></form>'
+            f'<form method="post" action="/gateway/admin/key/new">{hidden}{target}<button>New key</button></form>')
+
+
+def admin_page(people, me, csrf, message='', ok=False, shown_key=None):
     hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    shown = (f'<p class="ok">Smart Filler key of {esc(shown_key[0])}:</p><p class="key">{esc(shown_key[1])}</p>'
+             '<p class="note">Only admins see it. It is inside their download already; they never need to type it.</p>') if shown_key else ''
     pending = people.all("SELECT id, name, email, created_at FROM users WHERE status = 'pending' ORDER BY created_at")
     rows = ''.join(f'''<tr><td>{esc(p["name"])}</td><td>{esc(p["email"])}</td><td>{esc(p["created_at"][:16].replace("T", " "))}</td><td>
 <form method="post" action="/gateway/admin/decide">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}"><button name="decision" value="approve">Approve</button>
@@ -731,7 +825,8 @@ def admin_page(people, me, csrf, message='', ok=False):
 <input name="name" value="{esc(p["name"])}" aria-label="Name" style="width:10em"><button>Rename</button></form>'''
         people_rows.append(f'''<tr><td>{rename}<br>{esc(p["email"])}<br><span class="note">{esc(p["role"])}, {esc(p["status"])}</span></td>
 <td>{esc((p["last_seen_at"] or "never")[:16].replace("T", " "))}<br><span class="note">{esc(p["last_seen_ip"] or "")}</span><br>{signins} sign-ins</td>
-<td>{p["ai_tokens_used"]:,} tokens<br>{money(p["ai_cost_usd"])} cost<br>{dollars(wallet["charged"])} charged</td><td>{credit}</td><td>{price}</td><td>{remove}</td></tr>''')
+<td>{p["ai_tokens_used"]:,} tokens<br>{money(p["ai_cost_usd"])} cost<br>{dollars(wallet["charged"])} charged</td><td>{credit}</td><td>{price}</td>
+<td>{admin_key_cell(people, p, hidden)}</td><td>{remove}</td></tr>''')
     bills = people.all('SELECT b.*, u.name FROM billing b JOIN users u ON u.id = b.user_id ORDER BY b.month DESC, u.name LIMIT 60')
     bill_rows = ''.join(f'''<tr><td>{esc(b["month"])}</td><td>{esc(b["name"])}</td><td>{b["ai_calls"]:,}</td><td>{b["input_tokens"] + b["output_tokens"]:,}</td>
 <td>{money(b["cost_usd"])}</td><td>{money(b["charge_usd"])}</td><td><form method="post" action="/gateway/admin/paid">{hidden}
@@ -740,10 +835,10 @@ def admin_page(people, me, csrf, message='', ok=False):
     signins = people.all('SELECT s.at, s.ip, s.result, s.name_tried, u.name FROM user_sign_ins s LEFT JOIN users u ON u.id = s.user_id ORDER BY s.id DESC LIMIT 30')
     signin_rows = ''.join(f'<tr><td>{esc(s["at"][:19].replace("T", " "))}</td><td>{esc(s["name"] or s["name_tried"])}</td><td>{esc(s["ip"])}</td><td>{esc(s["result"])}</td></tr>'
                           for s in signins) or '<tr><td colspan="4">None yet.</td></tr>'
-    body = f'''{message_html(message, ok)}<h2>Requests</h2><table><tr><th>Name</th><th>Email</th><th>Asked (UTC)</th><th></th></tr>{rows}</table>
+    body = f'''{message_html(message, ok)}{shown}<h2>Requests</h2><table><tr><th>Name</th><th>Email</th><th>Asked (UTC)</th><th></th></tr>{rows}</table>
 <h2>People</h2><p class="note">AI use is all time. Wallet: prepaid credit in dollars; each AI call takes its cost times the
 person's price, and their AI stops at $0. Price: what you charge per $1 of AI cost (1 = at cost).</p>
-<table><tr><th>Person</th><th>Last seen (UTC)</th><th>AI use (all time)</th><th>Wallet</th><th>Price per $1</th><th></th></tr>{"".join(people_rows)}</table>
+<table><tr><th>Person</th><th>Last seen (UTC)</th><th>AI use (all time)</th><th>Wallet</th><th>Price per $1</th><th>Smart Filler key</th><th></th></tr>{"".join(people_rows)}</table>
 <h2>Billing</h2><table><tr><th>Month</th><th>Person</th><th>Calls</th><th>Tokens</th><th>Cost</th><th>To charge</th><th></th></tr>{bill_rows}</table>
 <h2>Recent sign-ins</h2><table><tr><th>When (UTC)</th><th>Who</th><th>Address</th><th>Result</th></tr>{signin_rows}</table>'''
     return page('Admin', body, nav_html(me, csrf, people))
@@ -923,8 +1018,10 @@ def host_only(value):
 
 class Gateway:
     def __init__(self, people, public_origin, secret, dashboard_port=4173, clock=time.time, backend_host='127.0.0.1', log=None, server_port=5070,
-                 redirect_hosts=()):
+                 redirect_hosts=(), extension_id=None):
         self.server_port = server_port
+        # Smart Filler's fixed id (its manifest key): when set, /ext/ calls must come from chrome-extension://<it>.
+        self.extension_id = extension_id
         self.people = people
         self.public_origin = public_origin.rstrip('/')
         # Old or other addresses (like the server's IP) that send people to public_origin with a 301. The new address
@@ -951,35 +1048,66 @@ class Gateway:
         with self.ip_lock:
             self.ip_fails.setdefault(ip, []).append(self.clock())
 
-    def sign_in(self, address, password, ip, agent=''):
-        """(token, None) signed in, or (None, message). The message never says which part was wrong."""
+    def check_sign_in(self, address, password, ip, agent='', via='dashboard', must_be=None):
+        """(user, row id, None) when the email and password are right, or (None, None, message). The message never says
+        which part was wrong. must_be: the id the password has to belong to (Smart Filler's one-time sign-in, where the
+        key already says who it is); another person's right password counts as a wrong one."""
         wrong = 'That email or password is not right.'
         p = self.people
         if self.ip_blocked(ip):
-            p.sign_in_row(None, address, ip, agent, 'blocked_ip')
-            return None, 'Too many tries from this address. Wait 15 minutes.'
+            p.sign_in_row(None, address, ip, agent, 'blocked_ip', via=via)
+            return None, None, 'Too many tries from this address. Wait 15 minutes.'
         user = p.by_email(address) if EMAIL.fullmatch((address or '').strip()) else None
         now = self.clock()
         if user and user['locked_until'] and user['locked_until'] > now_iso(now):
             check_password(password or '', DUMMY_HASH)
             self.ip_failed(ip)
-            p.sign_in_row(user['id'], address, ip, agent, 'locked')
-            return None, 'This account is locked for 15 minutes after too many wrong tries.'
+            p.sign_in_row(user['id'], address, ip, agent, 'locked', via=via)
+            return None, None, 'This account is locked for 15 minutes after too many wrong tries.'
         ok_password = check_password(password or '', user['password_hash'] if user else DUMMY_HASH)
+        if must_be and user and user['id'] != must_be:
+            ok_password, user = False, None
         if not user or not ok_password:
             self.ip_failed(ip)
             if user:
                 fails = user['failed_sign_ins'] + 1
                 lock = now_iso(now + LOCK_SECONDS) if fails >= MAX_FAILS else None
                 p.write('UPDATE users SET failed_sign_ins = ?, locked_until = ? WHERE id = ?', (0 if lock else fails, lock, user['id']))
-            p.sign_in_row(user['id'] if user else None, address, ip, agent, 'wrong_password')
-            return None, wrong
+            p.sign_in_row(user['id'] if user else None, address, ip, agent, 'wrong_password', via=via)
+            return None, None, wrong
         if user['status'] in ('rejected', 'removed'):
-            p.sign_in_row(user['id'], address, ip, agent, 'not_approved')
-            return None, 'Your request was not approved.' if user['status'] == 'rejected' else 'Your access was removed.'
+            p.sign_in_row(user['id'], address, ip, agent, 'not_approved', via=via)
+            return None, None, 'Your request was not approved.' if user['status'] == 'rejected' else 'Your access was removed.'
         p.write('UPDATE users SET failed_sign_ins = 0, locked_until = NULL WHERE id = ?', (user['id'],))
         user = p.by_id(user['id'])
-        row = p.sign_in_row(user['id'], address, ip, agent, 'ok')
+        return user, p.sign_in_row(user['id'], address, ip, agent, 'ok', via=via), None
+
+    def extension_sign_in(self, key, address, password, device, ip, agent='', version=None):
+        """Smart Filler's one-time sign-in on a Chrome: the key in its download and the person's own email and password
+        must name the same approved person. Then this Chrome's key alone is enough; no session is made.
+        Returns (user, None) or (None, (status, message))."""
+        if self.ip_blocked(ip):
+            self.people.sign_in_row(None, address, ip, agent, 'blocked_ip', via='extension')
+            return None, (429, 'Too many tries from this address. Wait 15 minutes.')
+        if not DEVICE.fullmatch(device or ''):
+            return None, (400, 'Smart Filler sent no Chrome id. Reload it on chrome://extensions and try again.')
+        owner = self.people.by_key(key)
+        if not owner:
+            self.ip_failed(ip)
+            return None, (401, 'This Smart Filler is not linked to an approved account any more. Download it again from the website.')
+        user, _, message = self.check_sign_in(address, password, ip, agent, via='extension', must_be=owner['id'])
+        if not user:
+            return None, (429 if message.startswith('Too many') else 401, message)
+        self.people.device_signed_in(user['id'], device, ip, agent, version)
+        self.log(f'Smart Filler signed in: {user["email"]} from {ip}')
+        return user, None
+
+    def sign_in(self, address, password, ip, agent=''):
+        """(token, None) signed in, or (None, message). The message never says which part was wrong."""
+        p = self.people
+        user, row, message = self.check_sign_in(address, password, ip, agent)
+        if not user:
+            return None, message
         token = self.sessions.create(user, row)
         p.session_row(user['id'], row, token)
         self.log(f'signed in: {user["email"]} from {ip}')
@@ -1102,6 +1230,34 @@ class Gateway:
             def do_PATCH(self):
                 self.route()
 
+            def json_reply(self, status, data):
+                return self.reply(status, json.dumps(data), 'application/json')
+
+            def extension(self, path):
+                """Smart Filler's calls (docs/phase-2-extension.md). No cookie: its key says who it is. The page's
+                Origin and form value don't apply; instead the call must come from the extension (or carry no Origin)."""
+                origin = self.headers.get('Origin')
+                wanted = f'chrome-extension://{gw.extension_id}' if gw.extension_id else None
+                if origin and not (origin == wanted if wanted else origin.startswith('chrome-extension://')):
+                    return self.json_reply(403, {'ok': False, 'message': 'Not allowed.'})
+                if path == '/ext/sign-in':
+                    if self.command != 'POST':
+                        return self.json_reply(405, {'ok': False, 'message': 'Not allowed.'})
+                    try:
+                        body = json.loads(self.body() or b'{}')
+                        if not isinstance(body, dict):
+                            raise ValueError
+                    except ValueError:
+                        return self.json_reply(400, {'ok': False, 'message': 'Bad request.'})
+                    user, problem = gw.extension_sign_in(self.headers.get('X-Job-Apply-Key') or '', str(body.get('email') or ''),
+                                                         str(body.get('password') or ''), str(body.get('device') or ''), self.client_ip(),
+                                                         self.headers.get('User-Agent', ''), str(body.get('version') or ''))
+                    if not user:
+                        return self.json_reply(problem[0], {'ok': False, 'message': problem[1]})
+                    self.who = user['email']
+                    return self.json_reply(200, {'ok': True, 'name': user['name']})
+                return self.json_reply(404, {'ok': False, 'message': 'Not found.'})
+
             def anonymous_form(self, render, status=200):
                 """A page with a form for someone not signed in (sign-in, request): its CSRF value is also a cookie."""
                 csrf = secrets.token_urlsafe(24)
@@ -1121,6 +1277,8 @@ class Gateway:
                 if gw.redirect_hosts and host_only(self.headers.get('Host')) in gw.redirect_hosts:
                     return self.reply(301, '', headers={'Location': gw.public_origin + self.path})
                 path = urlsplit(self.path).path
+                if path.startswith('/ext/'):
+                    return self.extension(path)
                 canonical = gateway_path(path)
                 if canonical != path:
                     if self.command not in ('GET', 'HEAD'):
@@ -1204,9 +1362,12 @@ class Gateway:
                     return self.go('/gateway/login', [f'{SESSION_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'])
                 if path == '/gateway/account':
                     return self.reply(200, account_page(people, user, session['csrf']))
-                if path == '/gateway/account/key' and unsafe_method(self) and user['status'] == 'approved' and people.start_state(user) == 'done':
-                    key = people.new_key(user['id'], ip)
-                    return self.reply(200, account_page(people, people.by_id(user['id']), session['csrf'], new_key=key))
+                if path == '/gateway/account/device/remove' and unsafe_method(self) and user['status'] == 'approved':
+                    try:
+                        people.remove_device(user['id'], int(form.get('id') or 0), user['id'], ip)
+                    except ValueError as e:
+                        return self.reply(400, account_page(people, user, session['csrf'], str(e)))
+                    return self.reply(200, account_page(people, user, session['csrf'], 'Removed: that Chrome has to sign in again.', ok=True))
                 if path == '/gateway/account/upload' and unsafe_method(self) and user['status'] == 'approved':
                     try:
                         note = people.save_upload(user, form.get('kind'), *(upload or ('', b'')), ip=ip)
@@ -1235,8 +1396,18 @@ class Gateway:
                     try:
                         target = form.get('id', '')
                         if path == '/gateway/admin/decide':
-                            people.decide(target, user['id'], form.get('decision') == 'approve', ip=ip)
-                            note = 'Approved: they can sign in and make their key.' if form.get('decision') == 'approve' else 'Rejected.'
+                            people.decide(target, user['id'], form.get('decision') == 'approve', ip=ip, key_secret=gw.secret)
+                            note = 'Approved: they can sign in, and their Smart Filler key is made.' if form.get('decision') == 'approve' else 'Rejected.'
+                        elif path == '/gateway/admin/key/show':
+                            person = people.by_id(target)
+                            key = people.key_of(person, gw.secret)
+                            if not key:
+                                raise ValueError('That person has no Smart Filler key.')
+                            people.activity(user['id'], 'admin.key.show', target, ip=ip)
+                            return self.reply(200, admin_page(people, user, session['csrf'], shown_key=(person['name'], key)))
+                        elif path == '/gateway/admin/key/new':
+                            people.make_key(target, gw.secret, user['id'], ip)
+                            note = 'New key made: their old download stops working. They download Smart Filler again and sign in once.'
                         elif path == '/gateway/admin/price':
                             people.set_price(target, form.get('price', ''), user['id'], ip)
                             note = 'Price saved.'
@@ -1502,6 +1673,7 @@ def main(argv=None):
     s.add_argument('--public-origin', required=True, help='the address people use, like https://jobs.example.com')
     s.add_argument('--redirect-host', action='append', default=[], metavar='HOST',
                    help='an old address (like the server IP) to send to --public-origin with a 301; can be given more than once')
+    s.add_argument('--extension-id', help="Smart Filler's fixed Chrome id: its calls must come from it (default: any extension)")
     s.add_argument('--dashboard-port', type=int, default=default_port)
     for cmd in ('set-password', 'unlock'):
         sub.add_parser(cmd).add_argument('email')
@@ -1513,8 +1685,11 @@ def main(argv=None):
         if not urlsplit(args.public_origin).scheme == 'https':
             raise SystemExit('--public-origin must be an https:// address.')
         secret = load_gateway_secret(os.path.join(os.path.dirname(os.path.abspath(config_path)), 'gateway-secret'))
+        made = people.ensure_keys(secret)
+        if made:
+            print(f'Smart Filler keys made or brought up to date: {made}', flush=True)
         return serve(Gateway(people, args.public_origin, secret, args.dashboard_port, server_port=server_port,
-                             redirect_hosts=args.redirect_host), listen_address(args.listen))
+                             redirect_hosts=args.redirect_host, extension_id=args.extension_id), listen_address(args.listen))
     if args.command == 'list':
         for u in people.all('SELECT name, email, role, status, last_seen_at FROM users ORDER BY role, name'):
             print(f'{u["name"]} <{u["email"]}>: {u["role"]}, {u["status"]}, last seen {u["last_seen_at"] or "never"}')
