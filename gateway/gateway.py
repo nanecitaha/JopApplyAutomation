@@ -50,6 +50,20 @@ LOCK_SECONDS = 15 * 60
 IP_FAILS = 20                      # wrong sign-ins (or access requests) from one address in IP_WINDOW before it's refused
 IP_WINDOW = 15 * 60
 MIN_PASSWORD = 12
+PASSWORD_RULE = f'at least {MIN_PASSWORD} characters, with an upper case letter, a lower case letter, a number and a special character'
+
+
+def password_problem(password):
+    """What a new password is missing, or None when it is good enough."""
+    password = password or ''
+    missing = [what for what, ok in (
+        (f'{MIN_PASSWORD} characters', len(password) >= MIN_PASSWORD),
+        ('an upper case letter', any(c.isupper() for c in password)),
+        ('a lower case letter', any(c.islower() for c in password)),
+        ('a number', any(c.isdigit() for c in password)),
+        ('a special character', any(not c.isalnum() and not c.isspace() for c in password)),
+    ) if not ok]
+    return f'The password needs {", ".join(missing)}.' if missing else None
 MAX_BODY = 10_000_000
 SCRYPT = {'n': 2 ** 15, 'r': 8, 'p': 1}
 EMAIL = re.compile(r'^[^@\s<>"]{1,64}@[^@\s<>"]{1,190}\.[^@\s<>"]{2,}$')
@@ -185,8 +199,9 @@ class People:
             raise ValueError('Enter your full name.')
         if not EMAIL.fullmatch(address):
             raise ValueError('Enter a valid email address.')
-        if len(password or '') < MIN_PASSWORD:
-            raise ValueError(f'The password needs at least {MIN_PASSWORD} characters.')
+        problem = password_problem(password)
+        if problem:
+            raise ValueError(problem)
         if self.by_email(address):
             raise ValueError('There is already a request or an account for that email.')
         user_id = str(uuid.uuid4())
@@ -431,7 +446,7 @@ it, and its AI use for you, to run it and to bill AI use. It never records your 
 <form class="narrow" method="post" action="/_gw/request"><input type="hidden" name="csrf" value="{esc(csrf)}">
 <label>Full name (as on your resume; only the admin can change it later)<input name="name" autocomplete="name" required></label>
 <label>Email<input name="email" type="email" autocomplete="email" autocapitalize="none" required></label>
-<label>Password ({MIN_PASSWORD} characters or more)<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required></label>
+<label>Password ({PASSWORD_RULE})<input name="password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required></label>
 <label>Password again<input name="again" type="password" autocomplete="new-password" required></label>
 <button>Send request</button></form>''')
 
@@ -955,9 +970,10 @@ def serve(gateway, listen):
 
 def ask_password():
     while True:
-        first = getpass.getpass(f'New password (at least {MIN_PASSWORD} characters): ')
-        if len(first) < MIN_PASSWORD:
-            print('Too short.')
+        first = getpass.getpass(f'New password ({PASSWORD_RULE}): ')
+        problem = password_problem(first)
+        if problem:
+            print(problem)
         elif getpass.getpass('Again: ') != first:
             print("They don't match.")
         else:

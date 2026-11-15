@@ -22,7 +22,7 @@ except ImportError:
 ORIGIN = 'https://jobs.test'
 ADMIN_EMAIL = 'admin@example.test'
 ADMIN_PASSWORD = 'admin-test-password-1'
-NEW_PASSWORD = 'newcomer-test-password'
+NEW_PASSWORD = 'Newcomer-test-password-1'
 SECRET = 'test-gateway-secret'
 
 
@@ -220,6 +220,20 @@ class RequestAndApproval(Base):
         status, _, _ = b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'Flood Er', 'email': 'last@example.test', 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
         self.assertEqual(status, 429)
         self.assertIsNone(self.people.by_email('last@example.test'))
+
+    def test_a_new_password_needs_twelve_characters_upper_lower_number_and_special(self):
+        self.assertIsNone(gw.password_problem('Good-pass-123'))
+        self.assertIsNone(gw.password_problem(NEW_PASSWORD))
+        for weak, missing in [('Sh0rt-pass', '12 characters'), ('no-upper-case-1', 'an upper case letter'),
+                              ('NO-LOWER-CASE-1', 'a lower case letter'), ('No-Number-Here', 'a number'),
+                              ('NoSpecialChar12', 'a special character'), ('No Special 12ab', 'a special character')]:
+            self.assertIn(missing, gw.password_problem(weak), weak)
+        self.assertEqual(gw.password_problem(''), 'The password needs 12 characters, an upper case letter, a lower case letter, a number, a special character.')
+        b = Browser(self.port)
+        status, text, _ = b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'Weak Pass', 'email': 'weak@example.test', 'password': 'nospecialchar12', 'again': 'nospecialchar12'})
+        self.assertEqual(status, 400)
+        self.assertIn('an upper case letter', text)
+        self.assertIsNone(self.people.by_email('weak@example.test'))
 
     def test_only_the_admin_reaches_the_admin_page(self):
         b, user = self.ask_for_access()
