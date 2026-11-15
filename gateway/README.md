@@ -21,7 +21,7 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
   once: only its fingerprint is kept, and a new one stops the old one); uploads (resume template, backup resume,
   experience.json, answer style, an answer bank export); this month's AI use and your limit.
 - **Admin** (`/gateway/admin`, admin only): approve or reject requests; each person's last sign-in, AI use (tokens and dollars),
-  a monthly dollar limit and price; rename (the name is locked for everyone else) or remove someone; monthly billing with a Paid switch;
+  a dollar limit (all time) and price; rename (the name is locked for everyone else) or remove someone; monthly billing with a Paid switch;
   the latest sign-ins.
 
 ## How it keeps people apart

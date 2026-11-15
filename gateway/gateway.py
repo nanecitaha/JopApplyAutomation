@@ -472,7 +472,7 @@ def admin_page(people, me, csrf, message='', ok=False):
     for p in people.all("SELECT * FROM users WHERE status IN ('approved', 'removed', 'rejected') ORDER BY role, name"):
         signins = people.one("SELECT COUNT(*) AS n FROM user_sign_ins WHERE user_id = ? AND result = 'ok'", (p['id'],))['n']
         limits = f'''<form method="post" action="/gateway/admin/limits">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
-<label class="note">$ limit a month<input name="usd" value="{esc(p["ai_cost_limit_usd"] if p["ai_cost_limit_usd"] is not None else "")}" placeholder="no limit"></label>
+<label class="note">$ limit (all time)<input name="usd" value="{esc(p["ai_cost_limit_usd"] if p["ai_cost_limit_usd"] is not None else "")}" placeholder="no limit"></label>
 <label class="note">Price per $1 of AI<input name="price" value="{esc(p["price_per_usd"])}"></label><button>Save</button></form>'''
         remove = (f'<form method="post" action="/gateway/admin/remove">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}"><button>Remove</button></form>'
                   if p['role'] != 'admin' and p['status'] == 'approved' else '')
