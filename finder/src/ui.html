@@ -33,6 +33,7 @@
   button.btn { background: var(--accent); color: var(--accent-text); border: 0; border-radius: 7px; padding: 6px 12px; cursor: pointer; }
   button.btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
   a.btn-link { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); text-decoration: none; font-size: 13px; white-space: nowrap; }
+  a.btn-link[hidden] { display: none; }
   a.btn-link:hover { border-color: var(--accent); color: var(--accent); }
   a.btn-link svg { width: 14px; height: 14px; }
   button.btn:disabled { opacity: .45; cursor: default; }
@@ -101,7 +102,10 @@
 <body>
 <header>
   <h1>Job Apply Dashboard</h1>
-  <div class="row" id="schedule" aria-label="Daily discovery schedule"></div>
+  <div class="row">
+    <a class="btn-link" id="admin-link" href="/gateway/admin" hidden>Admin</a>
+    <div class="row" id="schedule" aria-label="Daily discovery schedule"></div>
+  </div>
 </header>
 <main>
   <section class="panel" id="app-box" hidden>
@@ -300,6 +304,11 @@ function el(tag, props = {}, ...kids) {
 const safeHref = (url) => (/^https?:\/\//i.test(url ?? '') ? url : null);
 
 // Add jobs by link (one or more, comma separated): each is read and put in the list; the result says what happened.
+// Admins reaching the dashboard through the sign-in gateway get a link to its Admin page.
+document.addEventListener('DOMContentLoaded', () => {
+  api('/api/me').then((me) => { $('#admin-link').hidden = !(me.role === 'admin' && me.via === 'gateway'); }).catch(() => {});
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   const form = $('#add-jobs');
   if (!form) return;

@@ -49,7 +49,7 @@ const urls = (r) => r.data.jobs.map((j) => Number(j.url.split('/').pop())).sort(
 test('each person sees only their own jobs, searches, settings, applications, answers and queue orders', async () => {
   const f = await twoPeople();
   try {
-    assert.deepEqual((await f.other('/api/me')).data, { id: OTHER, name: 'Other Person', role: 'user' });
+    assert.deepEqual((await f.other('/api/me')).data, { id: OTHER, name: 'Other Person', role: 'user', via: 'dashboard' });
     assert.deepEqual(urls(await f.admin('/api/jobs')), [1, 2, 3]);
     assert.deepEqual(urls(await f.other('/api/jobs')), [3, 4]);
     assert.equal((await f.other('/api/summary')).data.open, 2);
@@ -124,6 +124,7 @@ test('a request is only ever the person it proves, never someone else', async ()
     assert.equal((await f.as({ 'X-Job-Apply-Gateway': 'nope', 'X-Job-Apply-User': ADMIN })('/api/me')).status, 401);
     assert.equal((await f.as({ 'X-Job-Apply-User': ADMIN })('/api/me')).status, 401);
     assert.equal((await f.as({ 'X-Job-Apply-Gateway': GATEWAY, 'X-Job-Apply-User': OTHER })('/api/me')).data.id, OTHER);
+    assert.deepEqual((await f.as({ 'X-Job-Apply-Gateway': GATEWAY, 'X-Job-Apply-User': ADMIN })('/api/me')).data, { id: ADMIN, name: 'Test Admin', role: 'admin', via: 'gateway' });
     assert.equal((await f.as({ 'X-Job-Apply-Gateway': GATEWAY, 'X-Job-Apply-User': 'nobody' })('/api/me')).status, 401);
     // A person who is removed, or not approved yet, is no one, whatever key or gateway header they bring.
     f.mine.raw.prepare("UPDATE users SET status = 'removed' WHERE id = ?").run(OTHER);

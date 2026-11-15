@@ -506,7 +506,8 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
   // The admin's resumes are where config.json says; everyone else's are in their own folder.
   const resumeDirsFor = (me) => (me.folder && me.folder !== '.' ? [join(dirname(config.dbPath ?? '.'), 'users', me.id, 'resumes')] : resumeDirs);
   const routes = {
-    'GET /api/me': ({ me }) => ({ id: me.id, name: me.name, role: me.role }),
+    // via: 'gateway' when the page was reached through the sign-in gateway, whose own pages (like /gateway/admin) are then a link away.
+    'GET /api/me': ({ me, via }) => ({ id: me.id, name: me.name, role: me.role, via }),
     'GET /api/summary': ({ my, me }) => ({ ...summary(my, { now: now() }), runs: runner.recent(8, me.id) }),
     'GET /api/jobs': ({ my, query }) => listJobs(my, query),
     'GET /api/job': ({ my, query }) => jobDetail(my, query.get('url') ?? ''),
@@ -634,7 +635,7 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
         if (!req.headers['content-type']?.startsWith('application/json')) throw fail(415, 'Send JSON.');
         body = await readJson(req);
       }
-      const result = await route({ query: url.searchParams, body, me, my });
+      const result = await route({ query: url.searchParams, body, me, my, via: req.headers['x-job-apply-gateway'] ? 'gateway' : 'dashboard' });
       // Who did what (user_activity): every change a person makes on the dashboard, by its path, with only the ids or
       // URL it was about, never what was typed.
       if (req.method === 'POST') {
