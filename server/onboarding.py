@@ -32,8 +32,9 @@ QUESTIONS_SCHEMA = {
             'bank_ids': {'type': 'array', 'items': {'type': 'string'}},
             'help': {'type': 'string'},
             'sensitive': {'type': 'boolean'},
+            'basic': {'type': 'boolean'},
         },
-        'required': ['question', 'kind', 'options', 'bank_ids', 'help', 'sensitive'],
+        'required': ['question', 'kind', 'options', 'bank_ids', 'help', 'sensitive', 'basic'],
         'additionalProperties': False,
     }}},
     'required': ['questions'], 'additionalProperties': False,
@@ -57,6 +58,9 @@ Return the questionnaire:
 - kind: yes_no for yes/no questions; choice (one) or multi (several) when the bank lists fixed choices, with those
   choices in options; long for answers of a few sentences; text otherwise. options is empty unless choice or multi.
 - sensitive: true for self-identification and other personal questions an applicant may decline.
+- basic: true only for the few questions nearly every application asks: phone, city/state/country, work
+  authorization, needing sponsorship, willing to relocate, salary expectation, earliest start date, LinkedIn.
+  Everything else (self-identification included) is false.
 - help: one short line on what to enter, or empty.
 - Last, add one question built from <explanations>: "Anything the AI should know about how to answer for you?"
   (kind long, bank_ids empty), with help summarizing what the owner explained, without their personal details.
@@ -98,7 +102,8 @@ def clean_questions(raw, known_ids):
         if q.get('sensitive') and kind in ('choice', 'multi') and DECLINE.lower() not in (o.lower() for o in options):
             options.append(DECLINE)
         ids = [i for i in dict.fromkeys(str(i) for i in (q.get('bank_ids') or [])) if i in known_ids and i not in LOCKED]
-        out.append({'question': text, 'kind': kind, 'options': options, 'bank_ids': ids, 'help': str(q.get('help') or '')[:300]})
+        out.append({'question': text, 'kind': kind, 'options': options, 'bank_ids': ids, 'help': str(q.get('help') or '')[:300],
+                    'required': 1 if q.get('basic') and not q.get('sensitive') else 0})
     return out
 
 
@@ -122,8 +127,8 @@ def build_questions(conn, style=''):
     # The new list replaces the old one as a draft: nothing is asked until the admin publishes it.
     conn.execute('DELETE FROM onboarding_questions')
     for n, q in enumerate(questions, start=1):
-        conn.execute('INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required, help) VALUES (?, ?, ?, ?, ?, 1, ?)',
-                     (n, q['question'], q['kind'], json.dumps(q['options']), json.dumps(q['bank_ids']), q['help']))
+        conn.execute('INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required, help) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                     (n, q['question'], q['kind'], json.dumps(q['options']), json.dumps(q['bank_ids']), q['required'], q['help']))
     conn.commit()
     return len(questions)
 

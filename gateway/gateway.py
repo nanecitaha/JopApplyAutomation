@@ -783,33 +783,34 @@ def start_page(people, user, csrf, message='', ok=False, at=None, letter=None):
     if state == 'done':
         return page('Getting started', '<p class="ok">All done.</p><p><a href="/">Open your dashboard</a></p>', nav)
     if questions and (at is not None or state == 'questions'):
-        index = at if at is not None else next((i for i, q in enumerate(questions) if not given.get(q['id'])), 0)
+        skipped = bool(people.one('SELECT 1 FROM onboarding WHERE user_id = ? AND questions_done_at IS NOT NULL', (user['id'],)))
+        index = at if at is not None else next((i for i, q in enumerate(questions) if not given.get(q['id']) and (q['required'] or not skipped)), 0)
         index = max(0, min(index, len(questions) - 1))
         q = questions[index]
         back = (f'<button name="go" value="{index - 1}" formnovalidate>Back</button> ' if index else '')
+        skip = ('' if q['required'] or index + 1 >= len(questions) else
+                f' <button name="go" value="{len(questions)}" formnovalidate>Skip the optional questions</button>')
+        required_note = '' if q['required'] else '<p class="note">Optional: you can leave it empty.</p>'
         body = f'''{message_html(message, ok)}{intro}<p class="note">Question {index + 1} of {len(questions)}</p>
 <form method="post" action="/gateway/start/answer" style="max-width:36em"><input type="hidden" name="csrf" value="{esc(csrf)}">
 <input type="hidden" name="question" value="{q["id"]}"><h2 style="font-size:1.2em">{esc(q["question"])}</h2>
-{f'<p class="note">{esc(q["help"])}</p>' if q["help"] else ''}{question_field(q, given.get(q["id"], ""))}
-<p>{back}<button name="go" value="{index + 1}">{"Next" if index + 1 < len(questions) else "Save and continue"}</button></p></form>'''
+{f'<p class="note">{esc(q["help"])}</p>' if q["help"] else ''}{question_field(q, given.get(q["id"], ""))}{required_note}
+<p>{back}<button name="go" value="{index + 1}">{"Next" if index + 1 < len(questions) else "Save and continue"}</button>{skip}</p></form>'''
         return page('Getting started', body, nav)
     has = lambda kind: people.has_file(user['id'], kind)
     wallet = people.wallet(user['id'])
-    upload = lambda kind, note: f'''<form method="post" action="/gateway/start/upload" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{esc(csrf)}">
-<input type="hidden" name="kind" value="{kind}"><label>{esc(UPLOADS[kind][0])}{note}<input name="file" type="file" accept="{",".join(UPLOADS[kind][1])}" required></label>
-<button>Upload</button></form>'''
-    mark = lambda kind: '<span class="ok">uploaded</span>' if has(kind) else '<span class="err">not yet</span>'
-    write = (f'''<form method="post" action="/gateway/start/cover-letter"><input type="hidden" name="csrf" value="{esc(csrf)}">
-<button{" disabled" if not has("template") else ""}>Write my cover letter from my resume</button></form>
-<p class="note">Uses AI, charged to your wallet ({dollars(wallet["left"])} left).{" Upload your resume first." if not has("template") else ""}
-{" Your wallet is empty: upload your own cover letter, or <a href='/gateway/messages'>ask the admin</a> for credit." if wallet["left"] <= 0 else ""}</p>''')
-    letter_html = (f'<h3>Your cover letter</h3><div style="white-space:pre-wrap;border:1px solid #888;padding:.8em;max-width:40em">{esc(letter)}</div>'
-                   '<p class="note">Saved as your cover letter. Upload your own above to replace it.</p>' if letter else '')
+    mark = lambda kind: ' <span class="ok">(uploaded: choose a file only to replace it)</span>' if has(kind) else ''
+    field = lambda kind, note, need=False: (f'<label>{esc(UPLOADS[kind][0])}{note}{mark(kind)}<input name="{kind}" type="file" '
+                                            f'accept="{",".join(UPLOADS[kind][1])}"{" required" if need and not has(kind) else ""}></label>')
+    letter_note = ('' if has('cover_letter') else
+                   f'<p class="note">No cover letter? Leave it empty and the app writes one from your resume (AI, charged to your wallet: {dollars(wallet["left"])} left).'
+                   + (" Your wallet is empty, so upload your own, or <a href='/gateway/messages'>ask the admin</a> for credit." if wallet["left"] <= 0 else '') + '</p>')
+    letter_html = (f'<h3>Your cover letter</h3><div style="white-space:pre-wrap;border:1px solid #888;padding:.8em;max-width:40em">{esc(letter)}</div>' if letter else '')
     back = f'<form method="get" action="/gateway/start"><input type="hidden" name="q" value="0"><button>Back to the questions</button></form>' if questions else ''
-    body = f'''{message_html(message, ok)}{intro}<h2>Your resume</h2><p>Resume (.docx): {mark("template")}. The app tailors this file for each job.</p>
-{upload("template", " (required)")}{upload("resume_pdf", " (optional)")}
-<h2>Your cover letter</h2><p>Cover letter: {mark("cover_letter")}.</p>{upload("cover_letter", " (or have one written below)")}{write}{letter_html}
-<h2>Finish</h2><form method="post" action="/gateway/start/finish"><input type="hidden" name="csrf" value="{esc(csrf)}"><button>Finish and open my dashboard</button></form>{back}'''
+    body = f'''{message_html(message, ok)}{intro}<h2>Your resume and cover letter</h2>
+<form method="post" action="/gateway/start/finish" enctype="multipart/form-data" style="max-width:36em"><input type="hidden" name="csrf" value="{esc(csrf)}">
+{field("template", " (required; the app tailors it for each job)", True)}{field("resume_pdf", " (optional)")}{field("cover_letter", " (optional)")}{letter_note}
+<p><button>Save and open my dashboard</button></p></form>{letter_html}{back}'''
     return page('Getting started', body, nav)
 
 
@@ -870,7 +871,7 @@ def admin_questions_page(people, me, csrf, message='', ok=False):
 <label>Kind<select name="kind">{kinds(q["kind"] if q else "text")}</select></label>
 <label>Choices (one per line; for choice questions)<textarea name="options" rows="3" style="width:100%">{esc(chr(10).join(q["options"]) if q else "")}</textarea></label>
 <label>Help (optional)<input name="help" value="{esc(q["help"] if q else "")}"></label>
-<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" name="required" value="1" style="width:auto;margin:0"{" checked" if not q or q["required"] else ""}>Required</label>
+<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" name="required" value="1" style="width:auto;margin:0"{" checked" if q and q["required"] else ""}>Required</label>
 {f'<p class="note">Fills: {esc(", ".join(q["bank_ids"]) or "a new entry")}</p>' if q else ''}<button>{"Save" if q else "Add question"}</button>
 {f'<button formaction="/gateway/admin/questions/move" name="step" value="-1" formnovalidate>Up</button><button formaction="/gateway/admin/questions/move" name="step" value="1" formnovalidate>Down</button><button formaction="/gateway/admin/questions/delete" formnovalidate>Delete</button>' if q else ''}</form>'''
     body = f'''{message_html(message, ok)}{state}
@@ -1287,6 +1288,21 @@ class Gateway:
                         people.note_generated_letter(user, ip)
                         return self.reply(200, start_page(people, user, csrf, 'Your cover letter is written.', ok=True, letter=reply.get('text')))
                     if path == '/gateway/start/finish':
+                        for kind in ('template', 'resume_pdf', 'cover_letter'):
+                            chosen = (form.get('_files') or {}).get(kind)
+                            if chosen:
+                                people.save_upload(user, kind, *chosen, ip=ip)
+                                if kind == 'cover_letter':
+                                    people.write("UPDATE onboarding SET cover_letter_source = 'uploaded' WHERE user_id = ?", (user['id'],))
+                        if not people.has_file(user['id'], 'template'):
+                            raise ValueError('Choose your resume (.docx).')
+                        if people.start_state(user) == 'questions':
+                            raise ValueError('Some questions still need an answer.')
+                        if not people.has_file(user['id'], 'cover_letter'):
+                            reply = gw.ask_server('/onboarding/cover-letter', user)
+                            if not reply.get('ok'):
+                                raise ValueError((reply.get('message') or 'The cover letter could not be written.') + ' You can upload your own instead.')
+                            people.note_generated_letter(user, ip)
                         people.finish_start(user)
                         return self.go('/')
                 except ValueError as e:
@@ -1378,7 +1394,7 @@ def multipart(content_type, body):
     """The text fields and the one file of an upload form: ({name: value}, (file name, bytes) or None)."""
     message = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
         b'Content-Type: ' + content_type.encode('latin-1') + b'\r\n\r\n' + body)
-    fields, upload = {}, None
+    fields, upload, files = {}, None, {}
     if not message.is_multipart():
         raise ValueError('The upload could not be read.')
     for part in message.iter_parts():
@@ -1388,9 +1404,12 @@ def multipart(content_type, body):
         file_name = part.get_filename()
         data = part.get_payload(decode=True) or b''
         if file_name is not None:
-            upload = (os.path.basename(file_name.replace('\\', '/')), data)
+            if file_name and data:
+                files[name] = (os.path.basename(file_name.replace('\\', '/')), data)
+            upload = upload or files.get(name) or (os.path.basename(file_name.replace('\\', '/')), data)
         else:
             fields[name] = data.decode('utf-8', 'replace')
+    fields['_files'] = files
     return fields, upload
 
 

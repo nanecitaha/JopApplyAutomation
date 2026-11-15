@@ -454,31 +454,61 @@ class GettingStartedAndMessages(Base):
         with open(os.path.join(self.dir, 'users', user['id'], 'private', 'answer-style.md'), encoding='utf-8') as f:
             self.assertEqual(f.read().strip(), 'Keep it short.')
 
+    def finish_with(self, b, files):
+        """The one Getting started form: the chosen files (field name -> (file name, bytes)) and Save."""
+        boundary = 'testboundary123'
+        body = f'--{boundary}\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{b.csrf("/gateway/start")}\r\n'.encode()
+        for field in ('template', 'resume_pdf', 'cover_letter'):
+            name, data = files.get(field, ('', b''))  # a file input left empty still sends an empty part
+            body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n'
+                     'Content-Type: application/octet-stream\r\n\r\n').encode() + data + b'\r\n'
+        body += f'--{boundary}--\r\n'.encode()
+        return b.request('POST', '/gateway/start/finish', raw=body, content_type=f'multipart/form-data; boundary={boundary}')
+
     def test_resume_then_a_written_or_uploaded_cover_letter_then_the_dashboard(self):
         b, user = self.newcomer()
         self.assertIn('Your resume', b.get('/gateway/start')[1])  # no questions published: straight to the files
-        finish = lambda: b.post('/gateway/start/finish', {'csrf': b.csrf('/gateway/start')})
-        self.assertIn('Upload your resume', finish()[1])
-        status, text, _ = self.upload(b, 'template', 'Resume.docx', b'PK\x03\x04 resume', path='/gateway/start/upload')
-        self.assertEqual(status, 200, text)
-        self.assertIn('Upload a cover letter', finish()[1])
-        # The wallet is empty: the server says so and nothing is recorded.
+        self.assertIn('Choose your resume', self.finish_with(b, {})[1])
+        # Resume chosen, no cover letter, empty wallet: the resume is kept, the page says why it stopped.
         self.dashboard.onboarding = {'ok': False, 'message': 'Your AI credit is used up. Ask the admin to add credit.'}
-        status, text, _ = b.post('/gateway/start/cover-letter', {'csrf': b.csrf('/gateway/start')})
+        status, text, _ = self.finish_with(b, {'template': ('Resume.docx', b'PK\x03\x04 resume')})
         self.assertEqual(status, 400)
         self.assertIn('AI credit is used up', text)
-        self.dashboard.onboarding = {'ok': True, 'text': 'Dear Hiring Manager, <b>hi</b>'}
-        status, text, _ = b.post('/gateway/start/cover-letter', {'csrf': b.csrf('/gateway/start')})
-        self.assertIn('Dear Hiring Manager, &lt;b&gt;hi&lt;/b&gt;', text)
+        self.assertIn('You can upload your own instead', text)
+        self.assertTrue(self.people.has_file(user['id'], 'template'))
+        self.assertFalse(self.people.has_file(user['id'], 'cover_letter'))
+        # With credit, Save writes the letter from the resume and opens the dashboard.
+        self.dashboard.onboarding = {'ok': True, 'text': 'Dear Hiring Manager, hi'}
+        status, _, headers = self.finish_with(b, {})
+        self.assertEqual((status, headers.get('Location')), (303, '/'))
         asked = [s for s in self.dashboard.seen if s['path'] == '/onboarding/cover-letter'][-1]
         self.assertEqual((asked['headers'].get(gw.GATEWAY_HEADER), asked['headers'].get(gw.USER_HEADER)), (SECRET, user['id']))
         self.assertEqual(self.people.one('SELECT cover_letter_source FROM onboarding WHERE user_id = ?', (user['id'],))[0], 'generated')
-        status, _, headers = finish()
-        self.assertEqual((status, headers.get('Location')), (303, '/'))
         self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 200)
         # Uploading their own later replaces it.
         self.upload(b, 'cover_letter', 'Mine.docx', b'PK\x03\x04 mine')
         self.assertEqual(self.people.one("SELECT file_name FROM user_files WHERE user_id = ? AND kind = 'cover_letter' AND replaced_at IS NULL", (user['id'],))[0], 'Mine.docx')
+
+    def test_all_files_in_one_save_and_no_ai_when_a_letter_is_given(self):
+        b, user = self.newcomer()
+        status, _, headers = self.finish_with(b, {'template': ('Resume.docx', b'PK\x03\x04 resume'), 'resume_pdf': ('Resume.pdf', b'%PDF-1.4 x'),
+                                                  'cover_letter': ('Letter.docx', b'PK\x03\x04 letter')})
+        self.assertEqual((status, headers.get('Location')), (303, '/'))
+        self.assertTrue(all(self.people.has_file(user['id'], k) for k in ('template', 'resume_pdf', 'cover_letter')))
+        self.assertEqual(self.people.one('SELECT cover_letter_source FROM onboarding WHERE user_id = ?', (user['id'],))[0], 'uploaded')
+        self.assertEqual([s for s in self.dashboard.seen if s['path'] == '/onboarding/cover-letter'], [])
+
+    def test_only_required_questions_must_be_answered_and_the_rest_can_be_skipped(self):
+        q1, q2, q3 = self.publish(('Phone?', 'text', [], ['phone']), ('Hobbies?', 'text', [], ['hobbies']), ('Pets?', 'text', [], ['pets']))
+        self.people.write('UPDATE onboarding_questions SET required = 0 WHERE id IN (?, ?)', (q2, q3))
+        b, user = self.newcomer()
+        self.assertEqual(self.answer(b, q1, [], 1)[0], 400)  # required
+        text = self.answer(b, q1, ['555 0100'], 1)[1]
+        self.assertIn('Question 2 of 3', text)
+        self.assertIn('Skip the optional questions', text)
+        text = self.answer(b, q2, [], 3)[1]                   # Skip
+        self.assertIn('Your resume', text)
+        self.assertEqual(self.people.start_state(user), 'files')
 
     def test_the_admin_builds_edits_orders_and_publishes_the_questions(self):
         a = self.admin()

@@ -1151,17 +1151,19 @@ class GettingStarted(Base):
             {'id': 'blank', 'q': 'Select', 'answer': 'x'}], admin=True)
         reply_json = {'questions': [
             {'question': 'Are you a veteran?', 'kind': 'choice', 'options': ['Yes', 'No'], 'bank_ids': ['veteran', 'qvet2', 'first_name', 'made_up'],
-             'help': '', 'sensitive': True},
-            {'question': 'Anything the AI should know about how to answer for you?', 'kind': 'long', 'options': ['x'], 'bank_ids': [], 'help': 'Tone.', 'sensitive': False}]}
+             'help': '', 'sensitive': True, 'basic': True},
+            {'question': 'Anything the AI should know about how to answer for you?', 'kind': 'long', 'options': ['x'], 'bank_ids': [], 'help': 'Tone.', 'sensitive': False, 'basic': False},
+            {'question': 'Phone number?', 'kind': 'text', 'options': [], 'bank_ids': [], 'help': '', 'sensitive': False, 'basic': True}]}
         client = fake_client(reply(json.dumps(reply_json)))
         with mock.patch.object(ai, 'client_factory', lambda: client):
             r = self.via_gateway('/onboarding/build-questions', ADMIN).get_json()
-        self.assertEqual(r, {'ok': True, 'count': 2})
+        self.assertEqual(r, {'ok': True, 'count': 3})
         sent = client.messages.create.call_args.kwargs['messages'][0]['content']
         self.assertIn('veteran | Are you a veteran? | Yes; No', sent)
         self.assertNotIn('first_name', sent)  # the locked name is never offered
         self.assertNotIn('blank | Select', sent)
-        rows = self.conn.execute('SELECT question, kind, options, bank_ids, published_at FROM onboarding_questions ORDER BY position').fetchall()
+        rows = self.conn.execute('SELECT question, kind, options, bank_ids, required, published_at FROM onboarding_questions ORDER BY position').fetchall()
+        self.assertEqual([r['required'] for r in rows], [0, 0, 1])  # only basic ones are required, never a sensitive one
         self.assertEqual(json.loads(rows[0]['bank_ids']), ['veteran', 'qvet2'])  # unknown ids and the name dropped
         self.assertEqual(json.loads(rows[0]['options']), ['Yes', 'No', "I don't wish to answer"])
         self.assertEqual((rows[1]['kind'], json.loads(rows[1]['options'])), ('long', []))
