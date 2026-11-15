@@ -48,6 +48,24 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 5. **HTTPS:** install Caddy, copy `Caddyfile.example` to `Caddyfile` with your name in it, and run `caddy run --config Caddyfile`.
 6. **Firewall:** allow inbound 443 and 80 only. Leave 5070, 4173 and 8470 closed.
 
+### On Windows with IIS instead of Caddy (how the VPS runs it)
+
+IIS runs the gateway itself through the ASP.NET Core Module (out of process): it starts `gateway.py`, gives it a port in
+`ASPNETCORE_PORT`, restarts it if it stops, and needs no URL Rewrite or ARR.
+
+1. **Site:** a folder like `C:\inetpub\jobapply` holding `iis/web.config.example` as `web.config`, with the paths and the
+   address filled in. An app pool `JobApply` (No Managed Code, ApplicationPoolIdentity, AlwaysRunning, no idle timeout),
+   and a site `JobApply` on https port 443 with the certificate.
+2. **What the app pool may touch:** read Python's folder, the repo folder itself, `gateway`, `server` and `db`; read
+   `private\config.json` and `private\gateway-secret` only (make the secret first by running the gateway once as
+   yourself); change `data`; change the site's `logs` folder.
+3. **Certificate:** Let's Encrypt with Posh-ACME (`Install-Module Posh-ACME -Scope AllUsers`), using the `WebRoot`
+   plugin on the Default Web Site (port 80, with a `web.config` serving extensionless files in
+   `.well-knowncme-challenge`). With only an IP address it is the `shortlived` profile: 6 days.
+   `iis/renew.ps1` renews it when due and moves the binding; a scheduled task runs it as SYSTEM twice a day and at
+   startup, writing `renew.log` next to the Posh-ACME data.
+4. **Firewall:** 443 and 80 only, as above.
+
 **Managing people from the command line:** `list`, `set-password EMAIL`, `reset-2fa EMAIL` (lost phone: they set up a
 new code at their next sign-in), `unlock EMAIL`.
 
