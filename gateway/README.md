@@ -61,7 +61,7 @@ IIS runs the gateway itself through the ASP.NET Core Module (out of process): it
    yourself); change `data`; change the site's `logs` folder.
 3. **Certificate:** Let's Encrypt with Posh-ACME (`Install-Module Posh-ACME -Scope AllUsers`), using the `WebRoot`
    plugin on the Default Web Site (port 80, with a `web.config` serving extensionless files in
-   `.well-knowncme-challenge`). With only an IP address it is the `shortlived` profile: 6 days.
+   `.well-known\acme-challenge`). With only an IP address it is the `shortlived` profile: 6 days.
    `iis/renew.ps1` renews it when due and moves the binding; a scheduled task runs it as SYSTEM twice a day and at
    startup, writing `renew.log` next to the Posh-ACME data.
 4. **Firewall:** 443 and 80 only, as above.
