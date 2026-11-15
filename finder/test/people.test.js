@@ -55,6 +55,12 @@ test('each person sees only their own jobs, searches, settings, applications, an
     assert.equal((await f.other('/api/summary')).data.open, 2);
     assert.deepEqual((await f.other('/api/searches')).data, []);
     assert.deepEqual((await f.other('/api/apply')).data.settings.title_include, []);
+    // Their prepaid AI credit: none added yet; the admin has no wallet.
+    assert.deepEqual((await f.other('/api/apply')).data.wallet, { added: 0, charged: 0, left: 0 });
+    assert.equal((await f.admin('/api/apply')).data.wallet, null);
+    f.mine.raw.prepare("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 10, 'x', ?)").run(OTHER, ADMIN);
+    f.mine.raw.prepare("INSERT INTO billing (user_id, month, ai_calls, cost_usd, charge_usd) VALUES (?, '2026-11', 2, 1, 1.5)").run(OTHER);
+    assert.deepEqual((await f.other('/api/apply')).data.wallet, { added: 10, charged: 1.5, left: 8.5 });
     assert.deepEqual((await f.other('/api/applications')).data, []);
     assert.deepEqual((await f.other('/api/review')).data, []);
     assert.deepEqual((await f.other('/api/queue/orders')).data, []);

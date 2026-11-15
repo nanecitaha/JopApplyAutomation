@@ -347,12 +347,28 @@ def tokens_left(conn):
     return row['ai_token_limit'] - row['ai_tokens_used']
 
 
+def wallet(conn, user_id=None):
+    """A person's prepaid AI credit in dollars: added (by the admin), charged (their AI use at their price) and left."""
+    person = user_id or uid(conn)
+    added = conn.execute('SELECT COALESCE(SUM(amount_usd), 0) AS n FROM wallet_credits WHERE user_id = ?', (person,)).fetchone()['n']
+    charged = conn.execute('SELECT COALESCE(SUM(charge_usd), 0) AS n FROM billing WHERE user_id = ?', (person,)).fetchone()['n']
+    return {'added': added, 'charged': charged, 'left': added - charged}
+
+
+def wallet_empty(conn):
+    """Everyone but the admin needs credit left in their wallet for AI."""
+    row = conn.execute('SELECT role FROM users WHERE id = ?', (uid(conn),)).fetchone()
+    return bool(row) and row['role'] != 'admin' and wallet(conn)['left'] <= 0
+
+
 def spend_reached(conn):
     left = tokens_left(conn)
-    return spent(conn) >= spend_limit(conn) or (left is not None and left <= 0)
+    return spent(conn) >= spend_limit(conn) or (left is not None and left <= 0) or wallet_empty(conn)
 
 
 def limit_message(conn):
+    if wallet_empty(conn):
+        return 'Your AI credit is used up. Ask the admin to add credit.'
     left = tokens_left(conn)
     if left is not None and left <= 0:
         return 'Your AI token limit is reached. Ask the admin to raise it.'

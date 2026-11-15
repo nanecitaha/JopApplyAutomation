@@ -242,16 +242,37 @@ class People:
             self.conn.commit()
         self.activity(by, 'admin.rename', user_id, ip=ip)
 
-    def set_limits(self, user_id, cost_limit, price, by, ip=None):
-        """The admin limits a person's AI use in dollars (empty: no limit) and sets what they pay per dollar of it. Tokens
-        are shown, not limited here."""
-        number = lambda v: None if str(v).strip() == '' else float(v)
-        cost_limit, price = number(cost_limit), number(price)
-        if any(v is not None and v < 0 for v in (cost_limit, price)):
-            raise ValueError('The limit and the price are 0 or more.')
-        self.write('UPDATE users SET ai_cost_limit_usd = ?, price_per_usd = COALESCE(?, price_per_usd) WHERE id = ?',
-                   (cost_limit, price, user_id))
-        self.activity(by, 'admin.limits', user_id, {'usd': cost_limit, 'price': price}, ip=ip)
+    def set_price(self, user_id, price, by, ip=None):
+        """What a person pays per dollar of AI cost. Their wallet is charged at it from then on."""
+        try:
+            price = float(price)
+        except (TypeError, ValueError):
+            raise ValueError('The price is a number, like 1 or 1.5.')
+        if price < 0:
+            raise ValueError('The price is 0 or more.')
+        self.write('UPDATE users SET price_per_usd = ? WHERE id = ?', (price, user_id))
+        self.activity(by, 'admin.price', user_id, {'price': price}, ip=ip)
+
+    def wallet(self, user_id):
+        """Prepaid AI credit in dollars: added by the admin, charged for AI use (cost x price), and left."""
+        added = self.one('SELECT COALESCE(SUM(amount_usd), 0) AS n FROM wallet_credits WHERE user_id = ?', (user_id,))['n']
+        charged = self.one('SELECT COALESCE(SUM(charge_usd), 0) AS n FROM billing WHERE user_id = ?', (user_id,))['n']
+        return {'added': added, 'charged': charged, 'left': added - charged}
+
+    def change_credit(self, user_id, amount, add, by, ip=None):
+        """The admin adds dollars to a person's wallet, or takes them back."""
+        try:
+            amount = round(float(amount), 2)
+        except (TypeError, ValueError):
+            raise ValueError('Enter an amount in dollars, like 5 or 2.50.')
+        if not 0 < amount <= 10000:
+            raise ValueError('Enter an amount above $0.')
+        if not self.by_id(user_id):
+            raise ValueError('bad id')
+        amount = amount if add else -amount
+        self.write('INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, ?, ?, ?)', (user_id, amount, now_iso(self.clock()), by))
+        self.activity(by, 'admin.credit', user_id, {'usd': amount}, ip=ip)
+        return self.wallet(user_id)
 
     def new_key(self, user_id, ip=None):
         """A new key for the extension. Returned once, to show; only its fingerprint is kept. The old one stops working."""
@@ -434,6 +455,11 @@ def money(v):
     return f'${float(v or 0):,.4f}'
 
 
+def dollars(v):
+    v = float(v or 0)
+    return f'-${-v:,.2f}' if v < -0.005 else f'${max(v, 0):,.2f}'
+
+
 def account_page(people, user, csrf, message='', ok=False, new_key=None):
     status = {'pending': 'Waiting for the admin to approve your request.', 'approved': 'Approved.',
               'rejected': 'Your request was not approved.', 'removed': 'Your access was removed.'}[user['status']]
@@ -454,11 +480,13 @@ def account_page(people, user, csrf, message='', ok=False, new_key=None):
 <label>What it is<select name="kind">{rows}</select></label><label>File<input name="file" type="file" required></label><button>Upload</button></form>''')
         month = now_iso()[:7]
         bill = people.one('SELECT ai_calls, input_tokens, output_tokens, cost_usd, charge_usd FROM billing WHERE user_id = ? AND month = ?', (user['id'], month))
-        limits = [f'{user["ai_token_limit"]:,} tokens' if user['ai_token_limit'] is not None else '',
-                  f'${user["ai_cost_limit_usd"]:g}' if user['ai_cost_limit_usd'] is not None else '']
-        parts.append(f'''<h2>AI use</h2><p>This month: {(bill["ai_calls"] if bill else 0):,} calls, {((bill["input_tokens"] + bill["output_tokens"]) if bill else 0):,} tokens,
-{money(bill["charge_usd"] if bill else 0)} to pay. All time: {user["ai_tokens_used"]:,} tokens.</p>
-<p>Your limit: {esc(" and ".join(x for x in limits if x) or "none set")}.</p>''')
+        wallet = people.wallet(user['id'])
+        left = ('Not limited (admin).' if user['role'] == 'admin' else
+                f'<strong>{dollars(wallet["left"])} left</strong> of {dollars(wallet["added"])} added.' +
+                (' Your AI is stopped until the admin adds credit.' if wallet['left'] <= 0 else ''))
+        parts.append(f'''<h2>AI use</h2><p>Wallet: {left}</p>
+<p>This month: {(bill["ai_calls"] if bill else 0):,} calls, {((bill["input_tokens"] + bill["output_tokens"]) if bill else 0):,} tokens,
+{dollars(bill["charge_usd"] if bill else 0)} charged. All time: {user["ai_tokens_used"]:,} tokens, {dollars(wallet["charged"])} charged.</p>''')
     return page('Your account', ''.join(parts), nav_html(user, csrf))
 
 
@@ -471,16 +499,21 @@ def admin_page(people, me, csrf, message='', ok=False):
     people_rows = []
     for p in people.all("SELECT * FROM users WHERE status IN ('approved', 'removed', 'rejected') ORDER BY role, name"):
         signins = people.one("SELECT COUNT(*) AS n FROM user_sign_ins WHERE user_id = ? AND result = 'ok'", (p['id'],))['n']
-        limits = f'''<form method="post" action="/gateway/admin/limits">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
-<label class="note">$ limit (all time)<input name="usd" value="{esc(p["ai_cost_limit_usd"] if p["ai_cost_limit_usd"] is not None else "")}" placeholder="no limit"></label>
-<label class="note">Price per $1 of AI<input name="price" value="{esc(p["price_per_usd"])}"></label><button>Save</button></form>'''
+        wallet = people.wallet(p['id'])
+        balance = ('<span class="note">not limited (admin)</span>' if p['role'] == 'admin' else
+                   f'<strong class="{"err" if wallet["left"] <= 0 else "ok"}">{dollars(wallet["left"])} left</strong>')
+        credit = f'''{balance}<br><span class="note">{dollars(wallet["added"])} added, {dollars(wallet["charged"])} used</span>
+<form method="post" action="/gateway/admin/credit">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
+<input name="usd" inputmode="decimal" placeholder="$" aria-label="Dollars"><button name="action" value="add">Add</button><button name="action" value="remove">Remove</button></form>'''
+        price = f'''<form method="post" action="/gateway/admin/price">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
+<input name="price" value="{esc(f"{p['price_per_usd']:g}")}" inputmode="decimal" aria-label="Price per dollar of AI cost"><button>Save</button></form>'''
         remove = (f'<form method="post" action="/gateway/admin/remove">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}"><button>Remove</button></form>'
                   if p['role'] != 'admin' and p['status'] == 'approved' else '')
         rename = f'''<form method="post" action="/gateway/admin/rename">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
 <input name="name" value="{esc(p["name"])}" aria-label="Name" style="width:10em"><button>Rename</button></form>'''
         people_rows.append(f'''<tr><td>{rename}<br>{esc(p["email"])}<br><span class="note">{esc(p["role"])}, {esc(p["status"])}</span></td>
 <td>{esc((p["last_seen_at"] or "never")[:16].replace("T", " "))}<br><span class="note">{esc(p["last_seen_ip"] or "")}</span><br>{signins} sign-ins</td>
-<td>{p["ai_tokens_used"]:,} tokens<br>{money(p["ai_cost_usd"])} cost</td><td>{limits}</td><td>{remove}</td></tr>''')
+<td>{p["ai_tokens_used"]:,} tokens<br>{money(p["ai_cost_usd"])} cost<br>{dollars(wallet["charged"])} charged</td><td>{credit}</td><td>{price}</td><td>{remove}</td></tr>''')
     bills = people.all('SELECT b.*, u.name FROM billing b JOIN users u ON u.id = b.user_id ORDER BY b.month DESC, u.name LIMIT 60')
     bill_rows = ''.join(f'''<tr><td>{esc(b["month"])}</td><td>{esc(b["name"])}</td><td>{b["ai_calls"]:,}</td><td>{b["input_tokens"] + b["output_tokens"]:,}</td>
 <td>{money(b["cost_usd"])}</td><td>{money(b["charge_usd"])}</td><td><form method="post" action="/gateway/admin/paid">{hidden}
@@ -490,8 +523,9 @@ def admin_page(people, me, csrf, message='', ok=False):
     signin_rows = ''.join(f'<tr><td>{esc(s["at"][:19].replace("T", " "))}</td><td>{esc(s["name"] or s["name_tried"])}</td><td>{esc(s["ip"])}</td><td>{esc(s["result"])}</td></tr>'
                           for s in signins) or '<tr><td colspan="4">None yet.</td></tr>'
     body = f'''{message_html(message, ok)}<h2>Requests</h2><table><tr><th>Name</th><th>Email</th><th>Asked (UTC)</th><th></th></tr>{rows}</table>
-<h2>People</h2><p class="note">Limits: tokens and dollars of AI cost (empty: none). Price: what you charge per dollar of AI cost.</p>
-<table><tr><th>Person</th><th>Last seen (UTC)</th><th>AI use</th><th>Limits and price</th><th></th></tr>{"".join(people_rows)}</table>
+<h2>People</h2><p class="note">AI use is all time. Wallet: prepaid credit in dollars; each AI call takes its cost times the
+person's price, and their AI stops at $0. Price: what you charge per $1 of AI cost (1 = at cost).</p>
+<table><tr><th>Person</th><th>Last seen (UTC)</th><th>AI use (all time)</th><th>Wallet</th><th>Price per $1</th><th></th></tr>{"".join(people_rows)}</table>
 <h2>Billing</h2><table><tr><th>Month</th><th>Person</th><th>Calls</th><th>Tokens</th><th>Cost</th><th>To charge</th><th></th></tr>{bill_rows}</table>
 <h2>Recent sign-ins</h2><table><tr><th>When (UTC)</th><th>Who</th><th>Address</th><th>Result</th></tr>{signin_rows}</table>'''
     return page('Admin', body, nav_html(me, csrf))
@@ -799,9 +833,13 @@ class Gateway:
                         if path == '/gateway/admin/decide':
                             people.decide(target, user['id'], form.get('decision') == 'approve', ip=ip)
                             note = 'Approved: they can sign in and make their key.' if form.get('decision') == 'approve' else 'Rejected.'
-                        elif path == '/gateway/admin/limits':
-                            people.set_limits(target, form.get('usd', ''), form.get('price', ''), user['id'], ip)
-                            note = 'Limits saved.'
+                        elif path == '/gateway/admin/price':
+                            people.set_price(target, form.get('price', ''), user['id'], ip)
+                            note = 'Price saved.'
+                        elif path == '/gateway/admin/credit':
+                            add = form.get('action') != 'remove'
+                            w = people.change_credit(target, form.get('usd', ''), add, user['id'], ip)
+                            note = f'{"Added" if add else "Removed"} {dollars(form.get("usd"))}. Wallet: {dollars(w["left"])} left.'
                         elif path == '/gateway/admin/remove':
                             people.remove(target, user['id'], ip)
                             note = 'Removed: their sign-in and key stopped working.'

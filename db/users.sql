@@ -183,3 +183,16 @@ CREATE TABLE IF NOT EXISTS ai_calls (
   at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ai_calls_application ON ai_calls (user_id, application_id);
+
+-- Prepaid AI credit, in dollars. The admin adds credit or takes it back; a person's wallet is everything added minus what
+-- their AI use was charged (billing.charge_usd, cost x their price). Their AI stops at $0. The admin's own use is not
+-- limited by it.
+CREATE TABLE IF NOT EXISTS wallet_credits (
+  id INTEGER PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users (id),
+  amount_usd REAL NOT NULL,                  -- + added, - taken back
+  at TEXT NOT NULL,
+  by_user TEXT REFERENCES users (id),
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS wallet_credits_user ON wallet_credits (user_id);

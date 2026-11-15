@@ -1025,6 +1025,7 @@ class TwoPeople(Base):
     def setUp(self):
         super().setUp()
         add_person(self.conn, OTHER, 'other-key', name='Other Person')
+        self.conn.execute("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 10, 'x', ?)", (OTHER, ADMIN))
         self.mine = add_job(self.conn, 1, company='Mine')
         self.theirs = add_job(self.conn, 2, company='Theirs', user_id=OTHER)
         self.conn.execute("INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, ?, 'New', 'x', 'x')", (OTHER, self.mine))
@@ -1095,6 +1096,34 @@ class TwoPeople(Base):
         finally:
             conn.close()
         self.assertFalse(store.spend_reached(self.conn))  # the admin's own spending is separate
+
+    def test_ai_stops_when_their_wallet_is_used_up_but_never_for_the_admin(self):
+        conn = store.connect(os.path.join(TMP, 'jobs.db'), OTHER)
+        try:
+            self.conn.execute('UPDATE users SET price_per_usd = 4 WHERE id = ?', (OTHER,))
+            self.conn.commit()
+            store.record_ai_usage(conn, 'tailor', 'claude-haiku-5-5', 1000, 200, 2.0)  # charged $8 of their $10
+            conn.commit()
+            self.assertEqual(store.wallet(conn), {'added': 10, 'charged': 8.0, 'left': 2.0})
+            self.assertFalse(store.spend_reached(conn))
+            store.record_ai_usage(conn, 'tailor', 'claude-haiku-5-5', 1000, 200, 0.5)  # $2 more: nothing left
+            conn.commit()
+            self.assertTrue(store.spend_reached(conn))
+            self.assertEqual(store.limit_message(conn), 'Your AI credit is used up. Ask the admin to add credit.')
+            self.assertFalse(self.other('/batch/start', {'count': 1}).get_json()['ok'])
+            client = fake_client()
+            with mock.patch.object(ai, 'client_factory', lambda: client):
+                with self.assertRaises(ai.SpendLimitReached):
+                    ai.call_model(conn, 'tailor', 's', 'u', 100, 'low')
+            client.messages.create.assert_not_called()
+            # Credit added: AI works again.
+            self.conn.execute("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 5, 'x', ?)", (OTHER, ADMIN))
+            self.conn.commit()
+            self.assertFalse(store.spend_reached(conn))
+        finally:
+            conn.close()
+        self.assertEqual(store.wallet(self.conn)['added'], 0)
+        self.assertFalse(store.spend_reached(self.conn))  # the admin has no wallet and is never stopped by it
 
 
 class FillerRecordAndActivity(Base):

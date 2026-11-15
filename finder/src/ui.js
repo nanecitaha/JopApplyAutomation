@@ -173,6 +173,16 @@ export function jobDetail(db, url) {
 
 /* ---------- applying: settings, spending, and what was answered ---------- */
 const AI_MODELS = ['claude-haiku-5-5']; // Haiku only
+// A person's prepaid AI credit in dollars (docs/multi-user.md): added by the admin minus what their AI use was charged.
+// Null for the admin, whose AI is not limited by it.
+export function walletOf(db) {
+  const me = db.prepare('SELECT role FROM users WHERE id = ?').get(uidOf(db));
+  if (!me || me.role === 'admin') return null;
+  const added = db.prepare('SELECT COALESCE(SUM(amount_usd), 0) AS n FROM wallet_credits WHERE user_id = ?').get(uidOf(db)).n;
+  const charged = db.prepare('SELECT COALESCE(SUM(charge_usd), 0) AS n FROM billing WHERE user_id = ?').get(uidOf(db)).n;
+  return { added, charged, left: added - charged };
+}
+
 const SETTING_DEFAULTS = { title_include: [], title_exclude: [], spend_limit_usd: 5, ai_model: AI_MODELS[0], daily_limit: 50, per_company_daily_limit: 2, standard_answers: '', skip_citizen_required: false, skip_clearance_required: false };
 
 export function readSettings(db) {
@@ -227,7 +237,7 @@ export function applyView(db) {
   const queueRows = db.prepare(`SELECT j.title, d.description, (d.description IS NOT NULL AND d.description <> '') AS described FROM user_jobs u JOIN jobs j ON j.url = u.url
     LEFT JOIN job_details d ON d.url = j.url WHERE u.user_id = ? AND j.closed_at IS NULL AND u.manual_only = 0 AND j.region = 'us' AND u.status IN ('New', 'ReadyToApply')
     AND j.ats IN ('greenhouse', 'ashby', 'lever', 'workday') AND j.apply_url LIKE 'http%'`).all(uidOf(db)).filter((r) => titleMatches(settings, r.title) && !ruledOut(settings, r.description));
-  // The limits the admin set for this person (null: none), beside their own spending limit.
+  // The limits the admin set for this person (null: none), beside their own spending limit, and their prepaid wallet.
   const limits = db.prepare('SELECT ai_token_limit AS tokenLimit, ai_cost_limit_usd AS costLimit, ai_tokens_used AS tokensUsed FROM users WHERE id = ?').get(uidOf(db)) ?? {};
   return {
     settings,
@@ -241,6 +251,7 @@ export function applyView(db) {
     queueNeedsDescription: queueRows.filter((r) => !r.described).length,
     pendingReview: db.prepare("SELECT COUNT(*) AS n FROM application_answers WHERE user_id = ? AND review = 'pending'").get(uidOf(db)).n,
     limits: { ...limits },
+    wallet: walletOf(db),
   };
 }
 

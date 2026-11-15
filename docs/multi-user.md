@@ -88,6 +88,10 @@ URL, search id, file kind, user id) · `detail` (JSON, short) · `ip` · `via`
 (`ok` | `failed` | `stopped`) · `error`
 
 **`billing`**: one row per person per month.
+
+**`wallet_credits`**: prepaid AI credit, one row per change: `user_id` · `amount_usd` (+ added, - taken back) · `at` ·
+`by_user` · `note`. A wallet is everything added minus everything charged (`billing.charge_usd`). Everyone but the admin
+needs credit left for AI; at $0 the server refuses AI calls and batches until the admin adds more.
 `user_id` · `month` (`2026-11`; key with `user_id`) · `ai_calls` · `input_tokens` · `output_tokens` · `cached_tokens` ·
 `cost_usd` (Anthropic's price) · `charge_usd` (what the owner charges) · `paid` (0/1) · `paid_at` · `note`
 

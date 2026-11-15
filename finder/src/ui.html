@@ -685,7 +685,8 @@ async function loadApply() {
   const share = s.spend_limit_usd ? Math.min(view.spent / s.spend_limit_usd, 1) : 1;
   $('#spend-bar').style.width = `${share * 100}%`;
   $('#spend-bar').className = share >= 1 ? 'full' : '';
-  $('#spend-line').textContent = `${money(view.spent)} of ${money(s.spend_limit_usd)} used.${share >= 1 ? ' Batches stop until you raise the limit.' : ''}${view.costPerApplication != null ? ` About ${money(view.costPerApplication)} per submitted application.` : ''}`;
+  const wallet = view.wallet ? ` Wallet: $${Math.max(view.wallet.left, 0).toFixed(2)} of AI credit left${view.wallet.left <= 0 ? '; AI is stopped until the admin adds credit' : ''}.` : '';
+  $('#spend-line').textContent = `${money(view.spent)} of ${money(s.spend_limit_usd)} used.${share >= 1 ? ' Batches stop until you raise the limit.' : ''}${view.costPerApplication != null ? ` About ${money(view.costPerApplication)} per submitted application.` : ''}${wallet}`;
   $('#spend-detail').textContent = view.byPurpose.length
     ? view.byPurpose.map((p) => `${p.purpose === 'tech_stack' ? 'Tech stacks' : 'Form answers'} (${p.model}): ${p.calls} calls, ${money(p.cost)}`).join(' · ') + '. This is an estimate from token counts; the Anthropic Console has the actual bill.'
     : 'No AI calls yet.';

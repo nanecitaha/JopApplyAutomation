@@ -20,8 +20,8 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 - **Account** (`/gateway/account`): whether you are approved; **Make my key** / **Make a new key** for the extension (shown
   once: only its fingerprint is kept, and a new one stops the old one); uploads (resume template, backup resume,
   experience.json, answer style, an answer bank export); this month's AI use and your limit.
-- **Admin** (`/gateway/admin`, admin only): approve or reject requests; each person's last sign-in, AI use (tokens and dollars),
-  a dollar limit (all time) and price; rename (the name is locked for everyone else) or remove someone; monthly billing with a Paid switch;
+- **Admin** (`/gateway/admin`, admin only): approve or reject requests; each person's last sign-in, all-time AI use (tokens and dollars),
+  their wallet (prepaid AI credit: add or remove dollars; their AI stops at $0) and price; rename (the name is locked for everyone else) or remove someone; monthly billing with a Paid switch;
   the latest sign-ins.
 
 ## How it keeps people apart

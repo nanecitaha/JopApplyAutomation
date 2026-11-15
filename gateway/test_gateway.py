@@ -352,17 +352,40 @@ class KeysUploadsAndBilling(Base):
         _, user = self.ask_for_access()
         a = self.approve(user['id'])
         page_text = a.get('/gateway/admin')[1]
-        self.assertNotIn('name="tokens"', page_text)  # dollars are limited; tokens are only shown
+        self.assertNotIn('name="tokens"', page_text)  # tokens are only shown
         self.assertIn('tokens', page_text)
-        a.post('/gateway/admin/limits', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'tokens': '50000', 'usd': '2.5', 'price': '1.5'})
-        row = self.people.by_id(user['id'])
-        self.assertEqual((row['ai_token_limit'], row['ai_cost_limit_usd'], row['price_per_usd']), (None, 2.5, 1.5))
+        a.post('/gateway/admin/price', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'price': '1.5'})
+        self.assertEqual(self.people.by_id(user['id'])['price_per_usd'], 1.5)
         a.post('/gateway/admin/rename', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'name': 'Renamed Person'})
         self.assertEqual(self.people.one("SELECT answer FROM answer_bank WHERE user_id = ? AND id = 'first_name'", (user['id'],))['answer'], 'Renamed')
         self.people.write("INSERT INTO billing (user_id, month, ai_calls, cost_usd, charge_usd) VALUES (?, '2026-11', 3, 1.0, 1.5)", (user['id'],))
         self.assertIn('$1.5000', a.get('/gateway/admin')[1])
         a.post('/gateway/admin/paid', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'month': '2026-11', 'paid': '1'})
         self.assertEqual(self.people.one('SELECT paid FROM billing WHERE user_id = ?', (user['id'],))['paid'], 1)
+
+    def test_the_admin_adds_and_takes_back_wallet_credit_and_everyone_sees_whats_left(self):
+        b, user = self.ask_for_access()
+        a = self.approve(user['id'])
+        self.assertEqual(self.people.wallet(user['id'])['left'], 0)
+        add = lambda usd, action='add': a.post('/gateway/admin/credit', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'usd': usd, 'action': action})
+        status, text, _ = add('10')
+        self.assertEqual(status, 200, text)
+        self.assertIn('Added $10.00. Wallet: $10.00 left.', text)
+        add('2.5', 'remove')
+        # Their AI use is charged at their price: $2 of cost at 1.5 is $3.
+        self.people.write("UPDATE users SET price_per_usd = 1.5 WHERE id = ?", (user['id'],))
+        self.people.write("INSERT INTO billing (user_id, month, ai_calls, cost_usd, charge_usd) VALUES (?, '2026-11', 4, 2.0, 3.0)", (user['id'],))
+        self.assertEqual(self.people.wallet(user['id']), {'added': 7.5, 'charged': 3.0, 'left': 4.5})
+        self.assertIn('$4.50 left', a.get('/gateway/admin')[1])
+        self.first_sign_in(b, 'new@example.test')
+        self.assertIn('$4.50 left', b.get('/gateway/account')[1])
+        for bad in ('', 'abc', '0', '-5'):
+            self.assertEqual(add(bad)[0], 400, bad)
+        rows = self.people.all('SELECT amount_usd, by_user FROM wallet_credits WHERE user_id = ? ORDER BY id', (user['id'],))
+        self.assertEqual([tuple(r) for r in rows], [(10.0, self.admin_id), (-2.5, self.admin_id)])
+        # Only the admin can change a wallet.
+        self.assertEqual(b.post('/gateway/admin/credit', {'csrf': b.csrf('/gateway/account'), 'id': user['id'], 'usd': '100', 'action': 'add'})[0], 404)
+        self.assertEqual(self.people.wallet(user['id'])['left'], 4.5)
 
 
 class Proxy(Base):
