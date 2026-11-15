@@ -334,11 +334,15 @@ class People:
         return cur.lastrowid
 
     def session_active(self, row_id, user_id, ip):
-        self.write('UPDATE user_sign_ins SET last_active_at = ? WHERE id = ?', (now_iso(self.clock()), row_id))
+        self.write('UPDATE user_sign_ins SET last_active_at = ? WHERE user_id = ? AND id = ?', (now_iso(self.clock()), user_id, row_id))
         self.write('UPDATE users SET last_seen_at = ?, last_seen_ip = ? WHERE id = ?', (now_iso(self.clock()), ip, user_id))
 
-    def session_ended(self, row_id, reason):
-        self.write('UPDATE user_sign_ins SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL', (now_iso(self.clock()), reason, row_id))
+    def session_ended(self, user_id, row_id, reason):
+        self.write('UPDATE user_sign_ins SET ended_at = ?, end_reason = ? WHERE user_id = ? AND id = ? AND ended_at IS NULL',
+                   (now_iso(self.clock()), reason, user_id, row_id))
+
+    def session_row(self, user_id, row_id, token):
+        self.write('UPDATE user_sign_ins SET session_id = ? WHERE user_id = ? AND id = ?', (fingerprint(token)[:32], user_id, row_id))
 
 
 # ---------- sessions ----------
@@ -615,7 +619,7 @@ class Gateway:
         user = p.by_id(user['id'])
         row = p.sign_in_row(user['id'], address, ip, agent, 'ok')
         token = self.sessions.create(user, row)
-        p.write('UPDATE user_sign_ins SET session_id = ? WHERE id = ?', (fingerprint(token)[:32], row))
+        p.session_row(user['id'], row, token)
         self.log(f'signed in: {user["email"]} from {ip}')
         return token, None
 
@@ -632,7 +636,7 @@ class Gateway:
         self.sessions.end(token)
         user = self.people.by_id(user['id'])
         new = self.sessions.create(user, s['row'])
-        self.people.write('UPDATE user_sign_ins SET session_id = ? WHERE id = ?', (fingerprint(new)[:32], s['row']))
+        self.people.session_row(user['id'], s['row'], new)
         return new, None
 
     def user_for(self, token, ip=''):
@@ -640,14 +644,14 @@ class Gateway:
         status or key changed since it began, or its time ran out; the end is recorded."""
         s, ended = self.sessions.find(token)
         if ended:
-            self.people.session_ended(ended[0]['row'], ended[1])
+            self.people.session_ended(ended[0]['id'], ended[0]['row'], ended[1])
         if not s:
             return None, None
         user = self.people.by_id(s['id'])
         if not user or People.stamp(user) != s['stamp']:
             self.sessions.end(token)
             reason = 'removed' if not user or user['status'] == 'removed' else 'password_reset'
-            self.people.session_ended(s['row'], reason)
+            self.people.session_ended(s['id'], s['row'], reason)
             return None, None
         if self.clock() - s['noted'] > 60:
             s['noted'] = self.clock()
@@ -833,7 +837,7 @@ class Gateway:
                 if path == '/_gw/logout' and unsafe_method(self):
                     s = gw.sessions.end(token)
                     if s:
-                        people.session_ended(s['row'], 'signed_out')
+                        people.session_ended(s['id'], s['row'], 'signed_out')
                     return self.go('/_gw/login', [f'{SESSION_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'])
                 if path == '/_gw/account':
                     return self.reply(200, account_page(people, user, session['csrf']))
