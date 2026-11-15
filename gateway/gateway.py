@@ -1356,10 +1356,15 @@ class Gateway:
 
             def reply(self, status, body, content_type='text/html; charset=utf-8', headers=None):
                 data = body.encode() if isinstance(body, str) else body
+                # Answered before the request's body was read (a refusal): close this connection, or IIS, which reuses
+                # it, would send the unread bytes on as the start of the next request.
+                unread = not self.body_read and int(self.headers.get('Content-Length') or 0) > 0
+                if unread:
+                    self.close_connection = True
                 self.send_response(status)
                 for k, v in {**SECURITY_HEADERS, 'Content-Type': content_type, 'Cache-Control': 'no-store',
                              'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
-                             'Content-Length': str(len(data)), **(headers or {})}.items():
+                             'Content-Length': str(len(data)), **({'Connection': 'close'} if unread else {}), **(headers or {})}.items():
                     for item in (v if isinstance(v, list) else [v]):
                         self.send_header(k, item)
                 self.end_headers()
@@ -1374,7 +1379,9 @@ class Gateway:
                 length = int(self.headers.get('Content-Length') or 0)
                 if length > MAX_BODY:
                     raise ValueError('too large')
-                return self.rfile.read(length) if length else b''
+                data = self.rfile.read(length) if length else b''
+                self.body_read = True
+                return data
 
             def form(self):
                 parsed = parse_qs(self.body().decode('utf-8', 'replace'))
@@ -1384,6 +1391,7 @@ class Gateway:
 
             def handle_one_request(self):
                 self.status_sent = None
+                self.body_read = False
                 self.who = '-'
                 super().handle_one_request()
                 if getattr(self, 'command', None) and self.status_sent:

@@ -560,6 +560,23 @@ class SmartFillerCalls(Base):
         self.assertEqual(ext_call(Browser(self.port), 'POST', '/ext/crawl/jobs', key, body={'runId': 1, 'jobs': []})[0], 200)
         self.assertEqual(ext_call(Browser(self.port), 'GET', '/ext/crawl/other', key)[0], 404)
 
+    def test_a_refused_request_body_never_becomes_the_next_request(self):
+        """IIS reuses its connection to the gateway: a body left unread after a refusal must not be read as the start
+        of the next request (it was, once: a 501 'Unsupported method')."""
+        import socket
+        body = b'{"email":"x@example.invalid","password":"x","device":"checkdevice01"}'
+        first = (b'POST /ext/sign-in HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.test\r\nContent-Type: application/json\r\n'
+                 b'Content-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
+        second = b'GET /gateway/login HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'
+        with socket.create_connection(('127.0.0.1', self.port), timeout=10) as s:
+            s.sendall(first + second)
+            data = b''
+            while chunk := s.recv(65536):
+                data += chunk
+        self.assertTrue(data.startswith(b'HTTP/1.1 403'), data[:80])
+        self.assertIn(b'Connection: close', data.split(b'\r\n\r\n')[0])
+        self.assertNotIn(b'501', data)  # the unread body was never taken for a request
+
     def test_when_the_app_is_down_the_extension_gets_a_plain_answer(self):
         user, key = self.ready_person()
         self.gateway.server_port = 9  # nothing listens there
