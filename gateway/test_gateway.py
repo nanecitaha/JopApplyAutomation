@@ -74,9 +74,11 @@ class Browser:
     def __init__(self, port, ip='203.0.113.7'):
         self.port, self.ip, self.cookies = port, ip, {}
 
-    def request(self, method, path, form=None, origin=ORIGIN, raw=None, content_type=None, accept='text/html'):
+    def request(self, method, path, form=None, origin=ORIGIN, raw=None, content_type=None, accept='text/html', host=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
         headers = {'Accept': accept, 'X-Forwarded-For': self.ip, 'User-Agent': 'TestBrowser/1'}
+        if host:
+            headers['Host'] = host
         if self.cookies:
             headers['Cookie'] = '; '.join(f'{k}={v}' for k, v in self.cookies.items())
         if origin and method != 'GET':
@@ -294,6 +296,24 @@ class SignIn(Base):
         self.assertEqual(a.post('/gateway/account/key', {'csrf': 'forged'})[0], 403)
         self.assertEqual(a.post('/api/run', {'task': 'x'}, origin=None)[0], 403)
         self.assertIsNone(self.people.by_id(self.admin_id)['key_hash'])
+
+    def test_old_addresses_go_to_the_public_origin_with_the_same_path(self):
+        self.gateway.redirect_hosts = {'192.0.2.10', 'www.jobs.test'}
+        b = Browser(self.port)
+        for host in ('192.0.2.10', '192.0.2.10:443', 'WWW.jobs.test'):
+            status, _, headers = b.get('/gateway/login?next=%2Fjobs&x=1', host=host)
+            self.assertEqual((status, headers.get('Location')), (301, ORIGIN + '/gateway/login?next=%2Fjobs&x=1'))
+        status, _, headers = b.post('/gateway/login', {'csrf': 'x'}, host='192.0.2.10', origin='https://192.0.2.10')
+        self.assertEqual((status, headers.get('Location')), (301, ORIGIN + '/gateway/login'))
+        # The address to go to never comes from the request: another Host is not sent anywhere.
+        status, _, headers = b.get('/gateway/login', host='evil.test')
+        self.assertEqual(status, 200)
+        self.assertNotIn('Location', headers)
+        # The public address itself is served, and signing in there works.
+        self.assertEqual(b.get('/gateway/login', host='jobs.test')[0], 200)
+        status, _, headers = self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD)
+        self.assertEqual((status, headers.get('Location')), (303, '/'))
+        self.assertEqual(gw.Gateway(self.people, ORIGIN, SECRET, redirect_hosts=['jobs.test:443', '192.0.2.10']).redirect_hosts, {'192.0.2.10'})
 
     def test_the_log_never_has_passwords_or_keys(self):
         b = Browser(self.port)

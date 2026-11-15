@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Job Apply sign-in gateway, run by IIS (docs: gateway/README.md). IIS starts gateway.py and passes it the port. -->
+<!-- Job Apply sign-in gateway, run by IIS (docs: gateway/README.md). IIS starts gateway.py and passes it the port.
+     YOUR.DOMAIN is the address people use; each redirect-host (the server's IP, www.) is sent there with a 301. -->
+
 <configuration>
   <system.webServer>
     <handlers>
       <add name="aspNetCore" path="*" verb="*" modules="AspNetCoreModuleV2" resourceType="Unspecified" />
     </handlers>
-    <aspNetCore processPath="C:\path\to\python.exe" arguments="-I &quot;C:\path\to\JopApplyAutomation\gateway\gateway.py&quot; serve --public-origin https://YOUR.ADDRESS" hostingModel="outofprocess" stdoutLogEnabled="true" stdoutLogFile="C:\inetpub\jobapply\logs\gateway" startupTimeLimit="60" requestTimeout="00:05:00">
+    <aspNetCore processPath="C:\path\to\python.exe" arguments="-I &quot;C:\path\to\JopApplyAutomation\gateway\gateway.py&quot; serve --public-origin https://YOUR.DOMAIN --redirect-host YOUR.ADDRESS --redirect-host www.YOUR.DOMAIN" hostingModel="outofprocess" stdoutLogEnabled="true" stdoutLogFile="C:\inetpub\jobapply\logs\gateway" startupTimeLimit="60" requestTimeout="00:05:00">
       <environmentVariables>
         <environmentVariable name="PYTHONDONTWRITEBYTECODE" value="1" />
         <environmentVariable name="PYTHONUNBUFFERED" value="1" />

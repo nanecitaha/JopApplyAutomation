@@ -51,7 +51,10 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 1. **The database:** move it to the several-people shape once (README, "Moving an existing database").
 2. **Your password:** `python gateway/gateway.py set-password you@example.com`.
 3. **A name for the machine:** a DNS name, like `jobs.example.com`, pointing at this machine's address.
-4. **The gateway:** `python gateway/gateway.py serve --public-origin https://jobs.example.com`.
+4. **The gateway:** `python gateway/gateway.py serve --public-origin https://jobs.example.com`. Add
+   `--redirect-host OLD` (more than once if needed, e.g. the server's IP and `www.jobs.example.com`) to send requests for
+   an old address to the public origin with a 301, same path and query. The new address always comes from
+   `--public-origin`, never from the request. Sign-in cookies belong to one host, so people sign in again after a move.
 5. **HTTPS:** install Caddy, copy `Caddyfile.example` to `Caddyfile` with your name in it, and run `caddy run --config Caddyfile`.
 6. **Firewall:** allow inbound 443 and 80 only. Leave 5070, 4173 and 8470 closed.
 
@@ -62,15 +65,19 @@ IIS runs the gateway itself through the ASP.NET Core Module (out of process): it
 
 1. **Site:** a folder like `C:\inetpub\jobapply` holding `iis/web.config.example` as `web.config`, with the paths and the
    address filled in. An app pool `JobApply` (No Managed Code, ApplicationPoolIdentity, AlwaysRunning, no idle timeout),
-   and a site `JobApply` on https port 443 with the certificate.
+   and a site `JobApply` on https port 443: one SNI binding (host name, "Require SNI") per DNS name with the domain
+   certificate, plus, while the old IP address must still answer, the binding with no host name and the IP
+   certificate. The gateway redirects the IP to the domain (`--redirect-host`).
 2. **What the app pool may touch:** read Python's folder, the repo folder itself, `gateway`, `server` and `db`; read
    `private\config.json` and `private\gateway-secret` only (make the secret first by running the gateway once as
    yourself); change `data`; change the site's `logs` folder.
 3. **Certificate:** Let's Encrypt with Posh-ACME (`Install-Module Posh-ACME -Scope AllUsers`), using the `WebRoot`
    plugin on the Default Web Site (port 80, with a `web.config` serving extensionless files in
-   `.well-known\acme-challenge`). With only an IP address it is the `shortlived` profile: 6 days.
-   `iis/renew.ps1` renews it when due and moves the binding; a scheduled task runs it as SYSTEM twice a day and at
-   startup, writing `renew.log` next to the Posh-ACME data.
+   `.well-known\acme-challenge`): `New-PACertificate 'jobs.example.com','www.jobs.example.com' -Plugin WebRoot
+   -PluginArgs @{ WRPath = 'C:\inetpub\wwwroot' } -Install` (90 days). An IP address only gets the `shortlived`
+   profile: 6 days. `iis/renew.ps1` renews each certificate in its list when due and moves the bindings named for it;
+   a scheduled task runs it as SYSTEM twice a day and at startup, writing `renew.log` next to the Posh-ACME data.
+   Once nobody uses the IP any more, drop its line from the list (and its binding).
 4. **Firewall:** 443 and 80 only, as above.
 
 **Managing people from the command line:** `list`, `set-password EMAIL`, `unlock EMAIL`.

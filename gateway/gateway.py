@@ -913,11 +913,23 @@ def load_gateway_secret(path):
 
 # ---------- the gateway ----------
 
+def host_only(value):
+    """The host name of a Host header or netloc, lower case, without the port: '[::1]:443' -> '[::1]', 'A.com:8' -> 'a.com'."""
+    value = (value or '').strip().lower()
+    if value.startswith('['):
+        return value.partition(']')[0] + ']'
+    return value.partition(':')[0]
+
+
 class Gateway:
-    def __init__(self, people, public_origin, secret, dashboard_port=4173, clock=time.time, backend_host='127.0.0.1', log=None, server_port=5070):
+    def __init__(self, people, public_origin, secret, dashboard_port=4173, clock=time.time, backend_host='127.0.0.1', log=None, server_port=5070,
+                 redirect_hosts=()):
         self.server_port = server_port
         self.people = people
         self.public_origin = public_origin.rstrip('/')
+        # Old or other addresses (like the server's IP) that send people to public_origin with a 301. The new address
+        # always comes from public_origin, never from the request.
+        self.redirect_hosts = {host_only(h) for h in redirect_hosts} - {host_only(urlsplit(self.public_origin).netloc)}
         self.secret = secret
         self.dashboard_port = dashboard_port
         self.clock = clock
@@ -1106,6 +1118,8 @@ class Gateway:
             def route(self):
                 if not self.path.startswith('/') or self.path.startswith('//'):
                     return self.reply(400, page('Bad request', ''))
+                if gw.redirect_hosts and host_only(self.headers.get('Host')) in gw.redirect_hosts:
+                    return self.reply(301, '', headers={'Location': gw.public_origin + self.path})
                 path = urlsplit(self.path).path
                 canonical = gateway_path(path)
                 if canonical != path:
@@ -1486,6 +1500,8 @@ def main(argv=None):
     s = sub.add_parser('serve')
     s.add_argument('--listen', help='default: the port IIS gives (ASPNETCORE_PORT), else 127.0.0.1:8470')
     s.add_argument('--public-origin', required=True, help='the address people use, like https://jobs.example.com')
+    s.add_argument('--redirect-host', action='append', default=[], metavar='HOST',
+                   help='an old address (like the server IP) to send to --public-origin with a 301; can be given more than once')
     s.add_argument('--dashboard-port', type=int, default=default_port)
     for cmd in ('set-password', 'unlock'):
         sub.add_parser(cmd).add_argument('email')
@@ -1497,7 +1513,8 @@ def main(argv=None):
         if not urlsplit(args.public_origin).scheme == 'https':
             raise SystemExit('--public-origin must be an https:// address.')
         secret = load_gateway_secret(os.path.join(os.path.dirname(os.path.abspath(config_path)), 'gateway-secret'))
-        return serve(Gateway(people, args.public_origin, secret, args.dashboard_port, server_port=server_port), listen_address(args.listen))
+        return serve(Gateway(people, args.public_origin, secret, args.dashboard_port, server_port=server_port,
+                             redirect_hosts=args.redirect_host), listen_address(args.listen))
     if args.command == 'list':
         for u in people.all('SELECT name, email, role, status, last_seen_at FROM users ORDER BY role, name'):
             print(f'{u["name"]} <{u["email"]}>: {u["role"]}, {u["status"]}, last seen {u["last_seen_at"] or "never"}')
