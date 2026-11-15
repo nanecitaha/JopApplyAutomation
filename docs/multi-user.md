@@ -151,8 +151,9 @@ Each phase is its own branch off `dev` with its own test plan.
 1. **People and data.** The tables; the scoped layers; the app serving several people; Request access, Admin and
    Account pages; uploads; the locked name; AI limits and billing; `filler_fields` and `ai_calls` filled by the VPS
    filler; the migration (run last, with the owner's go).
-2. **The extension from anywhere.** The gateway carries the extension's requests over HTTPS with its key. Needs a domain
-   name, Caddy, and the owner's OK to open 443 and 80.
+2. **The extension from anywhere.** The gateway carries the extension's requests over HTTPS with its key, and every
+   crawl for a person runs in their own Chrome, not on the VPS. Design: [phase-2-extension.md](phase-2-extension.md).
+   The domain (weapplywise.com), IIS HTTPS and ports 443/80 are in place.
 3. **Workday in the extension.** The page-by-page filler moves into the extension.
 
 ## Phase 1 test plan
