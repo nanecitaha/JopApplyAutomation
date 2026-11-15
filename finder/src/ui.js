@@ -475,7 +475,10 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     const key = req.headers[HEADER.toLowerCase()];
     if (key) return person('key_hash = ?', fingerprint(key));
     const gateway = req.headers['x-job-apply-gateway'];
-    if (gateway) return gatewaySecret && sameSecret(gatewaySecret, gateway) ? person('id = ?', String(req.headers['x-job-apply-user'] ?? '')) : null;
+    if (gateway) {
+      const secret = typeof gatewaySecret === 'function' ? gatewaySecret() : gatewaySecret;
+      return secret && sameSecret(secret, gateway) ? person('id = ?', String(req.headers['x-job-apply-user'] ?? '')) : null;
+    }
     const [uid = '', t = '', sig] = (cookieValue(req, cookieName(req)) ?? '').split('.');
     const age = now().getTime() - Number(t);
     const fresh = uid && /^\d+$/.test(t) && sameSecret(sign(accessKey, `session:${uid}:${t}`), sig) && age >= -60_000 && age < SESSION_MS;
@@ -653,7 +656,16 @@ export async function uiCommand({ config, values }) {
   const admin = db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'approved' AND key_hash IS NULL ORDER BY created_at LIMIT 1").get();
   if (admin) db.prepare('UPDATE users SET key_hash = ?, key_created_at = ? WHERE id = ?').run(fingerprint(accessKey), new Date().toISOString(), admin.id);
   // The gateway proves who it signed in with this secret (private/gateway-secret, next to the access key).
-  const gatewaySecret = loadGatewaySecret();
+  // Read when needed (at most every 30 seconds), so a gateway started after the dashboard is known without a restart.
+  let secretAt = 0;
+  let secret = null;
+  const gatewaySecret = () => {
+    if (Date.now() - secretAt > 30_000) {
+      secret = loadGatewaySecret();
+      secretAt = Date.now();
+    }
+    return secret;
+  };
   const app = createApp({ db, config, runner, schedule: (args) => scheduleCommand(args, { config }), accessKey, gatewaySecret });
 
   await new Promise((resolve, reject) => {

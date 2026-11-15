@@ -84,7 +84,7 @@ async function getResume(jd, techStack, page, stackError) {
   } catch (e) {
     throw new Error(e.name === 'AbortError' ? `Tailor API timed out after ${settings.tailorTimeout}s.` : `Tailor API not reachable at ${base}. Is it running?`);
   } finally { clearTimeout(timer); }
-  if (res.status === 401) throw new Error('The app refused the access key. Paste the key from private/access-key into Settings.');
+  if (res.status === 401) throw new Error('The app refused the access key. Make a key on your Account page and paste it into Settings.');
   if (!res.ok) throw new Error(`Tailor API returned HTTP ${res.status}.`);
 
   const ct = res.headers.get('content-type') || '';
@@ -546,7 +546,7 @@ async function jobApi(path, body) {
   } catch (e) {
     return { message: `Server not reachable at ${base}. Is it running?` };
   }
-  if (res.status === 401) return { message: 'The app refused the access key. Paste the key from private/access-key into Settings.' };
+  if (res.status === 401) return { message: 'The app refused the access key. Make a key on your Account page and paste it into Settings.' };
   if (!(res.headers.get('content-type') || '').includes('json'))
     return { message: `${base}${path} returned HTTP ${res.status}. Restart server.py so it has this route.` };
   return res.json();

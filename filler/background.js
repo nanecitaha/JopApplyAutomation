@@ -57,7 +57,7 @@ async function syncBank() {
     await chrome.storage.local.set({ bankUnsent: false });
   }
   const res = await fetch(base + '/bank', { headers: await serverHeaders() });
-  if (res.status === 401) throw new Error('The app refused the access key. Paste the key from private/access-key into Settings.');
+  if (res.status === 401) throw new Error('The app refused the access key. Make a key on your Account page and paste it into Settings.');
   const { entries } = await res.json();
   if (entries && Object.keys(entries).length) await chrome.storage.local.set({ bank: { version: 1, entries } });
   return { ok: true, count: Object.keys(entries || {}).length };

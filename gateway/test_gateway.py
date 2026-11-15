@@ -1,10 +1,11 @@
-"""Run from the project folder: python -m unittest gateway.test_gateway (test users, temp files and stand-in dashboards only)."""
-import base64
+"""Run from the project folder: python -m unittest gateway.test_gateway (a test database, test people and a stand-in
+dashboard only; nothing real is reached)."""
 import http.client
 import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -19,14 +20,16 @@ except ImportError:
     import gateway as gw  # run from gateway/
 
 ORIGIN = 'https://jobs.test'
-PASSWORD_A = 'alice-test-password-1'
-PASSWORD_B = 'bob-test-password-22'
+ADMIN_EMAIL = 'admin@example.test'
+ADMIN_PASSWORD = 'admin-test-password-1'
+NEW_PASSWORD = 'newcomer-test-password'
+SECRET = 'test-gateway-secret'
 
 
 class FakeDashboard:
-    """Stands in for one person's dashboard: records what reached it and tries to set a cookie of its own."""
+    """Stands in for the dashboard: records what reached it and tries to set a cookie of its own."""
 
-    def __init__(self, name):
+    def __init__(self):
         self.seen = []
         dash = self
 
@@ -38,7 +41,7 @@ class FakeDashboard:
                 length = int(self.headers.get('Content-Length') or 0)
                 body = self.rfile.read(length).decode() if length else ''
                 dash.seen.append({'method': self.command, 'path': self.path, 'headers': dict(self.headers), 'body': body})
-                data = json.dumps({'dashboard': name}).encode()
+                data = json.dumps({'user': self.headers.get(gw.USER_HEADER)}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))
@@ -58,262 +61,350 @@ class FakeDashboard:
 
 class Clock:
     def __init__(self):
-        self.now = 1_800_000_000.0
+        self.t = 1_900_000_000.0
 
     def __call__(self):
-        return self.now
+        return self.t
 
 
-class GatewayTest(unittest.TestCase):
+class Browser:
+    """Keeps the gateway's cookies like a browser does, and sends the page's own Origin on form posts."""
+
+    def __init__(self, port, ip='203.0.113.7'):
+        self.port, self.ip, self.cookies = port, ip, {}
+
+    def request(self, method, path, form=None, origin=ORIGIN, raw=None, content_type=None, accept='text/html'):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        headers = {'Accept': accept, 'X-Forwarded-For': self.ip, 'User-Agent': 'TestBrowser/1'}
+        if self.cookies:
+            headers['Cookie'] = '; '.join(f'{k}={v}' for k, v in self.cookies.items())
+        if origin and method != 'GET':
+            headers['Origin'] = origin
+        body = raw if raw is not None else (urlencode(form).encode() if form is not None else None)
+        if body is not None:
+            headers['Content-Type'] = content_type or 'application/x-www-form-urlencoded'
+        conn.request(method, path, body=body, headers=headers)
+        res = conn.getresponse()
+        text = res.read().decode('utf-8', 'replace')
+        for k, v in res.getheaders():
+            if k.lower() == 'set-cookie':
+                name, _, rest = v.partition('=')
+                value = rest.split(';')[0]
+                if 'Max-Age=0' in v:
+                    self.cookies.pop(name, None)
+                else:
+                    self.cookies[name] = value
+        conn.close()
+        return res.status, text, dict(res.getheaders())
+
+    def get(self, path, **kw):
+        return self.request('GET', path, **kw)
+
+    def csrf(self, path):
+        _, text, _ = self.get(path)
+        return re.search(r'name="csrf" value="([^"]+)"', text).group(1)
+
+    def post(self, path, form, **kw):
+        return self.request('POST', path, form, **kw)
+
+
+class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        self.users = gw.Users(os.path.join(self.dir, 'users.json'))
-        self.a, self.b = FakeDashboard('alice'), FakeDashboard('bob')
-        self.secret_a = self.users.add('alice', PASSWORD_A, self.a.port, 'key-a')
-        self.secret_b = self.users.add('bob', PASSWORD_B, self.b.port, 'key-b')
+        self.db_path = os.path.join(self.dir, 'jobs.db')
         self.clock = Clock()
-        self.logs = []
-        self.gateway = gw.Gateway(self.users, ORIGIN, clock=self.clock, log=self.logs.append)
+        self.logged = []
+        self.people = gw.People(self.db_path, clock=self.clock)
+        self.admin_id = '00000000-0000-4000-8000-0000000000a1'
+        self.admin_secret = gw.new_totp_secret()
+        self.people.write("""INSERT INTO users (id, name, email, role, status, password_hash, totp_secret, created_at, folder)
+                             VALUES (?, 'Test Admin', ?, 'admin', 'approved', ?, ?, 'x', '.')""",
+                          (self.admin_id, ADMIN_EMAIL, gw.hash_password(ADMIN_PASSWORD), self.admin_secret))
+        self.dashboard = FakeDashboard()
+        self.gateway = gw.Gateway(self.people, ORIGIN, SECRET, self.dashboard.port, clock=self.clock, log=self.logged.append)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), self.gateway.handler())
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def tearDown(self):
         self.server.shutdown()
         self.server.server_close()
-        self.a.close()
-        self.b.close()
+        self.dashboard.close()
+        self.people.conn.close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def request(self, method, path, headers=None, body=None):
-        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
-        conn.request(method, path, body=body, headers=headers or {})
-        res = conn.getresponse()
-        data = res.read()
-        conn.close()
-        return res, data
+    def code(self, secret, ahead=0):
+        return gw.totp(secret, int(self.clock() // 30) + ahead)
 
-    def code(self, secret, offset=0):
-        return gw.totp(secret, int(self.clock.now // 30) + offset)
+    def sign_in(self, browser, email, password, code=''):
+        csrf = browser.csrf('/_gw/login')
+        return browser.post('/_gw/login', {'csrf': csrf, 'email': email, 'password': password, 'code': code})
 
-    def login(self, name, password, code, ip='203.0.113.5', csrf=True, origin=ORIGIN):
-        res, page = self.request('GET', '/_gw/login')
-        login_cookie = res.getheader('Set-Cookie').split(';')[0]
-        token = re.search(r'name="csrf" value="([^"]+)"', page.decode()).group(1)
-        form = {'name': name, 'password': password, 'code': code, **({'csrf': token} if csrf else {})}
-        headers = {'Content-Type': 'application/x-www-form-urlencoded', 'Cookie': login_cookie, 'X-Forwarded-For': ip}
-        if origin:
-            headers['Origin'] = origin
-        res, body = self.request('POST', '/_gw/login', headers, urlencode(form))
-        cookie = next((c.split(';')[0] for k, c in res.getheaders() if k == 'Set-Cookie' and c.startswith(gw.SESSION_COOKIE + '=')), None)
-        return res, body.decode(), cookie
+    def admin(self):
+        b = Browser(self.port)
+        status, _, headers = self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD, self.code(self.admin_secret))
+        self.assertEqual((status, headers.get('Location')), (303, '/'))
+        self.clock.t += 30  # each code works once
+        return b
 
-    def signed_in(self, name='alice'):
-        password, secret = (PASSWORD_A, self.secret_a) if name == 'alice' else (PASSWORD_B, self.secret_b)
-        self.clock.now += 30  # a fresh code: each one works once
-        res, _, cookie = self.login(name, password, self.code(secret))
-        self.assertEqual(res.status, 303)
-        return cookie
+    def ask_for_access(self, name='New Person', email='new@example.test'):
+        b = Browser(self.port, ip='198.51.100.9')
+        csrf = b.csrf('/_gw/request')
+        status, text, _ = b.post('/_gw/request', {'csrf': csrf, 'name': name, 'email': email, 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
+        self.assertEqual(status, 200, text)
+        return b, self.people.by_email(email)
 
-    # ---------- signing in ----------
+    def approve(self, user_id):
+        a = self.admin()
+        csrf = a.csrf('/_gw/admin')
+        status, text, _ = a.post('/_gw/admin/decide', {'csrf': csrf, 'id': user_id, 'decision': 'approve'})
+        self.assertEqual(status, 200, text)
+        return a
 
-    def test_the_right_password_and_code_reach_only_your_own_dashboard(self):
-        res, _, cookie = self.login('alice', PASSWORD_A, self.code(self.secret_a))
-        self.assertEqual((res.status, res.getheader('Location')), (303, '/'))
-        set_cookie = [c for k, c in res.getheaders() if k == 'Set-Cookie' and c.startswith(gw.SESSION_COOKIE)][0]
-        for flag in ('Secure', 'HttpOnly', 'SameSite=Lax', 'Path=/'):
-            self.assertIn(flag, set_cookie)
-        res, body = self.request('GET', '/api/summary?x=1', {'Cookie': f'{cookie}; other=1', 'X-Job-Apply-Key': 'forged',
-                                                            'Origin': 'https://evil.example'})
-        self.assertEqual((res.status, json.loads(body)), (200, {'dashboard': 'alice'}))
-        self.assertIsNone(res.getheader('Set-Cookie'))  # the dashboard's own cookies never reach the browser
-        self.assertEqual(res.getheader('X-Frame-Options'), 'DENY')
-        self.assertIn('max-age', res.getheader('Strict-Transport-Security'))
-        seen = self.a.seen[-1]
-        self.assertEqual(seen['path'], '/api/summary?x=1')
-        self.assertEqual(seen['headers']['X-Job-Apply-Key'], 'key-a')  # the gateway's, not the one the browser sent
-        self.assertEqual(seen['headers']['Host'], f'127.0.0.1:{self.a.port}')
-        for header in ('Cookie', 'Origin', 'X-Forwarded-For'):
-            self.assertNotIn(header, seen['headers'])
-        self.assertEqual(self.b.seen, [])
+    def first_sign_in(self, browser, email):
+        """Password, then setting up the code. Returns the code secret."""
+        status, _, headers = self.sign_in(browser, email, NEW_PASSWORD)
+        self.assertEqual((status, headers.get('Location')), (303, '/_gw/setup'))
+        _, text, _ = browser.get('/_gw/setup')
+        secret = re.search(r'Secret: <span class="key">([A-Z2-7]+)</span>', text).group(1)
+        csrf = re.search(r'name="csrf" value="([^"]+)"', text).group(1)
+        status, _, headers = browser.post('/_gw/setup', {'csrf': csrf, 'code': self.code(secret)})
+        self.assertEqual((status, headers.get('Location')), (303, '/'))
+        self.clock.t += 30
+        return secret
 
-    def test_a_wrong_password_code_or_name_gets_the_same_answer(self):
-        answers = [self.login('alice', 'wrong-password-123', self.code(self.secret_a)),
-                   self.login('alice', PASSWORD_A, '000000' if self.code(self.secret_a) != '000000' else '111111'),
-                   self.login('alice', PASSWORD_A, ''),
-                   self.login('alice', PASSWORD_B, self.code(self.secret_b)),  # bob's password and code
-                   self.login('nobody', PASSWORD_A, self.code(self.secret_a))]
-        for res, body, cookie in answers:
-            self.assertEqual(res.status, 401)
-            self.assertIsNone(cookie)
-            self.assertIn('That name, password or code is not right.', body)
 
-    def test_five_wrong_tries_lock_the_name_for_fifteen_minutes(self):
-        for _ in range(gw.MAX_FAILS):
-            self.assertEqual(self.login('alice', 'wrong-password-123', '123456')[0].status, 401)
-        res, body, _ = self.login('alice', PASSWORD_A, self.code(self.secret_a))
-        self.assertEqual(res.status, 401)
-        self.assertIn('locked', body)
-        self.assertEqual(self.login('bob', PASSWORD_B, self.code(self.secret_b))[0].status, 303)  # others are not affected
-        self.clock.now += gw.LOCK_SECONDS + 1
-        self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a))[0].status, 303)
+class RequestAndApproval(Base):
+    def test_a_request_waits_for_the_admin_and_opens_nothing_until_approved(self):
+        b, user = self.ask_for_access()
+        self.assertEqual((user['status'], user['role'], user['name']), ('pending', 'user', 'New Person'))
+        self.assertTrue(user['password_hash'].startswith('scrypt$'))
+        self.assertNotIn(NEW_PASSWORD, open(self.db_path, 'rb').read().decode('latin-1'))
+        # They can sign in and set up their code, but only see that they are waiting.
+        self.first_sign_in(b, 'new@example.test')
+        status, _, headers = b.get('/')
+        self.assertEqual((status, headers.get('Location')), (303, '/_gw/account'))
+        self.assertIn('Waiting for the admin', b.get('/_gw/account')[1])
+        self.assertEqual(self.dashboard.seen, [])
+        # The admin sees and approves the request: their folder exists, and their name is in their answer bank.
+        a = self.admin()
+        self.assertIn('new@example.test', a.get('/_gw/admin')[1])
+        self.approve(user['id'])
+        user = self.people.by_id(user['id'])
+        self.assertEqual(user['status'], 'approved')
+        self.assertTrue(os.path.isdir(os.path.join(self.dir, 'users', user['id'], 'private')))
+        names = dict(tuple(r) for r in self.people.all("SELECT id, answer FROM answer_bank WHERE user_id = ?", (user['id'],)))
+        self.assertEqual(names, {'first_name': 'New', 'last_name': 'Person', 'full_name': 'New Person'})
+        # Their status changed, so they sign in again; then they reach the dashboard as themselves.
+        b = Browser(self.port)
+        self.sign_in(b, 'new@example.test', NEW_PASSWORD, self.code(self.people.by_id(user['id'])['totp_secret']))
+        status, text, _ = b.get('/api/jobs', accept='application/json')
+        self.assertEqual((status, json.loads(text)), (200, {'user': user['id']}))
 
-    def test_one_address_trying_many_names_is_stopped(self):
+    def test_a_rejected_person_can_not_sign_in(self):
+        b, user = self.ask_for_access()
+        a = self.admin()
+        a.post('/_gw/admin/decide', {'csrf': a.csrf('/_gw/admin'), 'id': user['id'], 'decision': 'reject'})
+        status, text, _ = self.sign_in(Browser(self.port), 'new@example.test', NEW_PASSWORD)
+        self.assertEqual(status, 401)
+        self.assertIn('not approved', text)
+
+    def test_the_same_email_can_not_ask_twice_and_an_address_can_not_flood_requests(self):
+        self.ask_for_access()
+        b = Browser(self.port, ip='198.51.100.10')
+        status, text, _ = b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'X Y', 'email': 'new@example.test', 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
+        self.assertEqual(status, 400)
+        self.assertIn('already', text)
         for i in range(gw.IP_FAILS):
-            self.login(f'guess{i}', 'wrong-password-123', '123456', ip='198.51.100.9')
-        res, body, _ = self.login('alice', PASSWORD_A, self.code(self.secret_a), ip='198.51.100.9')
-        self.assertIn('Too many tries', body)
-        self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a), ip='198.51.100.10')[0].status, 303)
+            b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'Flood Er', 'email': f'f{i}@example.test', 'password': 'short', 'again': 'short'})
+        status, _, _ = b.post('/_gw/request', {'csrf': b.csrf('/_gw/request'), 'name': 'Flood Er', 'email': 'last@example.test', 'password': NEW_PASSWORD, 'again': NEW_PASSWORD})
+        self.assertEqual(status, 429)
+        self.assertIsNone(self.people.by_email('last@example.test'))
+
+    def test_only_the_admin_reaches_the_admin_page(self):
+        b, user = self.ask_for_access()
+        self.approve(user['id'])
+        self.first_sign_in(b, 'new@example.test')
+        self.assertEqual(b.get('/_gw/admin')[0], 404)
+        status, _, _ = b.post('/_gw/admin/decide', {'csrf': b.csrf('/_gw/account'), 'id': user['id'], 'decision': 'approve'})
+        self.assertEqual(status, 404)
+
+
+class SignIn(Base):
+    def test_wrong_tries_say_nothing_about_which_part_lock_the_account_and_are_all_recorded(self):
+        b = Browser(self.port)
+        for password, code in [('wrong-password-123', self.code(self.admin_secret)), (ADMIN_PASSWORD, '000000')]:
+            status, text, _ = self.sign_in(b, ADMIN_EMAIL, password, code)
+            self.assertEqual(status, 401)
+            self.assertIn('That email, password or code is not right.', text)
+        status, text, _ = self.sign_in(b, 'nobody@example.test', 'whatever-password', '123456')
+        self.assertIn('That email, password or code is not right.', text)
+        for _ in range(3):
+            self.sign_in(b, ADMIN_EMAIL, 'wrong-password-123')
+        status, text, _ = self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD, self.code(self.admin_secret))
+        self.assertIn('locked', text)
+        results = [r['result'] for r in self.people.all('SELECT result FROM user_sign_ins ORDER BY id')]
+        self.assertEqual(results[:3], ['wrong_password', 'wrong_code', 'wrong_password'])
+        self.assertEqual(results[-1], 'locked')
+        row = self.people.one("SELECT ip, user_agent, name_tried FROM user_sign_ins WHERE result = 'wrong_code'")
+        self.assertEqual(tuple(row), ('203.0.113.7', 'TestBrowser/1', ADMIN_EMAIL))
+        self.clock.t += gw.LOCK_SECONDS + 1
+        self.assertEqual(self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD, self.code(self.admin_secret))[0], 303)
 
     def test_a_code_works_once(self):
-        code = self.code(self.secret_a)
-        self.assertEqual(self.login('alice', PASSWORD_A, code)[0].status, 303)
-        self.assertEqual(self.login('alice', PASSWORD_A, code)[0].status, 401)
-        self.clock.now += 30
-        self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a))[0].status, 303)
+        code = self.code(self.admin_secret)
+        self.assertEqual(self.sign_in(Browser(self.port), ADMIN_EMAIL, ADMIN_PASSWORD, code)[0], 303)
+        self.assertEqual(self.sign_in(Browser(self.port), ADMIN_EMAIL, ADMIN_PASSWORD, code)[0], 401)
 
-    def test_the_sign_in_page_lets_the_browser_send_its_origin(self):
-        res, _ = self.request('GET', '/_gw/login')
-        self.assertEqual(res.getheader('Referrer-Policy'), 'same-origin')  # no-referrer makes form posts say Origin: null
+    def test_sessions_end_when_idle_or_on_sign_out_and_the_end_is_recorded(self):
+        a = self.admin()
+        self.assertEqual(a.get('/_gw/account')[0], 200)
+        a.post('/_gw/logout', {'csrf': a.csrf('/_gw/account')})
+        self.assertEqual(a.get('/_gw/account')[2].get('Location'), '/_gw/login')
+        self.assertEqual(self.people.one("SELECT end_reason FROM user_sign_ins WHERE result = 'ok' ORDER BY id DESC")['end_reason'], 'signed_out')
+        a = self.admin()
+        self.clock.t += gw.IDLE_SECONDS + 1
+        self.assertEqual(a.get('/_gw/account')[2].get('Location'), '/_gw/login')
+        self.assertEqual(self.people.one("SELECT end_reason FROM user_sign_ins WHERE result = 'ok' ORDER BY id DESC")['end_reason'], 'idle')
 
-    def test_the_sign_in_form_needs_its_own_token_and_this_site_as_origin(self):
-        self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a), csrf=False)[0].status, 403)
-        self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a), origin='https://evil.example')[0].status, 403)
-        self.assertEqual(self.login('alice', PASSWORD_A, self.code(self.secret_a), origin=None)[0].status, 403)
+    def test_a_removed_person_is_signed_out_at_once_and_their_key_stops(self):
+        b, user = self.ask_for_access()
+        a = self.approve(user['id'])
+        secret = self.first_sign_in(b, 'new@example.test')
+        b.post('/_gw/account/key', {'csrf': b.csrf('/_gw/account')})
+        self.assertIsNotNone(self.people.by_id(user['id'])['key_hash'])
+        a.post('/_gw/admin/remove', {'csrf': a.csrf('/_gw/admin'), 'id': user['id']})
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 401)
+        removed = self.people.by_id(user['id'])
+        self.assertEqual((removed['status'], removed['key_hash']), ('removed', None))
+        self.assertEqual(self.people.one('SELECT end_reason FROM user_sign_ins WHERE user_id = ? AND result = ? ORDER BY id DESC', (user['id'], 'ok'))['end_reason'], 'removed')
+        status, text, _ = self.sign_in(Browser(self.port), 'new@example.test', NEW_PASSWORD, self.code(secret, 1))
+        self.assertIn('removed', text)
 
-    # ---------- staying signed in ----------
+    def test_changes_need_the_page_own_origin_and_its_form_value(self):
+        a = self.admin()
+        self.assertEqual(a.post('/_gw/account/key', {'csrf': a.csrf('/_gw/account')}, origin='https://evil.test')[0], 403)
+        self.assertEqual(a.post('/_gw/account/key', {'csrf': 'forged'})[0], 403)
+        self.assertEqual(a.post('/api/run', {'task': 'x'}, origin=None)[0], 403)
+        self.assertIsNone(self.people.by_id(self.admin_id)['key_hash'])
 
-    def test_signed_out_requests_go_to_the_sign_in_page(self):
-        res, _ = self.request('GET', '/', {'Accept': 'text/html'})
-        self.assertEqual((res.status, res.getheader('Location')), (303, '/_gw/login'))
-        res, body = self.request('GET', '/api/summary')
-        self.assertEqual(res.status, 401)
-        res, _ = self.request('GET', '/api/summary', {'Cookie': f'{gw.SESSION_COOKIE}=made-up'})
-        self.assertEqual(res.status, 401)
-        self.assertEqual(self.a.seen + self.b.seen, [])
-
-    def test_sessions_end_when_idle_and_after_a_week(self):
-        cookie = self.signed_in()
-        self.clock.now += gw.IDLE_SECONDS - 60
-        self.assertEqual(self.request('GET', '/api/summary', {'Cookie': cookie})[0].status, 200)
-        self.clock.now += gw.IDLE_SECONDS + 1
-        self.assertEqual(self.request('GET', '/api/summary', {'Cookie': cookie})[0].status, 401)
-        cookie = self.signed_in()
-        for _ in range(int(gw.SESSION_SECONDS / (gw.IDLE_SECONDS - 60)) + 1):
-            self.clock.now += gw.IDLE_SECONDS - 60
-            last = self.request('GET', '/api/summary', {'Cookie': cookie})[0].status
-        self.assertEqual(last, 401)
-
-    def test_signing_out_and_a_new_password_end_the_session(self):
-        cookie = self.signed_in()
-        self.assertEqual(self.request('POST', '/_gw/logout', {'Cookie': cookie, 'Origin': ORIGIN})[0].status, 303)
-        self.assertEqual(self.request('GET', '/api/summary', {'Cookie': cookie})[0].status, 401)
-        cookie = self.signed_in()
-        self.users.change('alice', lambda u: {**u, 'password': gw.hash_password('a-brand-new-password'), 'version': u['version'] + 1})
-        self.assertEqual(self.request('GET', '/api/summary', {'Cookie': cookie})[0].status, 401)
-        cookie = self.signed_in('bob')
-        self.users.change('bob', lambda u: None)
-        self.assertEqual(self.request('GET', '/api/summary', {'Cookie': cookie})[0].status, 401)
-
-    # ---------- what gets through ----------
-
-    def test_changes_need_this_site_as_origin(self):
-        cookie = self.signed_in()
-        post = lambda headers: self.request('POST', '/api/status', {'Cookie': cookie, 'Content-Type': 'application/json', **headers}, '{"url":"u"}')[0].status
-        self.assertEqual(post({}), 403)
-        self.assertEqual(post({'Origin': 'https://evil.example'}), 403)
-        self.assertEqual(post({'Origin': 'https://jobs.test.evil.example'}), 403)
-        self.assertEqual(post({'Referer': 'https://evil.example/jobs.test'}), 403)
-        self.assertEqual(len(self.a.seen), 0)
-        self.assertEqual(post({'Origin': ORIGIN}), 200)
-        self.assertEqual(post({'Referer': ORIGIN + '/'}), 200)
-        self.assertEqual(self.a.seen[0]['body'], '{"url":"u"}')
-        self.assertNotIn('Origin', self.a.seen[0]['headers'])
-
-    def test_each_person_reaches_only_their_own_dashboard(self):
-        alice, bob = self.signed_in('alice'), self.signed_in('bob')
-        self.assertEqual(json.loads(self.request('GET', '/api/jobs', {'Cookie': bob})[1]), {'dashboard': 'bob'})
-        self.assertEqual(json.loads(self.request('GET', '/api/jobs', {'Cookie': alice})[1]), {'dashboard': 'alice'})
-        self.assertEqual([s['headers']['X-Job-Apply-Key'] for s in self.b.seen], ['key-b'])
-        self.assertEqual([s['headers']['X-Job-Apply-Key'] for s in self.a.seen], ['key-a'])
-        # Neither the dashboard's one-time link nor another address can be reached through the gateway.
-        self.assertEqual(self.request('GET', '/open?t=1&sig=x', {'Cookie': alice})[0].status, 404)
-        self.assertEqual(self.request('GET', f'http://127.0.0.1:{self.b.port}/api/jobs', {'Cookie': alice})[0].status, 400)
-        self.request('GET', '//evil.example/x', {'Cookie': alice})  # read as a path on alice's own dashboard
-        self.assertTrue(self.a.seen[-1]['path'].startswith('/evil.example'))
-        self.assertEqual(len(self.b.seen), 1)
-
-    def test_a_stopped_dashboard_says_so(self):
-        cookie = self.signed_in()
-        self.a.close()
-        res, body = self.request('GET', '/', {'Cookie': cookie})
-        self.assertEqual(res.status, 502)
-        self.assertIn(b'not running', body)
-
-    # ---------- what is stored and logged ----------
-
-    def test_passwords_are_stored_hashed_and_never_logged(self):
-        self.signed_in()
-        self.login('alice', 'wrong-password-123', '123456')
-        with open(self.users.path, encoding='utf-8') as f:
-            stored = f.read()
-        self.assertNotIn(PASSWORD_A, stored)
-        self.assertTrue(json.loads(stored)['users']['alice']['password'].startswith('scrypt$'))
-        log = '\n'.join(self.logs)
-        for secret in (PASSWORD_A, 'wrong-password-123', 'key-a', self.secret_a, '123456'):
+    def test_the_log_never_has_passwords_codes_or_keys(self):
+        code = self.code(self.admin_secret)
+        b = Browser(self.port)
+        self.sign_in(b, ADMIN_EMAIL, ADMIN_PASSWORD, code)
+        _, text, _ = b.post('/_gw/account/key', {'csrf': b.csrf('/_gw/account')})
+        key = re.search(r'<p class="key">([^<]+)</p>', text).group(1)
+        b.get('/api/jobs?secret=query-text', accept='application/json')
+        log = '\n'.join(self.logged)
+        for secret in (ADMIN_PASSWORD, code, key, 'query-text', SECRET):
             self.assertNotIn(secret, log)
-        self.assertIn('signed in: alice', log)
-        self.assertIn('sign-in refused for alice', log)
 
-    def test_password_and_code_helpers(self):
-        stored = gw.hash_password('correct horse battery')
-        self.assertTrue(gw.check_password('correct horse battery', stored))
-        self.assertFalse(gw.check_password('correct horse batterz', stored))
-        self.assertFalse(gw.check_password('x', 'not-a-hash'))
-        rfc_secret = base64.b32encode(b'12345678901234567890').decode()  # RFC 6238's test key: 94287082 at 59 s
-        self.assertEqual(gw.totp(rfc_secret, 59 // 30), '287082')
-        self.assertEqual(gw.totp_step(rfc_secret, '287 082', 59, 0), 1)
-        self.assertIsNone(gw.totp_step(rfc_secret, '287082', 59, 1))  # already used
-        self.assertIsNone(gw.totp_step(rfc_secret, '287082', 59 + 90, 0))  # too old
 
-    def test_the_user_list_folder_is_given_to_administrators(self):
-        folder = os.path.join(self.dir, 'locked')
-        os.makedirs(folder)
-        planted = os.path.join(folder, 'users.json.tmp')
-        open(planted, 'w').close()
-        users = gw.Users(os.path.join(folder, 'users.json'))
-        users.add('carol', 'carol-test-password', 5090, 'k')
-        self.assertTrue(os.path.exists(os.path.join(folder, 'users.json')))
-        self.assertEqual([f for f in os.listdir(folder) if f.endswith('.tmp') and f != 'users.json.tmp'], [])
-        if sys.platform == 'win32':
-            import subprocess
-            for path in (folder, os.path.join(folder, 'users.json'), planted):
-                acl = subprocess.run(['icacls', path], capture_output=True, text=True).stdout
-                self.assertNotIn('BUILTIN\\Users', acl)
-                self.assertNotIn('CREATOR OWNER', acl)
-                owner = subprocess.run(['powershell', '-NoProfile', '-Command', f"(Get-Acl -LiteralPath '{path}').Owner"],
-                                       capture_output=True, text=True).stdout.strip()
-                # A planted file is handed to Administrators; files the gateway makes later belong to the account running it.
-                me = subprocess.run(['whoami'], capture_output=True, text=True).stdout.strip().lower()
-                self.assertTrue(owner.endswith('Administrators') or (path != planted and owner.lower() == me), owner)
-        else:
-            self.assertEqual(os.stat(folder).st_mode & 0o077, 0)
+class KeysUploadsAndBilling(Base):
+    def test_the_key_is_shown_once_and_only_its_fingerprint_is_kept(self):
+        a = self.admin()
+        _, text, _ = a.post('/_gw/account/key', {'csrf': a.csrf('/_gw/account')})
+        key = re.search(r'<p class="key">([^<]+)</p>', text).group(1)
+        self.assertEqual(self.people.by_id(self.admin_id)['key_hash'], gw.fingerprint(key))
+        self.assertNotIn(key, a.get('/_gw/account')[1])
+        self.assertNotIn(key, open(self.db_path, 'rb').read().decode('latin-1'))
+        a.post('/_gw/account/key', {'csrf': a.csrf('/_gw/account')})
+        self.assertNotEqual(self.people.by_id(self.admin_id)['key_hash'], gw.fingerprint(key))  # the old one stopped
 
-    def test_new_users_are_checked(self):
-        with self.assertRaisesRegex(ValueError, 'at least'):
-            self.users.add('carol', 'short', 5090, 'k')
-        with self.assertRaisesRegex(ValueError, 'already belongs'):
-            self.users.add('carol', 'carol-test-password', self.a.port, 'k')
-        with self.assertRaisesRegex(ValueError, 'access key'):
-            self.users.add('carol', 'carol-test-password', 5090, '')
-        with self.assertRaisesRegex(ValueError, 'lower-case'):
-            self.users.add('Carol Smith', 'carol-test-password', 5090, 'k')
+    def upload(self, browser, kind, name, data):
+        csrf = browser.csrf('/_gw/account')
+        boundary = 'testboundary123'
+        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{csrf}\r\n'
+                f'--{boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\n{kind}\r\n'
+                f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode() \
+            + data + f'\r\n--{boundary}--\r\n'.encode()
+        return browser.request('POST', '/_gw/account/upload', raw=body, content_type=f'multipart/form-data; boundary={boundary}')
 
-    def test_it_refuses_to_listen_beyond_this_machine(self):
-        with self.assertRaises(SystemExit):
-            gw.serve(self.gateway, '0.0.0.0:8470')
-        with self.assertRaises(SystemExit):
-            gw.main(['--users', self.users.path, 'serve', '--public-origin', 'http://jobs.test'])
+    def approved_newcomer(self):
+        b, user = self.ask_for_access()
+        self.approve(user['id'])
+        secret = self.first_sign_in(b, 'new@example.test')
+        return b, user, secret
+
+    def test_uploads_land_in_the_persons_folder_and_are_recorded(self):
+        b, user, _ = self.approved_newcomer()
+        status, text, _ = self.upload(b, 'resume_pdf', 'My Resume.pdf', b'%PDF-1.4 test resume')
+        self.assertEqual(status, 200, text)
+        path = os.path.join(self.dir, 'users', user['id'], 'private', 'resume-backup.pdf')
+        self.assertEqual(open(path, 'rb').read(), b'%PDF-1.4 test resume')
+        row = self.people.one('SELECT kind, file_name, size FROM user_files WHERE user_id = ?', (user['id'],))
+        self.assertEqual(tuple(row), ('resume_pdf', 'My Resume.pdf', 20))
+        self.assertEqual(self.upload(b, 'resume_pdf', 'fake.pdf', b'not a pdf')[0], 400)
+        self.assertEqual(self.upload(b, 'template', '../../evil.docx', b'PK\x03\x04 test')[0], 200)
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, 'users', user['id'], 'private', 'Template.docx')))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'evil.docx')))
+
+    def test_an_answer_bank_upload_fills_their_bank_but_never_their_name(self):
+        b, user, _ = self.approved_newcomer()
+        bank = {'entries': {'first_name': {'q': 'First name', 'answer': 'Someone Else'}, 'why': {'q': 'Why us?', 'answer': 'Because'}}}
+        status, text, _ = self.upload(b, 'answer_bank', 'answer-bank.json', json.dumps(bank).encode())
+        self.assertEqual(status, 200, text)
+        rows = dict(tuple(r) for r in self.people.all('SELECT id, answer FROM answer_bank WHERE user_id = ?', (user['id'],)))
+        self.assertEqual((rows['first_name'], rows['why']), ('New', 'Because'))
+        self.assertEqual(self.people.one('SELECT COUNT(*) AS n FROM answer_bank WHERE user_id = ?', (self.admin_id,))['n'], 0)
+
+    def test_the_admin_sets_limits_and_price_renames_and_marks_bills_paid(self):
+        _, user = self.ask_for_access()
+        a = self.approve(user['id'])
+        a.post('/_gw/admin/limits', {'csrf': a.csrf('/_gw/admin'), 'id': user['id'], 'tokens': '50000', 'usd': '2.5', 'price': '1.5'})
+        row = self.people.by_id(user['id'])
+        self.assertEqual((row['ai_token_limit'], row['ai_cost_limit_usd'], row['price_per_usd']), (50000, 2.5, 1.5))
+        a.post('/_gw/admin/rename', {'csrf': a.csrf('/_gw/admin'), 'id': user['id'], 'name': 'Renamed Person'})
+        self.assertEqual(self.people.one("SELECT answer FROM answer_bank WHERE user_id = ? AND id = 'first_name'", (user['id'],))['answer'], 'Renamed')
+        self.people.write("INSERT INTO billing (user_id, month, ai_calls, cost_usd, charge_usd) VALUES (?, '2026-11', 3, 1.0, 1.5)", (user['id'],))
+        self.assertIn('$1.5000', a.get('/_gw/admin')[1])
+        a.post('/_gw/admin/paid', {'csrf': a.csrf('/_gw/admin'), 'id': user['id'], 'month': '2026-11', 'paid': '1'})
+        self.assertEqual(self.people.one('SELECT paid FROM billing WHERE user_id = ?', (user['id'],))['paid'], 1)
+
+
+class Proxy(Base):
+    def test_requests_reach_the_dashboard_as_that_person_with_the_gateway_secret_and_no_browser_cookies(self):
+        a = self.admin()
+        status, text, headers = a.request('POST', '/api/status', raw=b'{"url":"x"}', content_type='application/json', accept='application/json')
+        self.assertEqual(status, 200)
+        seen = self.dashboard.seen[-1]
+        self.assertEqual(seen['headers'][gw.GATEWAY_HEADER], SECRET)
+        self.assertEqual(seen['headers'][gw.USER_HEADER], self.admin_id)
+        self.assertNotIn('Cookie', seen['headers'])
+        self.assertNotIn('ja_dash_1', headers.get('Set-Cookie', ''))
+        self.assertEqual(a.get('/open?t=1&sig=x')[0], 404)  # the launcher's own link is never passed on
+
+    def test_signed_out_requests_never_reach_the_dashboard(self):
+        b = Browser(self.port)
+        self.assertEqual(b.get('/')[2].get('Location'), '/_gw/login')
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 401)
+        self.assertEqual(self.dashboard.seen, [])
+
+
+class ShapeAndCommands(unittest.TestCase):
+    def test_a_one_person_database_is_refused(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, 'jobs.db')
+            c = sqlite3.connect(path)
+            c.execute('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            c.commit()
+            c.close()
+            with self.assertRaises(Exception) as e:
+                gw.People(path)
+            self.assertIn('one-person shape', str(e.exception))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_the_gateway_secret_is_made_once(self):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, 'gateway-secret')
+            first = gw.load_gateway_secret(path)
+            self.assertEqual(gw.load_gateway_secret(path), first)
+            self.assertGreaterEqual(len(first), 40)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == '__main__':
