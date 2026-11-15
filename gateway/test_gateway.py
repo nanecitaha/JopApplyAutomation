@@ -276,6 +276,29 @@ class GatewayTest(unittest.TestCase):
         self.assertIsNone(gw.totp_step(rfc_secret, '287082', 59, 1))  # already used
         self.assertIsNone(gw.totp_step(rfc_secret, '287082', 59 + 90, 0))  # too old
 
+    def test_the_user_list_folder_is_given_to_administrators(self):
+        folder = os.path.join(self.dir, 'locked')
+        os.makedirs(folder)
+        planted = os.path.join(folder, 'users.json.tmp')
+        open(planted, 'w').close()
+        users = gw.Users(os.path.join(folder, 'users.json'))
+        users.add('carol', 'carol-test-password', 5090, 'k')
+        self.assertTrue(os.path.exists(os.path.join(folder, 'users.json')))
+        self.assertEqual([f for f in os.listdir(folder) if f.endswith('.tmp') and f != 'users.json.tmp'], [])
+        if sys.platform == 'win32':
+            import subprocess
+            for path in (folder, os.path.join(folder, 'users.json'), planted):
+                acl = subprocess.run(['icacls', path], capture_output=True, text=True).stdout
+                self.assertNotIn('BUILTIN\\Users', acl)
+                self.assertNotIn('CREATOR OWNER', acl)
+                owner = subprocess.run(['powershell', '-NoProfile', '-Command', f"(Get-Acl -LiteralPath '{path}').Owner"],
+                                       capture_output=True, text=True).stdout.strip()
+                # A planted file is handed to Administrators; files the gateway makes later belong to the account running it.
+                me = subprocess.run(['whoami'], capture_output=True, text=True).stdout.strip().lower()
+                self.assertTrue(owner.endswith('Administrators') or (path != planted and owner.lower() == me), owner)
+        else:
+            self.assertEqual(os.stat(folder).st_mode & 0o077, 0)
+
     def test_new_users_are_checked(self):
         with self.assertRaisesRegex(ValueError, 'at least'):
             self.users.add('carol', 'short', 5090, 'k')

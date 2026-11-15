@@ -15,6 +15,7 @@ Standard library only.
 """
 import argparse
 import base64
+import contextlib
 import getpass
 import hashlib
 import hmac
@@ -27,6 +28,7 @@ import secrets
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -68,13 +70,25 @@ def default_users_file():
     return os.path.join(base, 'users.json')
 
 
-def protect(path):
-    """Only administrators (Windows) or the owner (macOS, Linux) may read the user list: it holds keys and code secrets."""
+def lock_folder(folder):
+    """Makes the user list's folder belong to administrators only (Windows) or this account only (macOS, Linux).
+
+    It holds every copy's access key and code secret. On Windows any account may create folders and files in
+    ProgramData and keeps owning what it made, and an owner can always change permissions, so the folder and
+    everything in it are given to Administrators, not just restricted.
+    """
+    os.makedirs(folder, mode=0o700, exist_ok=True)
     if sys.platform == 'win32':
-        subprocess.run(['icacls', path, '/inheritance:r', '/grant:r', '*S-1-5-32-544:F', '*S-1-5-18:F'],
-                       capture_output=True, check=False)  # Administrators, SYSTEM
+        for args in (['/setowner', '*S-1-5-32-544', '/T', '/C'],
+                     ['/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', '/T', '/C']):
+            done = subprocess.run(['icacls', folder, *args, '/Q'], capture_output=True, text=True, check=False)
+            if done.returncode:
+                raise SystemExit(f"Could not lock {folder} to administrators ({done.stdout.strip() or done.stderr.strip()}). "
+                                 'Run the gateway as an administrator.')
     else:
-        os.chmod(path, 0o600)
+        if os.stat(folder).st_uid != os.geteuid():
+            raise SystemExit(f'{folder} belongs to another account. Remove it, then run this again.')
+        os.chmod(folder, 0o700)
 
 
 # ---------- passwords and authenticator codes ----------
@@ -135,6 +149,7 @@ class Users:
     def __init__(self, path):
         self.path = path
         self.lock = threading.Lock()
+        lock_folder(os.path.dirname(os.path.abspath(path)))
 
     def _read(self):
         try:
@@ -144,12 +159,16 @@ class Users:
             return {'users': {}}
 
     def _write(self, data):
-        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
-        tmp = f'{self.path}.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2)
-        protect(tmp)
-        os.replace(tmp, self.path)
+        # A new file with a random name in the locked folder, so nobody can plant one for it to reuse.
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(self.path)), prefix='.users-', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, self.path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            raise
 
     def get(self, name):
         with self.lock:

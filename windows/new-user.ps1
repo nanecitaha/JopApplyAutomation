@@ -44,8 +44,25 @@ Get-ChildItem $CopiesFolder -Directory -ErrorAction SilentlyContinue | ForEach-O
     }
 }
 if (Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue) { Stop-Setup "A Windows account called $UserName already exists." }
-$target = Join-Path $CopiesFolder "$UserName\JopApplyAutomation"
-if (Test-Path $target) { Stop-Setup "$target already exists." }
+
+# The copies folder belongs to administrators. Any account may make folders on C:\ and keeps owning what it made,
+# so a folder someone else made, or a person's folder that already exists, could be changed by them later.
+if (Test-Path $CopiesFolder) {
+    $owner = (Get-Acl -LiteralPath $CopiesFolder).Owner
+    if ($owner -notmatch '\\(Administrators|SYSTEM)$' -and $owner -ne "${env:COMPUTERNAME}\${env:USERNAME}") {
+        Stop-Setup "$CopiesFolder belongs to $owner, not to administrators. Check who made it, remove it, then run this again."
+    }
+} else {
+    New-Item -ItemType Directory $CopiesFolder | Out-Null
+}
+foreach ($step in @(@('/setowner', '*S-1-5-32-544', '/T', '/C'),
+                    @('/inheritance:r', '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-545:(RX)'))) {
+    & icacls $CopiesFolder @step /Q | Out-Null
+    if ($LASTEXITCODE) { Stop-Setup "Could not lock $CopiesFolder to administrators." }
+}
+$personFolder = Join-Path $CopiesFolder $UserName
+$target = Join-Path $personFolder 'JopApplyAutomation'
+if (Test-Path $personFolder) { Stop-Setup "$personFolder already exists. Check who made it and remove it first." }
 
 # Every person runs the app under their own account, so Python, Node, Git and LibreOffice must be installed for all users.
 $machinePython = @("$env:ProgramFiles\Python312\python.exe", "$env:ProgramFiles\Python313\python.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -65,8 +82,8 @@ Add-LocalGroupMember -SID 'S-1-5-32-555' -Member $UserName  # Remote Desktop Use
 $password = $null
 
 # ---------- their copy, readable only by them and administrators ----------
-New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
-& icacls (Split-Path $target) /inheritance:r /grant:r "${env:COMPUTERNAME}\${UserName}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
+New-Item -ItemType Directory $personFolder | Out-Null
+& icacls $personFolder /inheritance:r /grant:r "${env:COMPUTERNAME}\${UserName}:(OI)(CI)F" '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' | Out-Null
 & "$env:ProgramFiles\Git\cmd\git.exe" clone --quiet --branch $Branch $Repository $target
 if ($LASTEXITCODE) { Stop-Setup "Could not copy the app from $Repository." }
 New-Item -ItemType Directory -Force (Join-Path $target 'private'), (Join-Path $target 'data') | Out-Null
@@ -77,7 +94,7 @@ $configPath = Join-Path $target 'private\config.json'
 # The access key, made now so the gateway can be told it. The launcher uses the same file.
 & $machinePython -c "import sys; sys.path.insert(0, r'$target\server'); import access_key; access_key.load(r'$configPath', create=True)"
 if ($LASTEXITCODE) { Stop-Setup 'Could not make the access key.' }
-& icacls $target /setowner "${env:COMPUTERNAME}\${UserName}" /T /C /Q | Out-Null
+& icacls $personFolder /setowner "${env:COMPUTERNAME}\${UserName}" /T /C /Q | Out-Null
 
 # ---------- the gateway sign-in ----------
 Write-Host "`nGateway sign-in for $UserName (for the dashboard from a phone or another computer)."
