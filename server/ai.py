@@ -294,7 +294,9 @@ def check_answer(question, answer, allowed_text, jd=''):
 def today_line(today=None):
     today = today or date.today()
     monday = today + timedelta(days=21 - today.weekday())
-    return f"Today is {today.strftime('%A, %B %-d, %Y')}. The week three weeks from today starts on Monday, {monday.strftime('%B %-d, %Y')}."
+    # The day without a leading zero, spelled out by hand: strftime's %-d works on macOS and Linux but not on Windows.
+    day = lambda d: f"{d.strftime('%B')} {d.day}, {d.year}"
+    return f"Today is {today.strftime('%A')}, {day(today)}. The week three weeks from today starts on Monday, {day(monday)}."
 
 
 def stated_topics(text):
