@@ -535,6 +535,10 @@ class Answers(Base):
         self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 5)))  # a Thursday
         self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 2)))  # a Monday
         self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 8)))  # a Sunday
+        # Single-digit days have no leading zero, on every system (Windows has no %-d).
+        self.assertEqual(ai.today_line(date(2026, 3, 2)),
+                         'Today is Monday, March 2, 2026. The week three weeks from today starts on Monday, March 23, 2026.')
+        self.assertIn('starts on Monday, April 6, 2026', ai.today_line(date(2026, 3, 16)))
 
     def test_bot_checks_never_reach_the_ai(self):
         for text in ['To ensure you are not a BOT please list the primary colors.', 'Prove you are human: what is 2 + 2?']:
