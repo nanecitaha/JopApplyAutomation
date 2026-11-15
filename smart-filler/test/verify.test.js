@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M } from '../src/answers.js';
-import { fillApplication, holds } from '../src/engine.js';
+import { fillApplication, holds, withoutDialCode } from '../src/engine.js';
 
 let browser;
 before(async () => { browser = await chromium.launch({ headless: true }); });
@@ -148,6 +148,31 @@ test('what counts as the page holding the answer', () => {
   assert.ok(holds('checkgroup', 'I do not wish to answer.', "I don't wish to answer", { expect: { picked: ['I do not wish to answer.'] } }));
   // Every requested box in a group, not just one of them.
   assert.ok(!holds('checkgroup', 'Asian', 'Asian; White', { expect: { picked: ['Asian', 'White'] } }));
+  // "How did you hear": a site that settles on another job site than the one clicked still holds a true answer.
+  const heard = { alts: ['Other Job Board', 'Indeed', 'LinkedIn', 'Job Board'], listed: true, question: 'How Did You Hear About Us?' };
+  assert.ok(holds('multiselect', 'Indeed', 'Other Job Board', { ...heard, expect: { picked: ['Job Board'] } }));
+  assert.ok(!holds('multiselect', 'Friend or Family Member', 'Other Job Board', { ...heard, expect: { picked: ['Job Board'] } }));
+  // Anywhere else, a different option than the one clicked is not kept, even when it says the answer too.
+  assert.ok(!holds('multiselect', 'Indeed', 'Indeed', { alts: ['Indeed'], question: 'Source', expect: { picked: ['LinkedIn'] } }));
+});
+
+test('a phone number goes in without the code its own country-code box already shows', () => {
+  const phone = { id: '224', kind: 'text', question: 'Phone Number' };
+  const code = (value) => ({ id: '220', kind: 'multiselect', question: 'Country / Territory Phone Code', value });
+  const us = [code('United States of America (+1)'), phone];
+  assert.equal(withoutDialCode('+1 224-509-2130', phone, us), '224-509-2130');
+  assert.equal(withoutDialCode('+12245092130', phone, us), '2245092130');
+  assert.equal(withoutDialCode('+1 (224) 509-2130', phone, us), '(224) 509-2130');
+  assert.equal(withoutDialCode('001 224 509 2130', phone, us), '224 509 2130');
+  // No country-code box, an empty one, or another country's code: left as it is.
+  assert.equal(withoutDialCode('+1 224-509-2130', phone, [phone]), '+1 224-509-2130');
+  assert.equal(withoutDialCode('+1 224-509-2130', phone, [code(''), phone]), '+1 224-509-2130');
+  assert.equal(withoutDialCode('+44 20 7946 0958', phone, us), '+44 20 7946 0958');
+  assert.equal(withoutDialCode('+1 224-509-2130', phone, [code('Antigua and Barbuda (+1268)'), phone]), '+1 224-509-2130');
+  assert.equal(withoutDialCode('224-509-2130', phone, us), '224-509-2130');
+  // Only a phone number box: not the extension, not the code box itself, not another question.
+  assert.equal(withoutDialCode('+1 22', { id: '9', kind: 'text', question: 'Phone Extension' }, us), '+1 22');
+  assert.equal(withoutDialCode('+1 5', { id: '9', kind: 'text', question: 'Employee ID' }, us), '+1 5');
   assert.ok(holds('checkgroup', 'Asian; White', 'Asian; White', { expect: { picked: ['Asian', 'White'] } }));
   // Boxes: ticked for yes, unticked for no.
   assert.ok(holds('checkbox', 'on', 'Yes') && holds('checkbox', '', 'No'));

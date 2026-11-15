@@ -369,6 +369,22 @@ async function byId(page, field) {
 }
 
 const PHONE_Q = /\b(phone|mobile|cell|telephone|tel)\b/i;
+
+// Workday and others keep the country code in a box of its own ("Country / Territory Phone Code": "United States of
+// America (+1)"). The number box then takes the number without it: "+1 224-509-2130" there is "an invalid format".
+// Only a leading +code (or 00code) that is the same code that box shows is taken off; anything else is left as it is.
+const DIAL_BOX = /\b(country|territory)\b.*\b(phone|dial(ing)?|calling)\b.*\bcode\b|\b(dial(ing)?|calling|country) code\b/i;
+export function withoutDialCode(answer, field, fields = []) {
+  const s = String(answer ?? '').trim();
+  const q = field?.question || '';
+  if (!field || field.kind !== 'text' || !(field.type === 'tel' || PHONE_Q.test(q)) || DIAL_BOX.test(q) || /\bext(ension)?\b/i.test(q)) return s;
+  const box = fields.find((f) => f && f.id !== field.id && DIAL_BOX.test(f.question || '') && /\+\s*\d/.test(String(f.value || '')));
+  if (!box) return s;
+  const code = /\+\s*(\d{1,4})/.exec(String(box.value))[1];
+  const m = new RegExp(`^(?:\\+|00)\\s*${code}[\\s.\\-]*(?=[\\d(])`).exec(s);
+  return m ? s.slice(m[0].length).trim() : s;
+}
+
 const squash1 = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 // Whether a field's value (as the page reader reads it) is what was put in.
@@ -413,7 +429,13 @@ export function holds(kind, value, answer, { hints = [], alts = [], listed = fal
       if (!v) return false;
       const shown = String(value).split(/\s*;\s*/).map(squash1).filter(Boolean);
       // Every option the fill clicked is what the field now shows.
-      if (expect?.picked?.length) return expect.picked.every((p) => shown.includes(squash1(p)));
+      if (expect?.picked?.length) {
+        if (expect.picked.every((p) => shown.includes(squash1(p)))) return true;
+        // "How did you hear" (listed): any job site is true, so a site that ends up showing another job site than the
+        // one clicked (Workday's "Job Board" list settling on "Indeed") still holds a true answer. Checked below by the
+        // same rule as the fill. Every other question needs exactly what was clicked.
+        if (!listed) return false;
+      }
       return shown.some((part) => String(answer).split(/\s*;\s*/).some((a) => resolveChoice([part], a, { question }, { hints, alternates: alts, listed, fallback }).ok));
     }
     default:
@@ -671,6 +693,7 @@ async function fillPage(page, state, ctx) {
       // "How did you hear": once a list made us pick something other than the saved answer (no Indeed, so LinkedIn),
       // give that same answer everywhere else in this application.
       if (alternates && ctx.heard) { answer = ctx.heard; alternates = [ctx.heard, ...alternates]; }
+      answer = field.kind === 'text' ? withoutDialCode(answer, field, state.fields) : answer;
       const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed, fallback: a.fallback }).catch(() => false);
       // No option says the saved answer: the field is as it was, and the row says why. Required, it stops Next (the
       // blocker list has it); optional, it stays blank and is listed for review.
@@ -1237,6 +1260,8 @@ async function recoverFields(page, state, ctx, filled) {
         record.refused = (record.refused || 0) + 1;
         continue;
       }
+      // A repair of a phone number next to a country-code box goes in without the code too (the AI may add "+1").
+      if (now.kind === 'text') verdict.value = withoutDialCode(verdict.value, now, state.fields);
       if (packet.history.some((entry) => entry.value === verdict.value)) {
         Object.assign(attempt, { verdict: 'skipped', reason: 'the AI proposed a value already tried', verified: false });
         ctx.audit.repair(ctx.pageLabel, field.question, attempt);
