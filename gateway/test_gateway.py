@@ -351,9 +351,12 @@ class KeysUploadsAndBilling(Base):
     def test_the_admin_sets_limits_and_price_renames_and_marks_bills_paid(self):
         _, user = self.ask_for_access()
         a = self.approve(user['id'])
+        page_text = a.get('/gateway/admin')[1]
+        self.assertNotIn('name="tokens"', page_text)  # dollars are limited; tokens are only shown
+        self.assertIn('tokens', page_text)
         a.post('/gateway/admin/limits', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'tokens': '50000', 'usd': '2.5', 'price': '1.5'})
         row = self.people.by_id(user['id'])
-        self.assertEqual((row['ai_token_limit'], row['ai_cost_limit_usd'], row['price_per_usd']), (50000, 2.5, 1.5))
+        self.assertEqual((row['ai_token_limit'], row['ai_cost_limit_usd'], row['price_per_usd']), (None, 2.5, 1.5))
         a.post('/gateway/admin/rename', {'csrf': a.csrf('/gateway/admin'), 'id': user['id'], 'name': 'Renamed Person'})
         self.assertEqual(self.people.one("SELECT answer FROM answer_bank WHERE user_id = ? AND id = 'first_name'", (user['id'],))['answer'], 'Renamed')
         self.people.write("INSERT INTO billing (user_id, month, ai_calls, cost_usd, charge_usd) VALUES (?, '2026-11', 3, 1.0, 1.5)", (user['id'],))

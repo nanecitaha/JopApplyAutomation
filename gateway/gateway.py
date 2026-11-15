@@ -242,14 +242,16 @@ class People:
             self.conn.commit()
         self.activity(by, 'admin.rename', user_id, ip=ip)
 
-    def set_limits(self, user_id, token_limit, cost_limit, price, by, ip=None):
-        number = lambda v, kind: None if str(v).strip() == '' else kind(v)
-        token_limit, cost_limit, price = number(token_limit, int), number(cost_limit, float), number(price, float)
-        if any(v is not None and v < 0 for v in (token_limit, cost_limit, price)):
-            raise ValueError('Limits and the price are 0 or more.')
-        self.write('UPDATE users SET ai_token_limit = ?, ai_cost_limit_usd = ?, price_per_usd = COALESCE(?, price_per_usd) WHERE id = ?',
-                   (token_limit, cost_limit, price, user_id))
-        self.activity(by, 'admin.limits', user_id, {'tokens': token_limit, 'usd': cost_limit, 'price': price}, ip=ip)
+    def set_limits(self, user_id, cost_limit, price, by, ip=None):
+        """The admin limits a person's AI use in dollars (empty: no limit) and sets what they pay per dollar of it. Tokens
+        are shown, not limited here."""
+        number = lambda v: None if str(v).strip() == '' else float(v)
+        cost_limit, price = number(cost_limit), number(price)
+        if any(v is not None and v < 0 for v in (cost_limit, price)):
+            raise ValueError('The limit and the price are 0 or more.')
+        self.write('UPDATE users SET ai_cost_limit_usd = ?, price_per_usd = COALESCE(?, price_per_usd) WHERE id = ?',
+                   (cost_limit, price, user_id))
+        self.activity(by, 'admin.limits', user_id, {'usd': cost_limit, 'price': price}, ip=ip)
 
     def new_key(self, user_id, ip=None):
         """A new key for the extension. Returned once, to show; only its fingerprint is kept. The old one stops working."""
@@ -470,9 +472,8 @@ def admin_page(people, me, csrf, message='', ok=False):
     for p in people.all("SELECT * FROM users WHERE status IN ('approved', 'removed', 'rejected') ORDER BY role, name"):
         signins = people.one("SELECT COUNT(*) AS n FROM user_sign_ins WHERE user_id = ? AND result = 'ok'", (p['id'],))['n']
         limits = f'''<form method="post" action="/gateway/admin/limits">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
-<input name="tokens" value="{esc(p["ai_token_limit"] if p["ai_token_limit"] is not None else "")}" placeholder="tokens" aria-label="Token limit">
-<input name="usd" value="{esc(p["ai_cost_limit_usd"] if p["ai_cost_limit_usd"] is not None else "")}" placeholder="$" aria-label="Dollar limit">
-<input name="price" value="{esc(p["price_per_usd"])}" aria-label="Price per dollar of AI cost"><button>Save</button></form>'''
+<label class="note">$ limit a month<input name="usd" value="{esc(p["ai_cost_limit_usd"] if p["ai_cost_limit_usd"] is not None else "")}" placeholder="no limit"></label>
+<label class="note">Price per $1 of AI<input name="price" value="{esc(p["price_per_usd"])}"></label><button>Save</button></form>'''
         remove = (f'<form method="post" action="/gateway/admin/remove">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}"><button>Remove</button></form>'
                   if p['role'] != 'admin' and p['status'] == 'approved' else '')
         rename = f'''<form method="post" action="/gateway/admin/rename">{hidden}<input type="hidden" name="id" value="{esc(p["id"])}">
@@ -799,7 +800,7 @@ class Gateway:
                             people.decide(target, user['id'], form.get('decision') == 'approve', ip=ip)
                             note = 'Approved: they can sign in and make their key.' if form.get('decision') == 'approve' else 'Rejected.'
                         elif path == '/gateway/admin/limits':
-                            people.set_limits(target, form.get('tokens', ''), form.get('usd', ''), form.get('price', ''), user['id'], ip)
+                            people.set_limits(target, form.get('usd', ''), form.get('price', ''), user['id'], ip)
                             note = 'Limits saved.'
                         elif path == '/gateway/admin/remove':
                             people.remove(target, user['id'], ip)
