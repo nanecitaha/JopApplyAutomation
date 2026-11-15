@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlencode
 
@@ -403,7 +404,7 @@ class SmartFillerKeys(Base):
         self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD, origin='chrome-extension://ourfixedextensionid')[0], 200)
         self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD, origin=None)[0], 200)
         status, body, _ = Browser(self.port).request('GET', '/ext/nothing-here', origin=None, accept='application/json')
-        self.assertEqual(status, 404)
+        self.assertEqual(status, 401)  # who is asking comes first, before what
 
     def test_a_new_key_stops_the_old_one_and_every_chrome_signs_in_again(self):
         b, a, user, key = self.person_with_key()
@@ -448,6 +449,102 @@ class SmartFillerKeys(Base):
         self.assertEqual(self.people.ensure_keys('a-new-gateway-secret'), 1)  # a new secret: the fingerprint follows
         self.assertEqual(self.people.by_id(user['id'])['key_salt'], salt)
         self.assertIsNone(self.people.by_id(self.admin_id)['key_salt'])  # never the admin
+
+
+def ext_call(browser, method, path, key, device=DEVICE, body=None, origin='chrome-extension://abcdefghijklmnop'):
+    """A Smart Filler call through the gateway: its key and Chrome id in headers, JSON, no cookie."""
+    extra = {'X-Job-Apply-Device': device, 'X-Job-Apply-Version': '3.0.0'} if device else {}
+    if key:
+        extra['X-Job-Apply-Key'] = key
+    raw = json.dumps(body).encode() if body is not None else None
+    status, text, headers = browser.request(method, path, raw=raw, content_type='application/json' if raw else None, origin=origin,
+                                            accept='application/json', extra=extra)
+    try:
+        return status, json.loads(text), headers
+    except ValueError:
+        return status, text, headers
+
+
+class SmartFillerCalls(Base):
+    """docs/phase-2-extension.md, section 3. The stand-in dashboard plays the app's server here (server_port)."""
+
+    def ready_person(self):
+        b, user = self.ask_for_access()
+        self.approve(user['id'])
+        user = self.people.by_id(user['id'])
+        key = gw.extension_key(SECRET, user['id'], user['key_salt'])
+        self.finish_start(user['id'])
+        self.assertEqual(ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD)[0], 200)
+        return user, key
+
+    def test_a_signed_in_chrome_reaches_the_listed_server_paths_as_its_person(self):
+        user, key = self.ready_person()
+        browser = Browser(self.port, ip='198.51.100.30')
+        self.dashboard.seen.clear()
+        status, body, headers = ext_call(browser, 'GET', '/ext/next-job?from=panel', key)
+        self.assertEqual((status, body), (200, {'user': user['id']}))
+        seen = self.dashboard.seen[-1]
+        self.assertEqual(seen['path'], '/next-job?from=panel')
+        sent = {k.lower(): v for k, v in seen['headers'].items()}
+        self.assertEqual((sent['x-job-apply-key'], sent['x-job-apply-gateway'], sent['x-job-apply-user']), (key, SECRET, user['id']))
+        self.assertEqual((sent['x-forwarded-for'], sent['x-job-apply-device'], sent['x-job-apply-version']), ('198.51.100.30', DEVICE, '3.0.0'))
+        self.assertNotIn('origin', sent)
+        self.assertNotIn('cookie', sent)
+        self.assertNotIn('Set-Cookie', headers)  # the app's own cookies never reach the extension
+        # A POST from the extension needs no web page Origin or form value, and its body goes on as it is.
+        status, _, _ = ext_call(browser, 'POST', '/ext/bank/upsert', key, body={'entries': [], 'deleted': []})
+        self.assertEqual(status, 200)
+        self.assertEqual((self.dashboard.seen[-1]['path'], json.loads(self.dashboard.seen[-1]['body'])), ('/bank/upsert', {'entries': [], 'deleted': []}))
+        self.assertEqual(ext_call(browser, 'POST', '/ext/applications/12/finish', key, body={'outcome': 'applied'})[0], 200)
+        self.assertIn(f'{user["email"]} POST /ext/applications/12/finish 200', '\n'.join(self.logged))
+
+    def test_nothing_reaches_the_app_without_a_good_key_a_signed_in_chrome_and_a_listed_path(self):
+        user, key = self.ready_person()
+        browser = Browser(self.port, ip='198.51.100.31')
+        self.dashboard.seen.clear()
+        status, body, _ = ext_call(browser, 'GET', '/ext/bank', 'wrong-key')
+        self.assertEqual(status, 401)
+        status, body, _ = ext_call(browser, 'GET', '/ext/bank', key, device='never-signed-in-01')
+        self.assertEqual((status, body.get('signIn')), (401, True))
+        self.assertEqual(ext_call(browser, 'GET', '/ext/bank', key, device=None)[0], 401)
+        self.assertEqual(ext_call(browser, 'POST', '/ext/bank/upsert', key, body={'entries': []}, origin='https://evil.test')[0], 403)
+        for path in ('/ext/api/jobs', '/ext/onboarding/cover-letter', '/ext/applications/x/finish', '/ext/smart-fill/start/x', '/ext/', '/ext/bank/'):
+            self.assertEqual(ext_call(browser, 'GET', path, key)[0], 404, path)
+        self.assertEqual(ext_call(browser, 'POST', '/ext/smart-fill/start', key, body={'url': 'https://x.test'})[0], 403)  # admins only
+        self.assertEqual(self.dashboard.seen, [])
+        # Too many wrong keys from one address: that address is refused for a while.
+        for _ in range(gw.IP_FAILS):
+            ext_call(browser, 'GET', '/ext/bank', 'wrong-key')
+        self.assertEqual(ext_call(browser, 'GET', '/ext/bank', key)[0], 429)
+
+    def test_getting_started_comes_first_and_each_person_has_a_limit_a_minute(self):
+        b, user = self.ask_for_access()
+        self.approve(user['id'])
+        user = self.people.by_id(user['id'])
+        key = gw.extension_key(SECRET, user['id'], user['key_salt'])
+        ext_sign_in(Browser(self.port), key, 'new@example.test', NEW_PASSWORD)
+        status, body, _ = ext_call(Browser(self.port), 'GET', '/ext/bank', key)
+        self.assertEqual((status, body['message']), (403, 'Finish Getting started on the website first.'))
+        self.finish_start(user['id'])
+        with unittest.mock.patch.object(gw, 'EXT_CALLS', 3):
+            self.assertEqual([ext_call(Browser(self.port), 'GET', '/ext/spend', key)[0] for _ in range(4)], [200, 200, 200, 429])
+            self.clock.t += 61
+            self.assertEqual(ext_call(Browser(self.port), 'GET', '/ext/spend', key)[0], 200)
+
+    def test_an_admin_chrome_can_start_the_server_filler_too(self):
+        self.people.write('UPDATE users SET key_hash = ? WHERE id = ?', (gw.fingerprint('admin-copy-key'), self.admin_id))
+        self.assertEqual(ext_sign_in(Browser(self.port), 'admin-copy-key', ADMIN_EMAIL, ADMIN_PASSWORD)[0], 200)
+        self.dashboard.seen.clear()
+        self.assertEqual(ext_call(Browser(self.port), 'POST', '/ext/smart-fill/start', 'admin-copy-key', body={'url': 'https://x.test'})[0], 200)
+        self.assertEqual(ext_call(Browser(self.port), 'GET', '/ext/smart-fill/0123456789', 'admin-copy-key')[0], 200)
+        self.assertEqual([s['path'] for s in self.dashboard.seen], ['/smart-fill/start', '/smart-fill/0123456789'])
+
+    def test_when_the_app_is_down_the_extension_gets_a_plain_answer(self):
+        user, key = self.ready_person()
+        self.gateway.server_port = 9  # nothing listens there
+        status, body, _ = ext_call(Browser(self.port), 'GET', '/ext/bank', key)
+        self.assertEqual((status, body['ok']), (502, False))
+        self.assertIn('not running', body['message'])
 
 
 class KeysUploadsAndBilling(Base):

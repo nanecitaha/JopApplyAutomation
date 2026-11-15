@@ -127,6 +127,28 @@ def extension_key(secret, user_id, salt):
 
 
 DEVICE = re.compile(r'^[A-Za-z0-9_-]{8,64}$')
+KEY_HEADER = 'X-Job-Apply-Key'
+DEVICE_HEADER = 'X-Job-Apply-Device'
+VERSION_HEADER = 'X-Job-Apply-Version'
+EXT_CALLS = 240                    # Smart Filler calls per person per minute
+# What Smart Filler may reach on the app's server through /ext/ (docs/phase-2-extension.md, section 3). /ext/tailor is the
+# server's /tailor. Anything else is 404.
+EXT_SERVER = {'/bank', '/bank/upsert', '/tailor', '/generate', '/cover-letter', '/tech-stack', '/ai/answer', '/ai/choose',
+              '/ai/repair', '/job-check', '/job-location', '/filler-for', '/next-job', '/mark-applied', '/batch/start',
+              '/batch/next', '/batch/stop', '/spend', '/test'}
+EXT_SERVER_PATTERN = re.compile(r'^/applications/\d{1,12}/(submitting|finish)$')
+# These start the Workday filler on the VPS itself: admins only.
+EXT_ADMIN_PATTERN = re.compile(r'^/smart-fill/(start|[0-9a-f]{10}|[0-9a-f]{10}/stop)$')
+
+
+def ext_route(path):
+    """The server path an /ext/ call goes to and whether only admins may use it, or None."""
+    inner = path[len('/ext'):]
+    if inner in EXT_SERVER or EXT_SERVER_PATTERN.fullmatch(inner):
+        return inner, False
+    if EXT_ADMIN_PATTERN.fullmatch(inner):
+        return inner, True
+    return None
 
 
 # ---------- the people (users table) ----------
@@ -1035,6 +1057,7 @@ class Gateway:
         self.log = log or (lambda line: print(line, flush=True))  # flushed: IIS writes it to a file as it comes
         self.ip_fails = {}
         self.ip_lock = threading.Lock()
+        self.ext_calls = {}
 
     # Failed sign-ins (and access requests) per address, so one address can't try many emails or flood requests.
     def ip_blocked(self, ip):
@@ -1100,6 +1123,30 @@ class Gateway:
             return None, (429 if message.startswith('Too many') else 401, message)
         self.people.device_signed_in(user['id'], device, ip, agent, version)
         self.log(f'Smart Filler signed in: {user["email"]} from {ip}')
+        return user, None
+
+    def extension_caller(self, key, device, ip):
+        """Who a Smart Filler call is from: (user, None), or (None, (status, message, extra fields)). The key must be an
+        approved person's current one, from a Chrome that did its one-time sign-in; people who aren't admins must have
+        finished Getting started; and each person has EXT_CALLS a minute."""
+        if self.ip_blocked(ip):
+            return None, (429, 'Too many tries from this address. Wait 15 minutes.', {})
+        user = self.people.by_key(key)
+        if not user:
+            self.ip_failed(ip)
+            return None, (401, 'This Smart Filler is not linked to an approved account any more. Download it again from the website.', {})
+        if not self.people.device_allowed(user['id'], device):
+            return None, (401, 'Sign in once in Smart Filler with your website email and password.', {'signIn': True})
+        if user['role'] != 'admin' and self.people.start_state(user) != 'done':
+            return None, (403, 'Finish Getting started on the website first.', {})
+        now = self.clock()
+        with self.ip_lock:
+            recent = [t for t in self.ext_calls.get(user['id'], []) if now - t < 60]
+            if len(recent) >= EXT_CALLS:
+                self.ext_calls[user['id']] = recent
+                return None, (429, 'Smart Filler is asking too fast. Wait a minute.', {})
+            recent.append(now)
+            self.ext_calls[user['id']] = recent
         return user, None
 
     def sign_in(self, address, password, ip, agent=''):
@@ -1249,14 +1296,34 @@ class Gateway:
                             raise ValueError
                     except ValueError:
                         return self.json_reply(400, {'ok': False, 'message': 'Bad request.'})
-                    user, problem = gw.extension_sign_in(self.headers.get('X-Job-Apply-Key') or '', str(body.get('email') or ''),
+                    user, problem = gw.extension_sign_in(self.headers.get(KEY_HEADER) or '', str(body.get('email') or ''),
                                                          str(body.get('password') or ''), str(body.get('device') or ''), self.client_ip(),
                                                          self.headers.get('User-Agent', ''), str(body.get('version') or ''))
                     if not user:
                         return self.json_reply(problem[0], {'ok': False, 'message': problem[1]})
                     self.who = user['email']
                     return self.json_reply(200, {'ok': True, 'name': user['name']})
-                return self.json_reply(404, {'ok': False, 'message': 'Not found.'})
+                key = self.headers.get(KEY_HEADER) or ''
+                user, problem = gw.extension_caller(key, self.headers.get(DEVICE_HEADER) or '', self.client_ip())
+                if not user:
+                    return self.json_reply(problem[0], {'ok': False, 'message': problem[1], **problem[2]})
+                self.who = user['email']
+                route = ext_route(path)
+                if not route:
+                    return self.json_reply(404, {'ok': False, 'message': 'Not found.'})
+                inner, admins_only = route
+                if admins_only and user['role'] != 'admin':
+                    return self.json_reply(403, {'ok': False, 'message': 'Only admins can start this on the server.'})
+                query = urlsplit(self.path).query
+                # The server checks the key itself, and that it names the same person as the gateway's header.
+                extra = {KEY_HEADER: key, 'X-Forwarded-For': self.client_ip()}
+                for name in (DEVICE_HEADER, VERSION_HEADER):
+                    if self.headers.get(name):
+                        extra[name] = self.headers.get(name)[:64]
+                try:
+                    return self.proxy(user, gw.server_port, inner + ('?' + query if query else ''), extra, as_json=True)
+                except ValueError:  # the body is over MAX_BODY
+                    return self.json_reply(413, {'ok': False, 'message': 'That is too large.'})
 
             def anonymous_form(self, render, status=200):
                 """A page with a form for someone not signed in (sign-in, request): its CSRF value is also a cookie."""
@@ -1536,19 +1603,24 @@ class Gateway:
                     return self.reply(400, admin_questions_page(people, user, csrf, str(e)))
                 return self.reply(200, admin_questions_page(people, user, csrf, note, ok=True))
 
-            def proxy(self, user):
+            def proxy(self, user, port=None, path=None, extra=None, as_json=False):
+                """The request, for this person, to the dashboard (or another app part on 127.0.0.1), and its answer back.
+                Who it is comes from the gateway's secret and header only. extra: more headers for that part."""
                 data = self.body()
-                port = gw.dashboard_port
+                port = port or gw.dashboard_port
                 headers = {k: v for k in FORWARDED_REQUEST_HEADERS if (v := self.headers.get(k))}
-                headers.update({'Host': f'127.0.0.1:{port}', GATEWAY_HEADER: gw.secret, USER_HEADER: user['id']})
+                headers.update({**(extra or {}), 'Host': f'127.0.0.1:{port}', GATEWAY_HEADER: gw.secret, USER_HEADER: user['id']})
                 if data:
                     headers['Content-Length'] = str(len(data))
-                conn = http.client.HTTPConnection(gw.backend_host, port, timeout=120)
+                # The app's server can take minutes (tailoring, the AI); its own limit is in IIS (requestTimeout).
+                conn = http.client.HTTPConnection(gw.backend_host, port, timeout=300 if as_json else 120)
                 try:
-                    conn.request(self.command, self.path, body=data or None, headers=headers)
+                    conn.request(self.command, path or self.path, body=data or None, headers=headers)
                     res = conn.getresponse()
                 except OSError:
                     conn.close()
+                    if as_json:
+                        return self.json_reply(502, {'ok': False, 'message': 'Job Apply is not running on the server right now. Try again in a few minutes.'})
                     return self.reply(502, page('Job Apply is not running', '<p>Job Apply is not running on the server right now. '
                                                                            'Try again in a few minutes.</p>'))
                 try:

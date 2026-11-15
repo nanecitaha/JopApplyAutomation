@@ -1206,6 +1206,24 @@ class GettingStarted(Base):
         self.assertEqual(self.via_gateway('/onboarding/cover-letter', OTHER).status_code, 401)
 
 
+    def test_smart_filler_through_the_gateway_needs_the_key_and_the_gateway_to_name_the_same_person(self):
+        """docs/phase-2-extension.md, section 3: the gateway sends the key on, with its secret and the person's id."""
+        def call(key, person, secret=None, forwarded='198.51.100.77'):
+            headers = {'X-Job-Apply-User': person, 'X-Forwarded-For': forwarded}
+            if secret is not False:
+                headers['X-Job-Apply-Gateway'] = secret or self.GATEWAY
+            return self.web.get('/bank', environ_base={'HTTP_X_JOB_APPLY_KEY': key}, headers=headers)
+        self.assertEqual(call('other-key', OTHER).status_code, 200)
+        self.assertEqual(store.person(self.conn, OTHER)['last_seen_ip'], '198.51.100.77')  # the real caller, from the gateway
+        self.assertEqual(call('other-key', ADMIN).status_code, 403)               # the key and the gateway disagree
+        self.assertEqual(call('other-key', OTHER, secret='wrong').status_code, 403)  # a made-up gateway header
+        self.assertEqual(call('nope', OTHER).status_code, 401)                    # the gateway alone opens nothing here
+        # Without the gateway's secret, a sent address is not believed.
+        self.conn.execute('UPDATE users SET last_seen_at = NULL, last_seen_ip = NULL WHERE id = ?', (OTHER,))
+        self.conn.commit()
+        self.assertEqual(call('other-key', OTHER, secret=False, forwarded='203.0.113.99').status_code, 200)
+        self.assertEqual(store.person(self.conn, OTHER)['last_seen_ip'], '127.0.0.1')
+
     def test_an_older_file_list_learns_the_cover_letter_kind_and_keeps_its_rows(self):
         self.conn.executescript("""DROP TABLE user_files;
             CREATE TABLE user_files (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users (id),

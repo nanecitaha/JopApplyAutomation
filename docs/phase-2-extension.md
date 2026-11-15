@@ -100,8 +100,17 @@ New path prefix **`/ext/`** on the gateway. For each call:
 
 | Goes to | Paths | Who |
 |---|---|---|
-| server (5070) | `/bank`, `/bank/upsert`, `/tailor`, `/generate`, `/cover-letter`, `/tech-stack`, `/ai/answer`, `/ai/choose`, `/ai/repair`, `/job-check`, `/job-location`, `/filler-for`, `/next-job`, `/mark-applied`, `/applications/<id>/submitting`, `/applications/<id>/finish`, `/spend` | everyone |
-| server (5070) | `/smart-fill/*`, `/batch/*` | admins only: they start a filler on the VPS |
+| server (5070) | `/bank`, `/bank/upsert`, `/tailor`, `/generate`, `/cover-letter`, `/tech-stack`, `/ai/answer`, `/ai/choose`, `/ai/repair`, `/job-check`, `/job-location`, `/filler-for`, `/next-job`, `/mark-applied`, `/batch/start`, `/batch/next`, `/batch/stop` (they only hand out the queue; applying happens in the person's Chrome), `/applications/<id>/submitting`, `/applications/<id>/finish`, `/spend`, `/test` | everyone |
+| server (5070) | `/smart-fill/start`, `/smart-fill/<run>`, `/smart-fill/<run>/stop` | admins only: they start the Workday filler on the VPS |
+
+The extension's server address becomes `https://<site>/ext`, so its calls keep their paths (`/ext/tailor` reaches the
+server's `/tailor`). The gateway sends the person's key on, plus its own secret and the person's id; the server
+refuses a call where the two name different people, and records the caller's real address only when the gateway's
+secret is right. Each person may make 240 calls a minute; people who aren't admins must have finished Getting started.
+
+**Built (step 2)**: `/ext/<path>` in the gateway (`ext_route`, `extension_caller`), forwarding to the server with the
+key, the gateway's secret and person, the caller's address and the Chrome id and version; the server's cross-check and
+forwarded address (`from_gateway`, `caller_ip`). The dashboard's crawl paths come with step 4.
 | dashboard (4173) | the crawl paths in section 4 | everyone |
 
 The server and dashboard already accept the gateway's secret; they get no new way in.

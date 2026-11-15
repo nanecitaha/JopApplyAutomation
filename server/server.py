@@ -152,9 +152,14 @@ def gateway_secret():
     return _gateway_secret['value']
 
 
-def person_from_gateway():
+def from_gateway():
+    """The request carries the gateway's own secret (it came through the sign-in gateway)."""
     secret, given = gateway_secret(), request.headers.get('X-Job-Apply-Gateway') or ''
-    if not secret or not given or not hmac.compare_digest(secret, given):
+    return bool(secret and given and hmac.compare_digest(secret, given))
+
+
+def person_from_gateway():
+    if not from_gateway():
         return None
     who = store.person(db(), request.headers.get('X-Job-Apply-User') or '')
     return who if who and who['status'] == 'approved' else None
@@ -162,6 +167,11 @@ _devices_noted = {}
 
 
 def caller_ip():
+    """The caller's address: through the gateway (Smart Filler from anywhere), the one it was given; else this machine's."""
+    if from_gateway():
+        forwarded = (request.headers.get('X-Forwarded-For') or '').split(',')[-1].strip()
+        if forwarded:
+            return forwarded[:64]
     return request.remote_addr or ''
 
 
@@ -178,8 +188,10 @@ def only_the_extension():
     if not who and request.path in GATEWAY_PATHS:
         who = person_from_gateway()
     if not who:
-        return jsonify({"error": "Missing or wrong access key. Copy your key from your Account page into the "
-                                 "extension's Settings (Access key)."}), 401
+        return jsonify({"error": "Missing or wrong access key. Download Smart Filler again from the website."}), 401
+    # Through the gateway, its secret and its person header must both be right and name the key's own person.
+    if request.headers.get('X-Job-Apply-Gateway') and not (from_gateway() and request.headers.get('X-Job-Apply-User') == who['id']):
+        return jsonify({"error": "Forbidden"}), 403
     # From here on every read and write is this person's own (store.uid).
     db().uid = who['id']
     g.person = who
