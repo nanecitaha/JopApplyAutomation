@@ -66,8 +66,8 @@ IIS runs the gateway itself through the ASP.NET Core Module (out of process): it
 1. **Site:** a folder like `C:\inetpub\jobapply` holding `iis/web.config.example` as `web.config`, with the paths and the
    address filled in. An app pool `JobApply` (No Managed Code, ApplicationPoolIdentity, AlwaysRunning, no idle timeout),
    and a site `JobApply` on https port 443: one SNI binding (host name, "Require SNI") per DNS name with the domain
-   certificate, plus, while the old IP address must still answer, the binding with no host name and the IP
-   certificate. The gateway redirects the IP to the domain (`--redirect-host`).
+   certificate. While an old IP address must still answer during a move, add a binding with no host name and an IP
+   certificate; the gateway redirects it to the domain (`--redirect-host`). The VPS has dropped its IP binding.
 2. **What the app pool may touch:** read Python's folder, the repo folder itself, `gateway`, `server` and `db`; read
    `private\config.json` and `private\gateway-secret` only (make the secret first by running the gateway once as
    yourself); change `data`; change the site's `logs` folder.

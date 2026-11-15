@@ -1,14 +1,13 @@
 ﻿# Renews the Let's Encrypt certificates for the Job Apply IIS site when they are due, and moves the site's HTTPS
 # bindings to the new ones. Run by the scheduled task "Job Apply certificate renewal".
 # Each certificate (a Posh-ACME order, by its MainDomain) goes on the https bindings whose host names are listed:
-# the domain one on its SNI bindings, and, while the old address still has to work, the IP one on the binding with
-# no host name ('').
+# the domain one on its SNI bindings. While an old IP address still has to work, add its order too, on the binding
+# with no host name: @{ MainDomain = 'YOUR.ADDRESS'; Hosts = @('') }
 $ErrorActionPreference = 'Stop'
 $env:POSHACME_HOME = 'C:\ProgramData\JobApplyAcme'
 $site = 'JobApply'
 $certificates = @(
-    @{ MainDomain = 'YOUR.DOMAIN';  Hosts = @('YOUR.DOMAIN', 'www.YOUR.DOMAIN') }
-    @{ MainDomain = 'YOUR.ADDRESS'; Hosts = @('') }
+    @{ MainDomain = 'YOUR.DOMAIN'; Hosts = @('YOUR.DOMAIN', 'www.YOUR.DOMAIN') }
 )
 $log = Join-Path $env:POSHACME_HOME 'renew.log'
 function Note($m) { Add-Content -Path $log -Value ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $m) }
