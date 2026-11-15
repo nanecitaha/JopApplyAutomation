@@ -29,7 +29,7 @@ STRINGS = re.compile(r'"""(.*?)"""|\'\'\'(.*?)\'\'\'|`((?:\\.|[^`\\])*)`|"((?:\\
 def code_files():
     for folder in FOLDERS:
         for base, dirs, names in os.walk(os.path.join(ROOT, folder)):
-            dirs[:] = [d for d in dirs if d not in ('node_modules', '__pycache__')]
+            dirs[:] = [d for d in dirs if d not in ('node_modules', '__pycache__', 'venv', '.venv')]
             for name in names:
                 rel = os.path.relpath(os.path.join(base, name), ROOT).replace(os.sep, '/')
                 if rel.endswith(('.py', '.js', '.mjs', '.sql')) and rel not in SKIP_FILES and not SKIP.search(rel):
