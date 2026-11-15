@@ -1,12 +1,15 @@
-// Saved queue orders. The apply order lives in jobs.queue_position; these tables keep copies of it, so the queue can be
-// re-sorted (by date, site, company...) and the hand-made custom order brought back later. Every change made here saves
-// the order it replaces first, as a backup, so nothing is lost.
+// Saved queue orders. Each person's apply order lives in user_jobs.queue_position; these tables keep copies of it, so
+// the queue can be re-sorted (by date, site, company...) and the hand-made custom order brought back later. Every change
+// made here saves the order it replaces first, as a backup, so nothing is lost. Orders are the person's own: one never
+// sees, restores or deletes another's.
 import { placeByDate, QUEUE_STATUSES } from './queue.js';
+import { uidOf } from './shared/scoped.js';
 
 const STEP = 1024;
 const KEEP_BACKUPS = 20;
 const fail = (status, message) => Object.assign(new Error(message), { status });
-const inQueue = `closed_at IS NULL AND status IN (${QUEUE_STATUSES.map((s) => `'${s}'`).join(', ')})`;
+// Queued jobs (u: user_jobs, j: jobs). Every command using it says u.user_id = ? itself, just before it.
+const IN_QUEUE = `j.closed_at IS NULL AND u.status IN (${QUEUE_STATUSES.map((s) => `'${s}'`).join(', ')})`;
 
 function transaction(db, fn) {
   db.exec('BEGIN');
@@ -20,20 +23,23 @@ function transaction(db, fn) {
   }
 }
 
-// Copies the current apply order (the jobs now in the queue) under a name. Returns its id.
+// Copies the person's current apply order (the jobs now in their queue) under a name. Returns its id.
 function snapshot(db, name, kind, now) {
-  const id = Number(db.prepare('INSERT INTO queue_orders (name, kind, created_at) VALUES (?, ?, ?)').run(name, kind, now.toISOString()).lastInsertRowid);
-  db.prepare(`INSERT INTO queue_order_items (order_id, url, position) SELECT ?, url, queue_position FROM jobs WHERE ${inQueue} AND queue_position IS NOT NULL`).run(id);
+  const id = Number(db.prepare('INSERT INTO queue_orders (user_id, name, kind, created_at) VALUES (?, ?, ?, ?)').run(uidOf(db), name, kind, now.toISOString()).lastInsertRowid);
+  db.prepare(`INSERT INTO queue_order_items (order_id, url, position) SELECT ?, u.url, u.queue_position FROM user_jobs u JOIN jobs j ON j.url = u.url
+    WHERE u.user_id = ? AND ${IN_QUEUE} AND u.queue_position IS NOT NULL`).run(id, uidOf(db));
   if (kind === 'backup') {
-    const old = db.prepare("SELECT id FROM queue_orders WHERE kind = 'backup' ORDER BY id DESC LIMIT -1 OFFSET ?").all(KEEP_BACKUPS);
+    const old = db.prepare("SELECT id FROM queue_orders WHERE user_id = ? AND kind = 'backup' ORDER BY id DESC LIMIT -1 OFFSET ?").all(uidOf(db), KEEP_BACKUPS);
     for (const { id: gone } of old) removeOrder(db, gone);
   }
   return id;
 }
 
+// Removes one of this person's orders. Another person's id removes nothing.
 function removeOrder(db, id) {
+  if (!db.prepare('SELECT 1 FROM queue_orders WHERE user_id = ? AND id = ?').get(uidOf(db), id)) return 0;
   db.prepare('DELETE FROM queue_order_items WHERE order_id = ?').run(id);
-  return Number(db.prepare('DELETE FROM queue_orders WHERE id = ?').run(id).changes);
+  return Number(db.prepare('DELETE FROM queue_orders WHERE user_id = ? AND id = ?').run(uidOf(db), id).changes);
 }
 
 export function saveQueueOrder(db, { name } = {}, now = new Date()) {
@@ -45,7 +51,7 @@ export function saveQueueOrder(db, { name } = {}, now = new Date()) {
 
 export function listQueueOrders(db) {
   return db.prepare(`SELECT o.id, o.name, o.kind, o.created_at AS createdAt, COUNT(i.url) AS jobs
-    FROM queue_orders o LEFT JOIN queue_order_items i ON i.order_id = o.id GROUP BY o.id ORDER BY o.id DESC`).all().map((r) => ({ ...r }));
+    FROM queue_orders o LEFT JOIN queue_order_items i ON i.order_id = o.id WHERE o.user_id = ? GROUP BY o.id ORDER BY o.id DESC`).all(uidOf(db)).map((r) => ({ ...r }));
 }
 
 export function deleteQueueOrder(db, id) {
@@ -53,37 +59,41 @@ export function deleteQueueOrder(db, id) {
   return { ok: true };
 }
 
-// Puts the queue back in a saved order. Jobs that joined the queue since are placed by their posting date, like any
+// Puts the person's queue back in a saved order. Jobs that joined it since are placed by their posting date, like any
 // new job; jobs that left it (applied, closed) stay as they are.
 export function restoreQueueOrder(db, id, now = new Date()) {
-  const order = db.prepare('SELECT id, name, kind FROM queue_orders WHERE id = ?').get(Number(id));
+  const order = db.prepare('SELECT id, name, kind FROM queue_orders WHERE user_id = ? AND id = ?').get(uidOf(db), Number(id));
   if (!order) throw fail(404, 'No saved order with that id.');
   return transaction(db, () => {
     const backupId = snapshot(db, order.kind === 'backup' ? 'Before restoring a backup' : `Before restoring: ${order.name}`, 'backup', now);
-    const restored = Number(db.prepare(`UPDATE jobs SET queue_position = (SELECT position FROM queue_order_items i WHERE i.order_id = ? AND i.url = jobs.url)
-      WHERE ${inQueue} AND url IN (SELECT url FROM queue_order_items WHERE order_id = ?)`).run(order.id, order.id).changes);
-    const newer = db.prepare(`SELECT url FROM jobs WHERE ${inQueue} AND url NOT IN (SELECT url FROM queue_order_items WHERE order_id = ?)
-      ORDER BY julianday(posted_at) IS NULL, julianday(posted_at) DESC, rowid`).all(order.id).map((r) => r.url);
-    if (newer.length) db.prepare(`UPDATE jobs SET queue_position = NULL WHERE url IN (${newer.map(() => '?')})`).run(...newer);
+    const restored = Number(db.prepare(`UPDATE user_jobs SET queue_position = (SELECT position FROM queue_order_items i WHERE i.order_id = ? AND i.url = user_jobs.url)
+      WHERE user_id = ? AND url IN (SELECT u.url FROM user_jobs u JOIN jobs j ON j.url = u.url WHERE u.user_id = ? AND ${IN_QUEUE})
+        AND url IN (SELECT url FROM queue_order_items WHERE order_id = ?)`).run(order.id, uidOf(db), uidOf(db), order.id).changes);
+    const newer = db.prepare(`SELECT u.url FROM user_jobs u JOIN jobs j ON j.url = u.url WHERE u.user_id = ? AND ${IN_QUEUE}
+      AND u.url NOT IN (SELECT url FROM queue_order_items WHERE order_id = ?)
+      ORDER BY julianday(j.posted_at) IS NULL, julianday(j.posted_at) DESC, j.rowid`).all(uidOf(db), order.id).map((r) => r.url);
+    const clear = db.prepare('UPDATE user_jobs SET queue_position = NULL WHERE user_id = ? AND url = ?');
+    for (const url of newer) clear.run(uidOf(db), url);
     for (const url of newer) placeByDate(db, url);
     return { restored, placedByDate: newer.length, backupId };
   });
 }
 
-// Applies a sort to the queue itself. `selection` is the dashboard's current list: { from, params, orderBy }, where
-// `from` is "FROM jobs j ... WHERE ...". Inside each group (ReadyToApply, then New) the queued jobs it matches go first,
-// in that sort; the rest follow in the order they had. The order before is saved as a backup first.
+// Applies a sort to the person's queue itself. `selection` is the dashboard's current list (jobSelection): { from,
+// params, orderBy }, where `from` is "FROM user_jobs u JOIN jobs j ... WHERE u.user_id = ? ...". Inside each group
+// (ReadyToApply, then New) the queued jobs it matches go first, in that sort; the rest follow in the order they had.
+// The order before is saved as a backup first.
 export function applySortToQueue(db, { from, params, orderBy, label }, now = new Date()) {
   return transaction(db, () => {
     const backupId = snapshot(db, `Before sorting by ${label}`, 'backup', now);
     let moved = 0;
-    const set = db.prepare('UPDATE jobs SET queue_position = ? WHERE url = ?');
+    const set = db.prepare('UPDATE user_jobs SET queue_position = ? WHERE user_id = ? AND url = ?');
     for (const status of QUEUE_STATUSES) {
-      const first = db.prepare(`SELECT j.url ${from} AND j.status = ? AND j.closed_at IS NULL ORDER BY ${orderBy}`).all(...params, status).map((r) => r.url);
+      const first = db.prepare(`SELECT j.url ${from} AND u.status = ? AND j.closed_at IS NULL ORDER BY ${orderBy}`).all(...params, status).map((r) => r.url);
       const picked = new Set(first);
-      const rest = db.prepare('SELECT url FROM jobs WHERE closed_at IS NULL AND status = ? ORDER BY queue_position IS NULL, queue_position, rowid').all(status)
-        .map((r) => r.url).filter((u) => !picked.has(u));
-      [...first, ...rest].forEach((url, i) => set.run(STEP * (i + 1), url));
+      const rest = db.prepare(`SELECT u.url FROM user_jobs u JOIN jobs j ON j.url = u.url WHERE u.user_id = ? AND j.closed_at IS NULL AND u.status = ?
+        ORDER BY u.queue_position IS NULL, u.queue_position, u.rowid`).all(uidOf(db), status).map((r) => r.url).filter((u) => !picked.has(u));
+      [...first, ...rest].forEach((url, i) => set.run(STEP * (i + 1), uidOf(db), url));
       moved += first.length;
     }
     return { moved, backupId };

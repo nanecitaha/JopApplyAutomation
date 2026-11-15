@@ -67,13 +67,14 @@ async function clearHold() {
   const db = await openDb(config.dbPath);
   const account = findAccount(db, siteKey, config.email);
   if (account?.status !== 'account_issue') return console.log('No account hold for that site and configured email.');
-  const jobs = db.prepare("SELECT url, apply_url FROM jobs WHERE status = 'AccountIssue'").all();
+  // This person's jobs held for the account (their own status on each shared posting).
+  const jobs = db.prepare("SELECT j.url, j.apply_url FROM user_jobs u JOIN jobs j ON j.url = u.url WHERE u.user_id = ? AND u.status = 'AccountIssue'").all(db.uid);
   db.exec('BEGIN IMMEDIATE');
   try {
     saveAccount(db, { siteKey, email: config.email, status: 'exists', reason: 'Account hold cleared by user.' });
-    const requeue = db.prepare("UPDATE jobs SET status = 'New' WHERE url = ? AND status = 'AccountIssue'");
+    const requeue = db.prepare("UPDATE user_jobs SET status = 'New', updated_at = ? WHERE user_id = ? AND url = ? AND status = 'AccountIssue'");
     let queued = 0;
-    for (const job of jobs) if (siteKeyOf(job.apply_url || job.url) === siteKey) queued += requeue.run(job.url).changes;
+    for (const job of jobs) if (siteKeyOf(job.apply_url || job.url) === siteKey) queued += Number(requeue.run(new Date().toISOString(), db.uid, job.url).changes);
     db.exec('COMMIT');
     console.log(`Account hold cleared. ${queued} job(s) returned to New.`);
   } catch (error) {

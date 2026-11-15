@@ -14,6 +14,7 @@ import { crawlerNames, findCrawler } from '../src/crawlers/index.js';
 import { LoginRequiredError, runCrawl } from '../src/crawlers/run.js';
 import { describeReason, scrollUntilEnd } from '../src/crawlers/scroll.js';
 import { openDb, recordCrawled, setApplyUrl, uncheckedApplyLinks } from '../src/db.js';
+import { openTestDb } from './helpers.js';
 
 const config = loadConfig();
 const ctx = { bigTech: loadBigTech(config) };
@@ -97,19 +98,19 @@ test('runCrawl returns jobs in the shared shape with source and search URL', asy
 });
 
 test('recordCrawled logs new jobs as New with their label fields, and leaves known jobs alone', async () => {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   const job = (n, title, extra = {}) => ({ url: url(n), title, company: null, location: null, source: 'my.greenhouse.io', searchUrl: 'https://my.greenhouse.io/jobs/search?query=SDET', ...extra });
   const first = recordCrawled(db, [job(1, 'SDET II', { location: 'Austin, TX', workplace: 'remote', postedAt: '2026-01-05T00:00:00.000Z' }), job(2, 'SDET', { location: 'Berlin, Germany' }), job(3, 'Hotel Manager'), job(4, '')], ctx);
-  assert.deepEqual(first, { total: 4, added: 4, existing: 0 }); // everything the site returned is logged; relevance is the URL's job
+  assert.deepEqual(first, { total: 4, added: 4, existing: 0, newPostings: 4 }); // everything the site returned is logged; relevance is the URL's job
 
-  const row = db.prepare('SELECT ats, board, source, search_url, region, workplace, posted_at, status, posting_id FROM jobs WHERE url = ?').get(url(1));
+  const row = db.prepare('SELECT ats, board, source, search_url, region, workplace, posted_at, status, posting_id FROM my_jobs WHERE url = ?').get(url(1));
   assert.deepEqual({ ...row }, { ats: 'greenhouse', board: 'my.greenhouse.io', source: 'my.greenhouse.io', search_url: 'https://my.greenhouse.io/jobs/search?query=SDET', region: 'us', workplace: 'remote', posted_at: '2026-01-05T00:00:00.000Z', status: 'New', posting_id: '1' });
   assert.equal(db.prepare('SELECT description FROM job_details WHERE url = ?').get(url(1)).description, null);
-  assert.equal(db.prepare('SELECT title FROM jobs WHERE url = ?').get(url(4)).title, '(untitled)');
+  assert.equal(db.prepare('SELECT title FROM my_jobs WHERE url = ?').get(url(4)).title, '(untitled)');
 
   const again = recordCrawled(db, [job(1, 'Changed title'), job(5, 'QA Engineer')], ctx);
-  assert.deepEqual(again, { total: 2, added: 1, existing: 1 });
-  assert.equal(db.prepare('SELECT title FROM jobs WHERE url = ?').get(url(1)).title, 'SDET II');
+  assert.deepEqual(again, { total: 2, added: 1, existing: 1, newPostings: 1 });
+  assert.equal(db.prepare('SELECT title FROM my_jobs WHERE url = ?').get(url(1)).title, 'SDET II');
 });
 
 // Real Chrome against a local page that loads 25 more jobs each time you scroll to the bottom (75 in all).
@@ -163,9 +164,9 @@ test('normalize maps a portal job link to the public board URL, which joins the 
   assert.equal(normalize({ url: 'https://my.greenhouse.io/jobs/purestorage/8130107', workMode: 'In person' }, now).workplace, 'onsite');
   assert.equal(normalize({ url: 'https://my.greenhouse.io/jobs/purestorage/8130107', workMode: 'Hybrid' }, now).workplace, 'hybrid');
 
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   recordCrawled(db, [{ ...job, company: 'Everpure', location: 'Bangalore, KA', source: 'my.greenhouse.io', searchUrl: 's' }], ctx);
-  const row = db.prepare('SELECT ats, board, region, posting_id, workplace FROM jobs').get();
+  const row = db.prepare('SELECT ats, board, region, posting_id, workplace FROM my_jobs').get();
   assert.deepEqual({ ...row }, { ats: 'greenhouse', board: 'purestorage', region: 'non_us', posting_id: '8130107', workplace: 'remote' });
 });
 
@@ -183,6 +184,7 @@ test('greenhouseMy.signedIn is true on the portal and false on its sign-in pages
 function crawlSetup(contexts, signInOutcome) {
   const dir = mkdtempSync(join(tmpdir(), 'auto-apply-signin-'));
   const cfg = { ...config, dbPath: join(dir, 'jobs.db'), crawl: { ...config.crawl, profileDir: join(dir, 'profile'), minDelayMs: 0, maxDelayMs: 0, idleRounds: 1 } };
+  cfg.ready = openTestDb(cfg.dbPath).then((db) => db.close());
   const calls = { open: 0, signIn: [] };
   const deps = {
     openChrome: async () => ({ context: contexts[calls.open++], close: async () => {} }),
@@ -209,6 +211,7 @@ async function quietly(fn) {
 
 test('a crawl that hits the sign-in page opens it for the person, then runs the search again and saves the jobs', async () => {
   const { cfg, calls, deps } = crawlSetup([fakeContext({ landOn: SIGN_IN }), fakeContext({ landOn: SEARCH, jobs: [{ url: url(42), title: 'SDET' }] })], 'signed-in');
+  await cfg.ready;
   const { error, lines } = await quietly(() => crawlCommand({ url: SEARCH, values: {}, config: cfg, deps }));
   assert.equal(error, undefined);
   assert.equal(calls.open, 2);
@@ -217,8 +220,8 @@ test('a crawl that hits the sign-in page opens it for the person, then runs the 
   assert.equal(calls.signIn[0].profileDir, cfg.crawl.profileDir);
   assert.ok(lines.some((line) => line.startsWith(SIGN_IN_LINE)));
   assert.ok(lines.some((line) => line.startsWith('Signed in. Running the search again.')));
-  const db = await openDb(cfg.dbPath);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM jobs').get().n, 1);
+  const db = await openTestDb(cfg.dbPath);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM my_jobs').get().n, 1);
 });
 
 test('a crawl reports plainly when nobody signs in, or the sign-in did not take', async () => {
@@ -352,7 +355,7 @@ test('real Chrome: the Apply link is read from its label, never from links in th
 });
 
 test('a LinkedIn job gets its application address and site type, unless that job is already listed', async () => {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   const li = (id) => `https://www.linkedin.com/jobs/view/${id}/`;
   recordCrawled(db, [1, 2, 3].map((id) => ({ url: li(id), title: `Job ${id}`, company: 'Acme', source: 'linkedin', searchUrl: null })), ctx);
   recordCrawled(db, [{ url: 'https://job-boards.greenhouse.io/acme/jobs/22', title: 'Job 2', company: 'Acme', source: 'test', searchUrl: null }], ctx);
@@ -364,7 +367,7 @@ test('a LinkedIn job gets its application address and site type, unless that job
   const crawler = { applyLink: async (_page, url) => targets[url + '/'] };
   const context = { newPage: async () => ({ close: async () => {} }) };
   await resolveApplyLinks({ db, crawler, context, urls: Object.keys(targets).map((u) => u.replace(/\/$/, '')), sleep: noSleep });
-  const row = (id) => ({ ...db.prepare('SELECT apply_url AS applyUrl, ats FROM jobs WHERE url = ?').get(li(id).replace(/\/$/, '')) });
+  const row = (id) => ({ ...db.prepare('SELECT apply_url AS applyUrl, ats FROM my_jobs WHERE url = ?').get(li(id).replace(/\/$/, '')) });
   assert.deepEqual(row(1), { applyUrl: 'https://meijer.wd5.myworkdayjobs.com/Meijer/job/Michigan/Senior-Software-Engineer---NET_R000717426-1', ats: 'workday' });
   assert.equal(row(2).ats, 'linkedin', 'the Greenhouse job is already listed, so the LinkedIn copy stays unfillable');
   assert.deepEqual(row(3), { applyUrl: 'https://www.linkedin.com/jobs/view/3', ats: 'linkedin' }, 'Easy Apply keeps the LinkedIn link');
@@ -372,7 +375,7 @@ test('a LinkedIn job gets its application address and site type, unless that job
 });
 
 test('Apply links a crawl did not get to are left unchecked, so the next crawl finishes them first; a sign-out stops it', async () => {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   const li = (id) => `https://www.linkedin.com/jobs/view/${id}`;
   recordCrawled(db, [1, 2, 3, 4].map((id) => ({ url: li(id), title: `Job ${id}`, company: 'Acme', source: 'linkedin', searchUrl: null })), ctx);
   assert.deepEqual(uncheckedApplyLinks(db, 'linkedin'), [1, 2, 3, 4].map(li), 'jobs found before links were read are picked up too');

@@ -8,6 +8,7 @@ import { openDb, recordCrawled, saveDescription } from '../src/db.js';
 import { buildArgs, createRunner } from '../src/runner.js';
 import { createApp } from '../src/ui.js';
 import { HEADER, sign } from '../src/shared/accessKey.js';
+import { ADMIN, openTestDb } from './helpers.js';
 
 const config = { root: '/proj', crawl: { maxJobs: 200 } };
 const NOW = new Date('2026-11-03T12:00:00Z');
@@ -29,7 +30,7 @@ function fakeSpawn() {
 }
 
 async function fixture() {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   const items = [
     { url: 'https://job-boards.greenhouse.io/acme/jobs/1', title: 'SDET', company: 'Acme', location: 'Austin, TX', workplace: 'remote', source: 'test', searchUrl: 'https://my.greenhouse.io/jobs/search?query=QA' },
     { url: 'https://job-boards.greenhouse.io/acme/jobs/2', title: 'QA Engineer', company: 'Acme', location: 'Berlin, Germany', workplace: 'onsite', source: 'test', searchUrl: 'https://my.greenhouse.io/jobs/search?query=QA' },
@@ -134,7 +135,7 @@ test('changing a status is stored, and a bad status or URL is refused', async ()
   const f = await fixture();
   const url = 'https://job-boards.greenhouse.io/acme/jobs/1';
   assert.equal((await f.call('/api/status', { url, status: 'Applied' })).data.status, 'Applied');
-  assert.equal(f.db.prepare('SELECT status FROM jobs WHERE url = ?').get(url).status, 'Applied');
+  assert.equal(f.db.prepare('SELECT status FROM my_jobs WHERE url = ?').get(url).status, 'Applied');
   assert.equal((await f.call('/api/status', { url, status: 'Nope' })).status, 400);
   assert.equal((await f.call('/api/status', { url: 'https://x.example/1', status: 'Applied' })).status, 400);
   f.close();
@@ -152,7 +153,7 @@ test('refuses other hosts, foreign origins and non-JSON posts', async () => {
   assert.equal((await f.call('/api/status', { url, status: 'Applied' }, { Origin: 'https://evil.example' })).status, 403);
   const plain = await fetch(`${f.base}/api/status`, { method: 'POST', headers: { 'Content-Type': 'text/plain', [HEADER]: KEY }, body: '{}' });
   assert.equal(plain.status, 415);
-  assert.equal(f.db.prepare('SELECT status FROM jobs WHERE url = ?').get(url).status, 'New');
+  assert.equal(f.db.prepare('SELECT status FROM my_jobs WHERE url = ?').get(url).status, 'New');
   f.close();
 });
 
@@ -296,12 +297,13 @@ test('boards: add from a job-board URL, list with job counts, reject unsupported
 test('settings are validated, and the queue line only counts matching US jobs', async () => {
   const { applyView, saveSettings } = await import('../src/ui.js');
   const { openDb } = await import('../src/db.js');
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   assert.throws(() => saveSettings(db, { spendLimit: -1 }), /Spending limit/);
   assert.throws(() => saveSettings(db, { model: 'gpt' }), /Model must be/);
   const job = (n, title, region, description) => {
     const url = `https://job-boards.greenhouse.io/acme/jobs/${n}`;
     db.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES (?, 'greenhouse', 'acme', ?, ?, ?, 'x', 'x')`).run(url, title, region, url);
+    db.prepare("INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, ?, 'New', 'x', 'x')").run(ADMIN, url);
     db.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, description);
   };
   job(1, 'Software Engineer', 'us', 'text');
@@ -324,9 +326,9 @@ test('settings are validated, and the queue line only counts matching US jobs', 
 test('reviewing an AI answer writes it to the bank as a normal entry', async () => {
   const { pendingAnswers, reviewAnswer } = await import('../src/ui.js');
   const { openDb } = await import('../src/db.js');
-  const db = await openDb(':memory:');
-  db.exec(`INSERT INTO applications (id, job_url, status, started_at) VALUES (1, 'u', 'applied', 'x')`);
-  const add = (id, question) => db.prepare(`INSERT INTO application_answers (id, application_id, question, answer, source, review, created_at) VALUES (?, 1, ?, 'AI text', 'ai', 'pending', 'x')`).run(id, question);
+  const db = await openTestDb(':memory:');
+  db.prepare(`INSERT INTO applications (id, user_id, job_url, status, started_at) VALUES (1, ?, 'u', 'applied', 'x')`).run(ADMIN);
+  const add = (id, question) => db.prepare(`INSERT INTO application_answers (id, user_id, application_id, question, answer, source, review, created_at) VALUES (?, ?, 1, ?, 'AI text', 'ai', 'pending', 'x')`).run(id, ADMIN, question);
   add(1, 'Why this role?');
   add(2, 'Describe a project?');
   add(3, 'A bad one?');
@@ -378,10 +380,11 @@ test('citizen and clearance limits use the same rules as the server, and follow 
   assert.ok(requiresClearance('Must have an active TS/SCI clearance.'));
   assert.ok(!requiresClearance('A security clearance is a plus.'));
   assert.ok(!requiresCitizenship(null));
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   const job = (n, description) => {
     const url = `https://job-boards.greenhouse.io/acme/jobs/${n}`;
     db.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES (?, 'greenhouse', 'acme', 'Software Engineer', 'us', ?, 'x', 'x')`).run(url, url);
+    db.prepare("INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, ?, 'New', 'x', 'x')").run(ADMIN, url);
     db.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, description);
   };
   job(1, 'Plain job.');
@@ -397,13 +400,13 @@ test('citizen and clearance limits use the same rules as the server, and follow 
 
 /* ---------- editing answers and reapplying ---------- */
 async function applicationFixture(appStatus, jobStatus, { description = 'text', title = 'Software Engineer' } = {}) {
-  const { openDb: open } = await import('../src/db.js');
   const { saveSettings } = await import('../src/ui.js');
-  const db = await open(':memory:');
+  const db = await openTestDb(':memory:');
   saveSettings(db, { titleInclude: 'software engineer' });
-  db.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen, status) VALUES ('u', 'greenhouse', 'a', ?, 'us', 'u', 'x', 'x', ?)`).run(title, jobStatus);
+  db.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES ('u', 'greenhouse', 'a', ?, 'us', 'u', 'x', 'x')`).run(title);
+  db.prepare("INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, 'u', ?, 'x', 'x')").run(ADMIN, jobStatus);
   db.prepare("INSERT INTO job_details (url, description) VALUES ('u', ?)").run(description);
-  db.prepare(`INSERT INTO applications (id, job_url, company, status, started_at) VALUES (1, 'u', 'Acme', ?, 'x')`).run(appStatus);
+  db.prepare(`INSERT INTO applications (id, user_id, job_url, company, status, started_at) VALUES (1, ?, 'u', 'Acme', ?, 'x')`).run(ADMIN, appStatus);
   return db;
 }
 
@@ -417,7 +420,7 @@ test('reapply is refused for anything that reached Submit, even when a later ste
   assert.equal(listApplications(db, new URLSearchParams())[0].canReapply, false);
   assert.ok(applicationDetail(db, 1).submittedAt);
   assert.throws(() => reapply(db, { id: 1 }), /already be with the employer/);
-  assert.equal(db.prepare("SELECT status FROM jobs WHERE url = 'u'").get().status, 'Unconfirmed');
+  assert.equal(db.prepare("SELECT status FROM my_jobs WHERE url = 'u'").get().status, 'Unconfirmed');
 });
 
 test('reapply puts a job first in the queue, but never one that may already be sent', async () => {
@@ -426,23 +429,23 @@ test('reapply puts a job first in the queue, but never one that may already be s
     const db = await applicationFixture(app, job);
     assert.equal(applicationDetail(db, 1).canReapply, true, app);
     reapply(db, { id: 1 });
-    assert.equal(db.prepare("SELECT status FROM jobs WHERE url = 'u'").get().status, 'ReadyToApply');
+    assert.equal(db.prepare("SELECT status FROM my_jobs WHERE url = 'u'").get().status, 'ReadyToApply');
     assert.equal(listApplications(db, new URLSearchParams())[0].canReapply, false);
   }
   for (const [app, job] of [['applied', 'Applied'], ['unconfirmed', 'Unconfirmed'], ['submitting', 'Unconfirmed'], ['needs_human', 'Applied'], ['needs_human', 'Unconfirmed']]) {
     const db = await applicationFixture(app, job);
     assert.equal(applicationDetail(db, 1).canReapply, false, `${app}/${job}`);
     assert.throws(() => reapply(db, { id: 1 }), /already be with the employer/);
-    assert.equal(db.prepare("SELECT status FROM jobs WHERE url = 'u'").get().status, job);
+    assert.equal(db.prepare("SELECT status FROM my_jobs WHERE url = 'u'").get().status, job);
   }
 });
 
 test('reapply reopens a closed job, refuses citizen-only ones, and warns when batches would ignore it', async () => {
   const { reapply } = await import('../src/ui.js');
   const closed = await applicationFixture('closed', 'New');
-  closed.exec("UPDATE jobs SET closed_at = 'x'");
+  closed.exec("UPDATE jobs SET closed_at = 'x'"); // the posting is gone for everyone
   reapply(closed, { id: 1 });
-  assert.equal(closed.prepare("SELECT closed_at FROM jobs WHERE url = 'u'").get().closed_at, null);
+  assert.equal(closed.prepare("SELECT closed_at FROM my_jobs WHERE url = 'u'").get().closed_at, null);
   const citizen = await applicationFixture('skipped', 'Skipped', { description: 'You must be a U.S. citizen.' });
   (await import('../src/ui.js')).saveSettings(citizen, { skipCitizen: true });
   assert.throws(() => reapply(citizen, { id: 1 }), /U\.S\. citizens/);
@@ -453,7 +456,7 @@ test('reapply reopens a closed job, refuses citizen-only ones, and warns when ba
 test('editing an answer saves it to the bank, but SSN and driver\'s license answers are refused', async () => {
   const { applicationDetail, editAnswer } = await import('../src/ui.js');
   const db = await applicationFixture('needs_human', 'NeedsHuman');
-  const add = (id, question, answer = '') => db.prepare(`INSERT INTO application_answers (id, application_id, question, options, answer, source, required, created_at) VALUES (?, 1, ?, '["Yes","No"]', ?, 'none', 1, 'x')`).run(id, question, answer);
+  const add = (id, question, answer = '') => db.prepare(`INSERT INTO application_answers (id, user_id, application_id, question, options, answer, source, required, created_at) VALUES (?, ?, 1, ?, '["Yes","No"]', ?, 'none', 1, 'x')`).run(id, ADMIN, question, answer);
   add(1, 'Have you ever held a license with a regulatory agency?');
   add(2, 'Social Security Number');
   add(3, "Driver's License Number");
@@ -494,7 +497,7 @@ test('View resume opens the resume sent with each application in the browser, an
   const { mkdirSync, writeFileSync: write } = await import('node:fs');
   const { createApp } = await import('../src/ui.js');
   const { openDb } = await import('../src/db.js');
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   const root = mkdtempSync(join(tmpdir(), 'auto-apply-resume-'));
   const resumes = join(root, 'resumes');
   const privateDir = join(root, 'private');
@@ -508,8 +511,8 @@ test('View resume opens the resume sent with each application in the browser, an
   mkdirSync(privateDir, { recursive: true });
   write(join(privateDir, 'resume-backup.pdf'), '%PDF-1.4 backup');
   const outside = pdf(join(root, 'elsewhere'), 'secret');
-  const app = (id, url, started) => db.prepare("INSERT INTO applications (id, job_url, company, title, status, started_at) VALUES (?, ?, 'Acme', 'Engineer', 'applied', ?)").run(id, url, started);
-  const resume = (url, folder, source, created) => db.prepare("INSERT INTO resumes (job_url, folder_path, source, created_at) VALUES (?, ?, ?, ?)").run(url, folder, source, created);
+  const app = (id, url, started) => db.prepare("INSERT INTO applications (id, user_id, job_url, company, title, status, started_at) VALUES (?, ?, ?, 'Acme', 'Engineer', 'applied', ?)").run(id, ADMIN, url, started);
+  const resume = (url, folder, source, created) => db.prepare("INSERT INTO resumes (user_id, job_url, folder_path, source, created_at) VALUES (?, ?, ?, ?, ?)").run(ADMIN, url, folder, source, created);
   app(1, 'u1', '2026-11-05T10:00:00Z'); // applied twice: each attempt gets its own resume
   app(2, 'u1', '2026-11-06T10:00:00Z');
   resume('u1', first, 'tailored', '2026-11-05T09:59:00Z');

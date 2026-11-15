@@ -60,14 +60,18 @@ export function createRunner({ config, cliPath, extraArgs = [], historyPath, spa
   let current = null;
   let last = null;
 
-  const recent = (count = 8) => {
+  // One run at a time for everyone (crawls share one Chrome profile), but each run is its starter's: only they see its
+  // output, stop it, or find it in their recent runs. `user` is that person's id; the commands run for them
+  // (JOB_APPLY_USER), so what they find goes into their list.
+  const recent = (count = 8, user = null) => {
     if (!historyPath || !existsSync(historyPath)) return [];
-    const lines = readFileSync(historyPath, 'utf8').split('\n').filter(Boolean).slice(-count);
-    return lines.map((line) => JSON.parse(line)).reverse();
+    const runs = readFileSync(historyPath, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+      .filter((r) => !user || r.user === user).slice(-count);
+    return runs.reverse();
   };
 
   function finish(run, code, signal) {
-    const record = { task: run.task, label: run.label, startedAt: run.startedAt, endedAt: now().toISOString(), code, stopped: run.stopped };
+    const record = { task: run.task, label: run.label, user: run.user, startedAt: run.startedAt, endedAt: now().toISOString(), code, stopped: run.stopped };
     run.result = record;
     last = record;
     current = null;
@@ -79,11 +83,14 @@ export function createRunner({ config, cliPath, extraArgs = [], historyPath, spa
   }
 
   // A run is one or more CLI commands executed in order ("run all searches" is several crawls). Output goes to one log.
-  function start(task, params = {}) {
-    if (current) throw fail(409, `A ${current.task} run is already in progress. Wait for it or stop it first.`);
+  function start(task, params = {}, { user = null } = {}) {
+    if (current) {
+      throw fail(409, current.user === user ? `A ${current.task} run is already in progress. Wait for it or stop it first.`
+        : "Someone else's search is running. Try again in a few minutes.");
+    }
     const commands = commandsFor(task, params, config);
     const label = task === 'crawl' ? `crawl ${commands[0][1]}` : task === 'searches' ? `${params.searches.length} saved searches` : task === 'findJobs' ? 'Find new jobs' : task;
-    const run = { task, label, startedAt: now().toISOString(), lines: [], stopped: false, child: null, failed: false };
+    const run = { task, label, user, startedAt: now().toISOString(), lines: [], stopped: false, child: null, failed: false };
     current = run;
 
     let carry = '';
@@ -97,7 +104,8 @@ export function createRunner({ config, cliPath, extraArgs = [], historyPath, spa
       if (index >= commands.length) return finish(run, run.failed ? 1 : 0);
       const args = commands[index];
       run.lines.push(`${index ? '\n' : ''}$ ${['node', 'src/cli.js', ...args].join(' ')}`);
-      const child = spawnImpl(process.execPath, [cliPath, ...args, ...extraArgs], { cwd: config.root, env: { ...process.env, NODE_NO_WARNINGS: '1' } });
+      const child = spawnImpl(process.execPath, [cliPath, ...args, ...extraArgs], { cwd: config.root,
+        env: { ...process.env, NODE_NO_WARNINGS: '1', ...(user ? { JOB_APPLY_USER: user } : {}) } });
       run.child = child;
       let ended = false;
       const done = (code, signal) => {
@@ -122,20 +130,23 @@ export function createRunner({ config, cliPath, extraArgs = [], historyPath, spa
       child.on('close', done);
     };
     next(0);
-    return snapshot();
+    return snapshot(user);
   }
 
-  function stop() {
-    if (!current) throw fail(409, 'Nothing is running.');
+  function stop(user = null) {
+    if (!current || (user && current.user !== user)) throw fail(409, 'Nothing of yours is running.');
     current.stopped = true;
     current.child.kill('SIGTERM');
-    return snapshot();
+    return snapshot(user);
   }
 
   // While running: the live run. Otherwise: the run that just finished (output kept until the next one starts).
   let shown = null;
-  function snapshot() {
+  function snapshot(user = null) {
     if (current) shown = current;
+    if (user && shown && shown.user !== user) {
+      return { running: false, busy: Boolean(current), task: null, label: null, startedAt: null, lines: [], result: null };
+    }
     return {
       running: Boolean(current),
       task: shown?.task ?? null,

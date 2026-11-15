@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createGmail, extractCode, extractLink, waitForVerification } from '../src/gmail.js';
 import { generatePassword, readRules } from '../src/passwords.js';
-import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../src/store.js';
+import { findAccount, profileFromBank, saveAccount, siteKeyOf } from '../src/store.js';
+import { ADMIN, OTHER, addPerson, openTestDb } from '../../finder/test/helpers.js';
 
 test('codes and links are read out of verification emails', () => {
   assert.equal(extractCode('Your verification code is: 482913'), '482913');
@@ -75,7 +76,7 @@ test('each password is random and fits the rules a site states', () => {
 });
 
 test('accounts are kept per site with their password, which a later failed try does not erase', async () => {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   assert.equal(siteKeyOf('https://www.Acme.wd5.myworkdayjobs.com/en-US/External/login'), 'acme.wd5.myworkdayjobs.com');
   saveAccount(db, { siteKey: 'acme.wd5.myworkdayjobs.com', site: 'workday', company: 'Acme', email: 'me@example.com', password: 'Pw-One-1!', status: 'needs_human', reason: 'No email yet' });
   const a = saveAccount(db, { siteKey: 'acme.wd5.myworkdayjobs.com', email: 'me@example.com', status: 'verified', reason: 'ok' });
@@ -86,8 +87,15 @@ test('accounts are kept per site with their password, which a later failed try d
   assert.equal(saveAccount(db, { siteKey: 'acme.wd5.myworkdayjobs.com', email: 'me@example.com', password: 'Pw-Two-2!', status: 'verified' }).password, 'Pw-Two-2!');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n, 1);
   assert.equal(findAccount(db, 'other.example', 'me@example.com'), null);
-  db.prepare("INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES ('first_name', 'First name', 'Testy', '{}', 'x')").run();
+  db.prepare("INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, 'first_name', 'First name', 'Testy', '{}', 'x')").run(ADMIN);
   assert.deepEqual(profileFromBank(db), { firstName: 'Testy', lastName: '', phone: '' });
+  // Another person has their own accounts and their own name: none of these.
+  const other = addPerson(db, OTHER);
+  assert.equal(findAccount(other, 'acme.wd5.myworkdayjobs.com', 'me@example.com'), null);
+  assert.deepEqual(profileFromBank(other), { firstName: '', lastName: '', phone: '' });
+  saveAccount(other, { siteKey: 'acme.wd5.myworkdayjobs.com', email: 'me@example.com', status: 'created' });
+  assert.equal(findAccount(db, 'acme.wd5.myworkdayjobs.com', 'me@example.com').password, 'Pw-Two-2!');
+  assert.equal(findAccount(other, 'acme.wd5.myworkdayjobs.com', 'me@example.com').password, null);
 });
 
 test('verification recovery rejects another tenant email link', async () => {

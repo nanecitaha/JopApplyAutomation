@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { loadBigTech, loadConfig } from '../src/config.js';
 import { openDb, recordCrawled, setStatus } from '../src/db.js';
 import { describeJobs, formatDescribe } from '../src/describe.js';
+import { openTestDb } from './helpers.js';
 
 const bigTech = loadBigTech(loadConfig());
 const NOW = new Date('2026-11-03T12:00:00Z');
@@ -29,7 +30,7 @@ function fakeApi(byId) {
 
 // 101-104 are in the queue; 105 you marked Applied; 106 is a special-care company (manualOnly).
 async function seeded(dbPath = ':memory:') {
-  const db = await openDb(dbPath);
+  const db = await openTestDb(dbPath);
   const item = (id, title, extra = {}) => ({ url: board(id), title, company: null, location: 'Austin, TX', workplace: 'unknown', source: 'my.greenhouse.io', searchUrl: 's', postedAt: '2026-10-31T00:00:00.000Z', ...extra });
   recordCrawled(db, [item(101, 'SDET'), item(102, 'SDET II'), item(103, 'QA Engineer'), item(104, 'Software Engineer in Test'), item(105, 'Hotel Manager'), item(106, 'SDET', { company: 'Amazon Web Services' })], { now: NOW, bigTech });
   setStatus(db, board(105), 'Applied');
@@ -45,7 +46,7 @@ test('describe fills the queue only: stores text, refines fields, closes 404s, r
   assert.deepEqual(requested.sort(), ['101', '102', '103', '104']); // not the Applied job, not the manualOnly one
   assert.deepEqual({ described: outcome.described, closed: outcome.closed, failed: outcome.failed.length }, { described: 1, closed: 1, failed: 2 });
 
-  const job = db.prepare('SELECT company, location, region, posted_at FROM jobs WHERE url = ?').get(board(101));
+  const job = db.prepare('SELECT company, location, region, posted_at FROM my_jobs WHERE url = ?').get(board(101));
   assert.deepEqual({ ...job }, { company: 'Acme Corp', location: 'Austin, Texas, United States', region: 'us', posted_at: '2026-10-30T00:00:00Z' }); // the API's exact date replaces the card's approximate one
   const details = db.prepare('SELECT description, description_file, describe_error, updated_at FROM job_details WHERE url = ?').get(board(101));
   assert.match(details.description, /^Requirements\n\n\* Experience with C# and \.NET/);
@@ -54,7 +55,7 @@ test('describe fills the queue only: stores text, refines fields, closes 404s, r
   assert.equal(readFileSync(join(dir, details.description_file), 'utf8'), `${details.description}\n`);
   assert.match(details.description_file, /^descriptions\/Greenhouse_acme_101\.txt$/);
 
-  assert.ok(db.prepare('SELECT closed_at FROM jobs WHERE url = ?').get(board(102)).closed_at);
+  assert.ok(db.prepare('SELECT closed_at FROM my_jobs WHERE url = ?').get(board(102)).closed_at);
   assert.match(db.prepare('SELECT describe_error FROM job_details WHERE url = ?').get(board(103)).describe_error, /HTTP 500/);
   assert.match(db.prepare('SELECT describe_error FROM job_details WHERE url = ?').get(board(104)).describe_error, /Could not read the full posting/);
   assert.equal(db.prepare('SELECT description FROM job_details WHERE url = ?').get(board(105)).description, null);
@@ -76,7 +77,7 @@ test('a second run retries only what failed; --all also covers Applied and manua
   const all = await describeJobs({ db, all: true, fetchImpl: third.fetchImpl, sleep: noSleep, now: () => NOW });
   assert.deepEqual(third.requested.sort(), ['105', '106']);
   assert.equal(all.described, 2);
-  assert.equal(db.prepare('SELECT status FROM jobs WHERE url = ?').get(board(105)).status, 'Applied'); // describing never touches status
+  assert.equal(db.prepare('SELECT status FROM my_jobs WHERE url = ?').get(board(105)).status, 'Applied'); // describing never touches status
 
   const fresh = await seeded();
   const capped = fakeApi({ 101: apiJob(), 102: apiJob(), 103: apiJob(), 104: apiJob() });

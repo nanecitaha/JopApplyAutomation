@@ -1015,6 +1015,87 @@ class SavedResumes(Base):
         self.assertEqual(self.made, 3)
 
 
+OTHER = '00000000-0000-4000-8000-0000000000b2'
+
+
+class TwoPeople(Base):
+    """Two people on one server (docs/multi-user.md): each one's key reaches only their own rows."""
+
+    def setUp(self):
+        super().setUp()
+        add_person(self.conn, OTHER, 'other-key', name='Other Person')
+        self.mine = add_job(self.conn, 1, company='Mine')
+        self.theirs = add_job(self.conn, 2, company='Theirs', user_id=OTHER)
+        self.conn.execute("INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, ?, 'New', 'x', 'x')", (OTHER, self.mine))
+        self.conn.execute("UPDATE user_jobs SET status = 'Applied' WHERE user_id = ? AND url = ?", (OTHER, self.mine))
+        self.conn.commit()
+        store.upsert_bank(self.conn, [{'id': 'why', 'q': 'Why us?', 'answer': 'Mine'}, {'id': 'first_name', 'q': 'First name', 'answer': 'Admin'}], admin=True)
+
+    def other(self, path, body=None):
+        headers = {'X-Job-Apply-Key': 'other-key'}
+        return self.web.get(path, headers=headers) if body is None else self.web.post(path, json=body, headers=headers)
+
+    def test_the_bank_settings_and_spending_are_each_persons_own(self):
+        self.assertEqual(self.other('/bank').get_json(), {'entries': {}})
+        self.assertIn('why', self.web.get('/bank').get_json()['entries'])
+        self.conn.execute("INSERT INTO ai_usage (user_id, purpose, model, input_tokens, output_tokens, cost_usd, created_at) VALUES (?, 'x', 'm', 1, 1, 2.5, 'now')", (ADMIN,))
+        self.conn.commit()
+        self.assertEqual(self.other('/spend').get_json()['spent'], 0)
+        self.assertEqual(self.web.get('/spend').get_json()['spent'], 2.5)
+
+    def test_a_batch_takes_only_that_persons_queue_and_their_own_status(self):
+        run = self.other('/batch/start', {'count': 5}).get_json()
+        self.assertTrue(run['ok'], run)
+        self.assertEqual(run['planned'], 1)  # their job 2; job 1 is Applied for them, though New for the admin
+        job = self.other('/batch/next', {'runId': run['runId']}).get_json()
+        self.assertEqual(job['jobUrl'], self.theirs)
+        status = lambda person, url: self.conn.execute('SELECT status FROM user_jobs WHERE user_id = ? AND url = ?', (person, url)).fetchone()[0]
+        self.assertEqual(status(OTHER, self.theirs), 'Applying')
+        self.assertEqual(status(ADMIN, self.mine), 'New')
+        # The admin can't see or finish the other person's batch or application.
+        self.assertTrue(self.web.post('/batch/next', json={'runId': run['runId']}).get_json()['done'])
+        finished = self.web.post(f"/applications/{job['applicationId']}/finish", json={'outcome': 'applied', 'answers': []}).get_json()
+        self.assertFalse(finished['ok'])
+        self.assertEqual(status(OTHER, self.theirs), 'Applying')
+
+    def test_the_name_is_locked_for_everyone_but_the_admin(self):
+        r = self.other('/bank/upsert', {'entries': [{'id': 'first_name', 'q': 'First name', 'answer': 'Someone Else'}, {'id': 'why', 'q': 'Why us?', 'answer': 'Theirs'}]}).get_json()
+        self.assertEqual(sorted(r['locked']), [])  # they have no name entry yet: it is set by the admin, never by them
+        bank = self.other('/bank').get_json()['entries']
+        self.assertNotIn('first_name', bank)
+        self.assertEqual(bank['why']['answer'], 'Theirs')
+        self.assertEqual(store.get_bank(self.conn)['why']['answer'], 'Mine')  # the admin's own is untouched
+        self.web.post('/bank/upsert', json={'entries': [{'id': 'first_name', 'q': 'First name', 'answer': 'Admin Two'}]})
+        self.assertEqual(store.get_bank(self.conn)['first_name']['answer'], 'Admin Two')  # the admin may change their own
+
+    def test_a_removed_person_or_a_wrong_key_is_no_one(self):
+        self.assertEqual(self.web.get('/bank', headers={'X-Job-Apply-Key': 'wrong'}).status_code, 401)
+        self.conn.execute("UPDATE users SET status = 'removed' WHERE id = ?", (OTHER,))
+        self.conn.commit()
+        self.assertEqual(self.other('/bank').status_code, 401)
+
+    def test_ai_use_is_recorded_for_the_person_and_their_limit_stops_it_before_a_call(self):
+        self.conn.execute('UPDATE users SET ai_cost_limit_usd = 0.001, price_per_usd = 2 WHERE id = ?', (OTHER,))
+        self.conn.commit()
+        conn = store.connect(os.path.join(TMP, 'jobs.db'), OTHER)
+        try:
+            store.record_ai_usage(conn, 'tailor', 'claude-haiku-5-5', 1000, 200, 0.002)
+            conn.commit()
+            row = conn.execute('SELECT ai_tokens_used, ai_cost_usd FROM users WHERE id = ?', (OTHER,)).fetchone()
+            self.assertEqual((row[0], row[1]), (1200, 0.002))
+            bill = conn.execute('SELECT ai_calls, input_tokens, output_tokens, cost_usd, charge_usd FROM billing WHERE user_id = ?', (OTHER,)).fetchone()
+            self.assertEqual(tuple(bill), (1, 1000, 200, 0.002, 0.004))
+            self.assertTrue(store.spend_reached(conn))
+            client = fake_client()
+            with mock.patch.object(ai, 'client_factory', lambda: client):
+                with self.assertRaises(ai.SpendLimitReached):
+                    ai.call_model(conn, 'tailor', 's', 'u', 100, 'low')
+            client.messages.create.assert_not_called()
+        finally:
+            conn.close()
+        self.assertFalse(store.spend_reached(self.conn))  # the admin's own spending is separate
+
+
 if __name__ == '__main__':
     unittest.main()
 

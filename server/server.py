@@ -676,7 +676,7 @@ def smart_fill_start():
     # and closes its Chrome window.
     # The filler calls back with the key of the person who started it, so it reads and writes only their rows.
     smart_runs[run_id] = subprocess.Popen(args, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
-                                          env={**os.environ, 'JOB_APPLY_KEY': g.key})
+                                          env={**os.environ, 'JOB_APPLY_KEY': g.key, 'JOB_APPLY_USER': store.uid(db())})
     smart_owner[run_id] = store.uid(db())
     print(f"Page-by-page filler started for {url} (run {run_id})")
     return jsonify({"ok": True, "id": run_id})

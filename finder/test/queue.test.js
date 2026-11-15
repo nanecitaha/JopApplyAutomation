@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { openDb, recordCrawled, recordPoll, saveDescription, setStatus } from '../src/db.js';
 import { moveJob } from '../src/queue.js';
 import { createApp } from '../src/ui.js';
+import { KEY, openTestDb } from './helpers.js';
+import { HEADER } from '../src/shared/accessKey.js';
 
 const ctx = { now: new Date('2026-11-07T12:00:00Z'), bigTech: [] };
 const url = (n) => `https://job-boards.greenhouse.io/acme/jobs/${n}`;
@@ -10,10 +12,10 @@ const job = (n, postedAt, extra = {}) => ({ url: url(n), title: `Engineer ${n}`,
 
 // The apply order of one group, as job numbers.
 const order = (db, status = 'New') =>
-  db.prepare('SELECT url FROM jobs WHERE status = ? AND closed_at IS NULL ORDER BY queue_position').all(status).map((r) => Number(r.url.split('/').pop()));
+  db.prepare('SELECT url FROM my_jobs WHERE status = ? AND closed_at IS NULL ORDER BY queue_position').all(status).map((r) => Number(r.url.split('/').pop()));
 
 async function queueOf(...days) {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   recordCrawled(db, days.map((day, i) => job(i + 1, day && `2026-11-${String(day).padStart(2, '0')}T12:00:00Z`)), ctx);
   return db;
 }
@@ -84,7 +86,7 @@ test('a repost moves the job by its new date; a date read again within a day, or
   assert.deepEqual(order(db), [3, 1, 2]);
   // A search page shows job 3 as older than we know: rough dates never overwrite a known one.
   recordCrawled(db, [job(3, '2026-10-01T00:00:00Z')], ctx);
-  assert.equal(db.prepare('SELECT posted_at AS p FROM jobs WHERE url = ?').get(url(3)).p, '2026-11-01T20:00:00Z');
+  assert.equal(db.prepare('SELECT posted_at AS p FROM my_jobs WHERE url = ?').get(url(3)).p, '2026-11-01T20:00:00Z');
   // Reposted on Nov 4: it moves to that date, above Nov 3.
   recordCrawled(db, [job(3, '2026-11-04T00:00:00Z')], ctx);
   assert.deepEqual(order(db), [1, 3, 2]);
@@ -112,16 +114,16 @@ test('the job list: Queue (custom) is the apply order, other sorts only change t
   const db = await queueOf(3, 5, 1);
   setStatus(db, url(3), 'Applied');
   setStatus(db, url(1), 'ReadyToApply');
-  const app = createApp({ db, config: { root: '/proj' }, runner: {}, schedule: async () => '', readPage: () => '', now: () => ctx.now });
+  const app = createApp({ db, config: { root: '/proj' }, runner: {}, schedule: async () => '', readPage: () => '', now: () => ctx.now, accessKey: KEY });
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.address().port}`;
-  const list = async (sort) => (await (await fetch(`${base}/api/jobs${sort ? `?sort=${sort}` : ''}`)).json()).jobs.map((j) => [Number(j.url.split('/').pop()), j.queued]);
-  const post = (body) => fetch(`${base}/api/queue/move`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const list = async (sort) => (await (await fetch(`${base}/api/jobs${sort ? `?sort=${sort}` : ''}`, { headers: { [HEADER]: KEY } })).json()).jobs.map((j) => [Number(j.url.split('/').pop()), j.queued]);
+  const post = (body) => fetch(`${base}/api/queue/move`, { method: 'POST', headers: { 'Content-Type': 'application/json', [HEADER]: KEY }, body: JSON.stringify(body) });
   try {
     assert.deepEqual(await list(), [[1, true], [2, true], [3, false]]);
     assert.deepEqual(await list('posted'), [[2, true], [1, true], [3, false]]);
     assert.deepEqual(await list('status'), [[2, true], [1, true], [3, false]]);
-    assert.equal((await fetch(`${base}/api/jobs?sort=nope`)).status, 400);
+    assert.equal((await fetch(`${base}/api/jobs?sort=nope`, { headers: { [HEADER]: KEY } })).status, 400);
     recordCrawled(db, [job(4, '2026-11-02T00:00:00Z')], ctx);
     assert.deepEqual((await list()).map(([n]) => n), [1, 2, 4, 3]);
     assert.equal((await post({ url: url(4), to: 'top' })).status, 200);

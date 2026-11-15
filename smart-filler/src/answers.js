@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { keyHeaders } from '../../finder/src/shared/accessKey.js';
 import { resolveChoice } from './recovery.js';
+import { uidOf } from '../../finder/src/shared/scoped.js';
 
 // The same matching rules as the extension filler, so an answer means the same thing in both.
 const require = createRequire(import.meta.url);
@@ -13,10 +14,10 @@ const today = () => { const d = new Date(); return `${String(d.getMonth() + 1).p
 const TODAY = /^(today'?s date|date( signed)?|signature date)$/i;
 const CHOICE = new Set(['listbox', 'select', 'radio', 'checkgroup', 'multiselect']);
 
-// The answer bank, read straight from the database (read-only).
+// The person's answer bank, read straight from the database (read-only).
 export function loadBank(db) {
   const entries = {};
-  for (const row of db.prepare('SELECT id, data FROM answer_bank').all()) {
+  for (const row of db.prepare('SELECT id, data FROM answer_bank WHERE user_id = ?').all(uidOf(db))) {
     try { entries[row.id] = JSON.parse(row.data); } catch { /* a broken row is skipped */ }
   }
   return entries;

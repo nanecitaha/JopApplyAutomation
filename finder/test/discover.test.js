@@ -7,6 +7,7 @@ import { listBoards, openDb, queryJobs, recordPoll, setStatus } from '../src/db.
 import { discover, formatDiscovery, importBoards } from '../src/discover.js';
 import { classifyLocation } from '../src/location.js';
 import { workplaceFrom, workplaceFromLocation } from '../src/workplace.js';
+import { openTestDb } from './helpers.js';
 
 const bigTech = loadBigTech(loadConfig());
 const NOW = new Date('2026-11-02T12:00:00Z');
@@ -107,12 +108,12 @@ const job = (id, extra = {}) => ({
 });
 
 test('recordPoll logs every job as New, flags special-care companies as manualOnly, and tracks closed and reopened jobs', async () => {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   importBoards(db, ['https://jobs.ashbyhq.com/openai/1'], NOW);
   const board = listBoards(db)[0];
 
   assert.deepEqual(recordPoll(db, board, [job('a'), job('b', { title: 'Hotel Manager' })], { now: NOW, bigTech }), { total: 2, added: 2, closed: 0 });
-  const rows = db.prepare('SELECT status, manual_only, workplace, region, posting_id FROM jobs ORDER BY url').all().map((r) => ({ ...r }));
+  const rows = db.prepare('SELECT status, manual_only, workplace, region, posting_id FROM my_jobs ORDER BY url').all().map((r) => ({ ...r }));
   assert.deepEqual(rows, [
     { status: 'New', manual_only: 1, workplace: 'hybrid', region: 'us', posting_id: 'a' },
     { status: 'New', manual_only: 1, workplace: 'hybrid', region: 'us', posting_id: 'b' },
@@ -126,7 +127,7 @@ test('recordPoll logs every job as New, flags special-care companies as manualOn
 });
 
 test('a job you set to Applied stays Applied no matter how often discovery sees it again', async () => {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   importBoards(db, ['https://jobs.lever.co/toptal/1'], NOW);
   const board = listBoards(db)[0];
   const lever = (extra = {}) => ({ ...job('1'), ats: 'lever', board: 'toptal', slug: 'toptal', url: 'https://jobs.lever.co/toptal/1', ...extra });
@@ -137,12 +138,12 @@ test('a job you set to Applied stays Applied no matter how often discovery sees 
   recordPoll(db, board, [lever({ title: 'Renamed role' })], { now: new Date('2026-11-03T12:00:00Z'), bigTech });
   recordPoll(db, board, [], { now: new Date('2026-11-04T12:00:00Z'), bigTech }); // job disappears
   recordPoll(db, board, [lever()], { now: new Date('2026-11-05T12:00:00Z'), bigTech }); // and comes back
-  const row = db.prepare('SELECT status, title, closed_at FROM jobs').get();
+  const row = db.prepare('SELECT status, title, closed_at FROM my_jobs').get();
   assert.deepEqual({ ...row }, { status: 'Applied', title: 'Software Engineer', closed_at: null });
 });
 
 test('discover logs every job (no filtering), keeps going after a failing board and stops politely on a rate limit', async () => {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   importBoards(db, ['https://jobs.ashbyhq.com/a-ok/1', 'https://jobs.ashbyhq.com/b-gone/1', 'https://jobs.ashbyhq.com/c-limited/1', 'https://jobs.ashbyhq.com/d-never/1'], NOW);
   const fetchImpl = async (url) => {
     if (url.endsWith('/b-gone')) return json({}, 404);
@@ -163,7 +164,7 @@ test('discover logs every job (no filtering), keeps going after a failing board 
 });
 
 test('discover looks up each unnamed company once, then remembers it; --board limits the run', async () => {
-  const db = await openDb(':memory:');
+  const db = await openTestDb(':memory:');
   importBoards(db, ['https://jobs.ashbyhq.com/a/1', 'https://jobs.ashbyhq.com/b/1'], NOW);
   const calls = [];
   const fetchImpl = async (url) => {
@@ -173,7 +174,7 @@ test('discover looks up each unnamed company once, then remembers it; --board li
   };
   const first = await discover({ db, bigTech, only: 'ashby/a', fetchImpl, sleep: async () => {}, now: () => NOW });
   assert.deepEqual(first.names.resolved, ['ashby/a = Alpha Corp']);
-  assert.deepEqual(db.prepare('SELECT company FROM jobs ORDER BY url').all().map((r) => r.company), ['Alpha Corp', 'Alpha Corp']);
+  assert.deepEqual(db.prepare('SELECT company FROM my_jobs ORDER BY url').all().map((r) => r.company), ['Alpha Corp', 'Alpha Corp']);
   assert.equal(calls.filter((u) => u.includes('/a/')).length, 1); // one page fetch for two jobs
   assert.ok(!calls.some((u) => u.includes('job-board/b')));
 

@@ -13,6 +13,10 @@ PER_PERSON = ['saved_searches', 'settings', 'application_runs', 'applications', 
               'user_activity', 'user_devices', 'user_files', 'search_runs', 'billing', 'filler_fields', 'ai_calls']
 USES = re.compile(r'\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+(' + '|'.join(PER_PERSON) + r')\b', re.I)
 NAMED = re.compile(r'\buser_id\b|/\*\s*every person\s*\*/', re.I)
+# Each person's own state for a posting moved from jobs to user_jobs: a command on jobs naming one of these columns
+# (bare, not another table's like a.status) is reading or writing the old place.
+JOBS = re.compile(r'\b(?:FROM|JOIN|UPDATE|INTO)\s+jobs\b', re.I)
+MOVED = re.compile(r'(?<![.\w])(status|manual_only|queue_position|search_url)\b|\bj\.(status|manual_only|queue_position|source|search_url)\b')
 
 # Where the app's code is. Tests make their own rows, and the schema files define the tables.
 FOLDERS = ['server', 'finder/src', 'accounts/src', 'smart-filler/src', 'gateway', 'db']
@@ -48,7 +52,8 @@ def unnamed():
         with open(os.path.join(ROOT, rel), encoding='utf-8') as f:
             text = f.read()
         for sql in statements(rel, text):
-            if USES.search(sql) and not NAMED.search(sql):
+            old_state = JOBS.search(sql) and MOVED.search(sql) and not re.search(r'\buser_jobs\b', sql)
+            if (USES.search(sql) and not NAMED.search(sql)) or old_state:
                 line = text[:text.find(sql)].count('\n') + 1 if sql in text else 0
                 found.append(f'{rel}:{line}: {" ".join(sql.split())[:120]}')
     return found
@@ -63,6 +68,8 @@ class EveryCommandNamesThePerson(unittest.TestCase):
         self.assertTrue(USES.search("SELECT * FROM applications WHERE id = ?") and not NAMED.search("SELECT * FROM applications WHERE id = ?"))
         self.assertTrue(NAMED.search('UPDATE user_jobs SET status = ? WHERE user_id = ? AND url = ?'))
         self.assertFalse(USES.search('SELECT * FROM jobs WHERE url = ?'))  # postings are shared
+        old = "UPDATE jobs SET status = 'New' WHERE url = ?"
+        self.assertTrue(JOBS.search(old) and MOVED.search(old))
 
 
 if __name__ == '__main__':

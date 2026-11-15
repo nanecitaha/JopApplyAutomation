@@ -3,6 +3,7 @@ import { fetchPosting } from './fetchPosting.js';
 import { HttpError } from './http.js';
 import { classifyUrl } from './shared/ats.js';
 import { canonicalUrl } from './shared/capture.js';
+import { uidOf } from './shared/scoped.js';
 
 // Sites the fillers can apply on. A job on any other site is still added, with a note saying so.
 const FILLABLE = new Set(['greenhouse', 'lever', 'ashby', 'workday']);
@@ -21,14 +22,15 @@ export function parseLinks(input) {
   return links;
 }
 
-// Adds jobs by link, the way a crawler would (status New, in the queue), and reads each posting for its title, company,
+// Adds jobs to this person's list by link, the way a crawler would (status New, in their queue), and reads each posting for its title, company,
 // location and description. Returns one row per link: added | exists | closed | invalid, with a note. A closed posting
 // (404/410) isn't added. A posting that can't be read is still added, under the link's own name, so it isn't lost.
 export async function addJobs(db, input, { bigTech, fetchImpl = fetch, now = () => new Date() } = {}) {
   const links = parseLinks(input);
   if (!links.length) return { results: [], message: 'Paste one or more job links, separated by commas.' };
   if (links.length > MAX_LINKS) return { results: [], message: `That's ${links.length} links; add at most ${MAX_LINKS} at a time.` };
-  const known = db.prepare('SELECT status FROM jobs WHERE url = ? OR apply_url = ?');
+  // Already in this person's list. A posting someone else found is added to theirs like a new one.
+  const known = db.prepare('SELECT u.status FROM user_jobs u JOIN jobs j ON j.url = u.url WHERE u.user_id = ? AND (j.url = ? OR j.apply_url = ?)');
   const results = [];
   for (const link of links) {
     let url;
@@ -40,7 +42,7 @@ export async function addJobs(db, input, { bigTech, fetchImpl = fetch, now = () 
       results.push({ link, status: 'invalid', note: 'Not a web link.' });
       continue;
     }
-    const existing = known.get(url, link);
+    const existing = known.get(uidOf(db), url, link);
     if (existing) {
       results.push({ link, url, status: 'exists', note: `Already in the list (${existing.status}).` });
       continue;
@@ -61,7 +63,7 @@ export async function addJobs(db, input, { bigTech, fetchImpl = fetch, now = () 
       postedAt: posting?.postedAt ?? null, source: 'manual', searchUrl: null }], { bigTech, now: now() });
     if (posting) saveDescription(db, url, posting, now());
     else saveDescribeError(db, url, readError, now());
-    const row = db.prepare('SELECT title, company, manual_only FROM jobs WHERE url = ?').get(url);
+    const row = db.prepare('SELECT j.title, j.company, u.manual_only FROM jobs j JOIN user_jobs u ON u.url = j.url WHERE u.user_id = ? AND j.url = ?').get(uidOf(db), url);
     const notes = [];
     if (!posting) notes.push(`Couldn't read the posting (${String(readError).slice(0, 120)}); added under its link.`);
     if (!FILLABLE.has(ats)) notes.push("The filler can't apply on this site; apply by hand.");

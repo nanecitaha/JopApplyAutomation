@@ -1,0 +1,151 @@
+// Two people on one dashboard (docs/multi-user.md, "Keeping people apart"): each one sees and changes only their own
+// list, searches, settings, applications, answers and queue orders, and the other's ids reach nothing. Test data only.
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { recordCrawled, saveSearch } from '../src/db.js';
+import { createRunner } from '../src/runner.js';
+import { HEADER } from '../src/shared/accessKey.js';
+import { saveQueueOrder } from '../src/queueOrders.js';
+import { createApp, saveSettings } from '../src/ui.js';
+import { addPerson, ADMIN, KEY, OTHER, OTHER_KEY, openTestDb } from './helpers.js';
+
+const NOW = new Date('2026-11-15T12:00:00Z');
+const gh = (n) => `https://job-boards.greenhouse.io/acme/jobs/${n}`;
+const crawled = (n) => ({ url: gh(n), title: `Engineer ${n}`, company: 'Acme', location: 'Austin, TX', source: 'test', searchUrl: 'https://my.greenhouse.io/jobs/search?query=a' });
+const GATEWAY = 'test-gateway-secret';
+
+async function twoPeople() {
+  const mine = await openTestDb(':memory:');
+  const theirs = addPerson(mine, OTHER, { key: OTHER_KEY, name: 'Other Person' });
+  // The admin found 1, 2 and 3; the other person found 3 and 4 (3 is one shared posting, with each one's own state).
+  recordCrawled(mine, [crawled(1), crawled(2), crawled(3)], { now: NOW, bigTech: [] });
+  recordCrawled(theirs, [crawled(3), crawled(4)], { now: NOW, bigTech: [] });
+  saveSearch(mine, { label: 'Mine', url: 'https://my.greenhouse.io/jobs/search?query=mine', maxJobs: 10 }, NOW);
+  saveSettings(mine, { titleInclude: 'admin words' });
+  const order = saveQueueOrder(mine, { name: 'My order' }, NOW);
+  mine.prepare("INSERT INTO applications (id, user_id, job_url, company, status, started_at) VALUES (1, ?, ?, 'Acme', 'needs_human', 'x')").run(ADMIN, gh(1));
+  mine.prepare("INSERT INTO application_answers (id, user_id, application_id, question, answer, source, review, created_at) VALUES (1, ?, 1, 'Why us?', 'Mine', 'ai', 'pending', 'x')").run(ADMIN);
+  mine.prepare("INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, 'why', 'Why us?', 'Mine', '{}', 'x')").run(ADMIN);
+
+  const dir = mkdtempSync(join(tmpdir(), 'auto-apply-people-'));
+  const runner = createRunner({ config: { root: '/proj' }, cliPath: '/proj/src/cli.js', historyPath: join(dir, 'runs.jsonl'), spawnImpl: () => { throw new Error('no runs in this test'); }, now: () => NOW });
+  const app = createApp({ db: mine.raw, config: { root: '/proj', dbPath: join(dir, 'jobs.db') }, runner, schedule: async () => 'Daily discovery: OFF (time 07:30)',
+    readPage: () => '<html></html>', now: () => NOW, accessKey: KEY, gatewaySecret: GATEWAY });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const as = (headers) => async (path, body) => {
+    const res = await fetch(base + path, body === undefined ? { headers } : { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  return { mine, theirs, order, admin: as({ [HEADER]: KEY }), other: as({ [HEADER]: OTHER_KEY }), as, close: () => app.close() };
+}
+
+const urls = (r) => r.data.jobs.map((j) => Number(j.url.split('/').pop())).sort();
+
+test('each person sees only their own jobs, searches, settings, applications, answers and queue orders', async () => {
+  const f = await twoPeople();
+  try {
+    assert.deepEqual((await f.other('/api/me')).data, { id: OTHER, name: 'Other Person', role: 'user' });
+    assert.deepEqual(urls(await f.admin('/api/jobs')), [1, 2, 3]);
+    assert.deepEqual(urls(await f.other('/api/jobs')), [3, 4]);
+    assert.equal((await f.other('/api/summary')).data.open, 2);
+    assert.deepEqual((await f.other('/api/searches')).data, []);
+    assert.deepEqual((await f.other('/api/apply')).data.settings.title_include, []);
+    assert.deepEqual((await f.other('/api/applications')).data, []);
+    assert.deepEqual((await f.other('/api/review')).data, []);
+    assert.deepEqual((await f.other('/api/queue/orders')).data, []);
+    assert.equal((await f.admin('/api/applications')).data.length, 1);
+    assert.equal((await f.admin('/api/queue/orders')).data.length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+test("one person's ids reach none of the other's rows, and nothing of theirs changes", async () => {
+  const f = await twoPeople();
+  try {
+    assert.equal((await f.other(`/api/job?url=${encodeURIComponent(gh(1))}`)).status, 404);
+    assert.equal((await f.other('/api/application?id=1')).status, 404);
+    assert.equal((await f.other('/api/application/resume?id=1')).status, 404);
+    assert.equal((await f.other('/api/review', { id: 1, action: 'approve' })).status, 404);
+    assert.equal((await f.other('/api/answer', { id: 1, answer: 'Theirs' })).status, 404);
+    assert.equal((await f.other('/api/reapply', { id: 1 })).status, 404);
+    assert.equal((await f.other('/api/status', { url: gh(1), status: 'Skipped' })).status, 400);
+    assert.equal((await f.other('/api/queue/move', { url: gh(1), to: 'top' })).status, 404);
+    assert.equal((await f.other('/api/queue/orders/restore', { id: f.order.id })).status, 404);
+    assert.equal((await f.other('/api/queue/orders/delete', { id: f.order.id })).status, 404);
+    const search = (await f.admin('/api/searches')).data[0];
+    assert.equal((await f.other('/api/searches/delete', { id: search.id })).status, 404);
+    assert.equal((await f.other('/api/run', { task: 'crawl', searchId: search.id, url: search.url })).status, 404);
+    // The shared posting 3: their status is theirs alone.
+    assert.equal((await f.other('/api/status', { url: gh(3), status: 'Skipped' })).status, 200);
+    const status = (db, url) => db.prepare('SELECT status FROM user_jobs WHERE user_id = ? AND url = ?').get(db.uid, url).status;
+    assert.equal(status(f.theirs, gh(3)), 'Skipped');
+    assert.equal(status(f.mine, gh(3)), 'New');
+    // Nothing of the admin's changed.
+    assert.equal(status(f.mine, gh(1)), 'New');
+    assert.equal(f.mine.prepare("SELECT review FROM application_answers WHERE id = 1").get().review, 'pending');
+    assert.equal(f.mine.prepare('SELECT COUNT(*) AS n FROM saved_searches').get().n, 1);
+    assert.equal(f.mine.prepare('SELECT COUNT(*) AS n FROM queue_orders').get().n, 1);
+    assert.equal(f.mine.prepare("SELECT COUNT(*) AS n FROM answer_bank WHERE user_id = ?").get(OTHER).n, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test('boards, the schedule and closing the app are for the admin only', async () => {
+  const f = await twoPeople();
+  try {
+    assert.equal((await f.other('/api/boards', { url: 'https://jobs.lever.co/acme' })).status, 403);
+    assert.equal((await f.other('/api/boards/delete', { ats: 'lever', slug: 'acme' })).status, 403);
+    assert.equal((await f.other('/api/schedule', { action: 'on' })).status, 403);
+    assert.equal((await f.other('/api/app/close', {})).status, 403);
+    assert.equal((await f.other('/api/boards')).status, 200); // seeing them is fine
+    assert.equal((await f.admin('/api/boards', { url: 'https://jobs.lever.co/acme' })).status, 200);
+  } finally {
+    f.close();
+  }
+});
+
+test('a request is only ever the person it proves, never someone else', async () => {
+  const f = await twoPeople();
+  try {
+    assert.equal((await f.as({})('/api/me')).status, 401);
+    assert.equal((await f.as({ [HEADER]: 'wrong-key' })('/api/me')).status, 401);
+    // The gateway names the person only with its secret; a wrong or missing secret is no one, not a fallback.
+    assert.equal((await f.as({ 'X-Job-Apply-Gateway': 'nope', 'X-Job-Apply-User': ADMIN })('/api/me')).status, 401);
+    assert.equal((await f.as({ 'X-Job-Apply-User': ADMIN })('/api/me')).status, 401);
+    assert.equal((await f.as({ 'X-Job-Apply-Gateway': GATEWAY, 'X-Job-Apply-User': OTHER })('/api/me')).data.id, OTHER);
+    assert.equal((await f.as({ 'X-Job-Apply-Gateway': GATEWAY, 'X-Job-Apply-User': 'nobody' })('/api/me')).status, 401);
+    // A person who is removed, or not approved yet, is no one, whatever key or gateway header they bring.
+    f.mine.raw.prepare("UPDATE users SET status = 'removed' WHERE id = ?").run(OTHER);
+    assert.equal((await f.other('/api/me')).status, 401);
+    assert.equal((await f.as({ 'X-Job-Apply-Gateway': GATEWAY, 'X-Job-Apply-User': OTHER })('/api/me')).status, 401);
+  } finally {
+    f.close();
+  }
+});
+
+test('a crawl from the dashboard runs for the person who started it, and only they see or stop it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'auto-apply-people-run-'));
+  const spawned = [];
+  const runner = createRunner({ config: { root: '/proj', crawl: { maxJobs: 200 } }, cliPath: '/proj/src/cli.js', historyPath: join(dir, 'runs.jsonl'), now: () => NOW,
+    spawnImpl: (command, args, options) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => child.emit('close', null, 'SIGTERM') });
+      spawned.push({ args, env: options.env, child });
+      return child;
+    } });
+  runner.start('crawl', { url: 'https://my.greenhouse.io/jobs/search?query=a' }, { user: OTHER });
+  assert.equal(spawned[0].env.JOB_APPLY_USER, OTHER);
+  assert.equal(runner.snapshot(OTHER).running, true);
+  assert.deepEqual({ running: runner.snapshot(ADMIN).running, busy: runner.snapshot(ADMIN).busy, lines: runner.snapshot(ADMIN).lines }, { running: false, busy: true, lines: [] });
+  assert.throws(() => runner.stop(ADMIN), /Nothing of yours/);
+  assert.throws(() => runner.start('describe', {}, { user: ADMIN }), /Someone else's search/);
+  runner.stop(OTHER);
+  assert.equal(runner.recent(8, ADMIN).length, 0);
+  assert.equal(runner.recent(8, OTHER).length, 1);
+});

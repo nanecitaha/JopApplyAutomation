@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { loadBigTech, loadConfig } from './config.js';
 import { crawlCommand } from './crawl.js';
 import { listBoards, openDb, setStatus } from './db.js';
+import { cliPerson } from './shared/scoped.js';
 import { exportRecords, toJsonl } from './export.js';
 import { describeJobs, formatDescribe } from './describe.js';
 import { discover, formatBoards, formatDiscovery, formatJobs } from './discover.js';
@@ -51,7 +52,8 @@ async function readStdin() {
 
 async function runDatabaseCommand(args, values, config) {
   const [command, sub, file] = args;
-  const db = await openDb(config.dbPath);
+  // Whose list: --user, or JOB_APPLY_USER (the dashboard sets it for what its buttons start), else the admin.
+  const db = cliPerson(await openDb(config.dbPath), values.user ?? process.env.JOB_APPLY_USER);
   if (command === 'boards' && sub === 'list') {
     console.log(formatBoards(listBoards(db)));
   } else if (command === 'add') {
@@ -91,6 +93,8 @@ async function main() {
       keywords: { type: 'string' },
       out: { type: 'string' },
       config: { type: 'string' },
+      user: { type: 'string' },
+      'search-id': { type: 'string' },
       db: { type: 'string' },
       board: { type: 'string' },
       manual: { type: 'boolean' },

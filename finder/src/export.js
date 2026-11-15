@@ -1,17 +1,19 @@
 import { createHash } from 'node:crypto';
 import { platformName } from './boards.js';
+import { uidOf } from './shared/scoped.js';
 
 const parse = (json, fallback) => (json ? JSON.parse(json) : fallback);
 
 // The job record in the agreed shape. salary, employmentType and techStack are empty until something fills them (Stage 3).
 // jobId is a sha1 of platform + board + posting id: it stays the same whichever URL form a job was found through.
+// The jobs in this person's list, with their own status.
 export function exportRecords(db) {
   const rows = db
     .prepare(
-      `SELECT j.*, d.description, d.tech_stack, d.salary, d.employment_type FROM jobs j LEFT JOIN job_details d ON d.url = j.url
-       ORDER BY j.first_seen, j.rowid`,
+      `SELECT j.*, u.status, u.manual_only, d.description, d.tech_stack, d.salary, d.employment_type FROM user_jobs u JOIN jobs j ON j.url = u.url
+       LEFT JOIN job_details d ON d.url = j.url WHERE u.user_id = ? ORDER BY j.first_seen, j.rowid`,
     )
-    .all();
+    .all(uidOf(db));
   return rows.map((r) => {
     const platform = platformName(r.ats);
     return {

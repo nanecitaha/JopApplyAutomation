@@ -5,7 +5,8 @@ import { openChrome, signInChrome } from './crawlers/browser.js';
 import { crawlerNames, findCrawler } from './crawlers/index.js';
 import { LoginRequiredError, inspectSearch, runCrawl } from './crawlers/run.js';
 import { describeReason } from './crawlers/scroll.js';
-import { markApplyChecked, openDb, recordCrawled, setApplyUrl, uncheckedApplyLinks } from './db.js';
+import { finishSearchRun, markApplyChecked, openDb, recordCrawled, setApplyUrl, startSearchRun, uncheckedApplyLinks } from './db.js';
+import { cliPerson } from './shared/scoped.js';
 import { canonicalUrl } from './shared/capture.js';
 
 const USAGE = `Usage:
@@ -101,7 +102,19 @@ async function crawl({ url, crawler, context, values, config }) {
     ...(values['max-scrolls'] && { maxScrolls: Number(values['max-scrolls']) }),
   };
   console.log(`Crawl run at ${new Date().toLocaleString()}\n${crawler.name}: ${url}`);
-  const db = await openDb(config.dbPath);
+  // The person whose search this is: their list gets what it finds, and search_runs records the run.
+  const db = cliPerson(await openDb(config.dbPath), values.user ?? process.env.JOB_APPLY_USER);
+  const runId = startSearchRun(db, { searchId: values['search-id'] ? Number(values['search-id']) : null, sites: crawler.name, query: url });
+  try {
+    const { found, result } = await crawlFor(db, { url, crawler, context, values, config, options });
+    finishSearchRun(db, runId, { found, newJobs: result.added, newPostings: result.newPostings });
+  } catch (e) {
+    finishSearchRun(db, runId, { status: 'failed', error: String(e.message).slice(0, 500) });
+    throw e;
+  }
+}
+
+async function crawlFor(db, { url, crawler, context, values, config, options }) {
   // First, the Apply links an earlier crawl didn't get to (it was closed, or a page couldn't be read).
   const leftover = crawler.applyLink ? uncheckedApplyLinks(db, crawler.source, options.maxJobs ?? 200) : [];
   if (leftover.length) {
@@ -123,4 +136,5 @@ async function crawl({ url, crawler, context, values, config }) {
     writeFileSync(resolve(values.json), `${JSON.stringify(jobs, null, 2)}\n`);
     console.log(`Wrote ${values.json}`);
   }
+  return { found: jobs.length, result };
 }

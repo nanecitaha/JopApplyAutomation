@@ -1,6 +1,6 @@
 // The copy's access key, shared by every part of the app (see server/access_key.py, which this mirrors).
 // JOB_APPLY_KEY wins; otherwise it's the access-key file next to the config (private/access-key).
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { closeSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +38,22 @@ export function loadAccessKey({ config = configPath(), create = false } = {}) {
 }
 
 export const sign = (key, message) => createHmac('sha256', key).update(message).digest('hex');
+
+// What users.key_hash holds: a key's SHA-256 (server/access_key.py fingerprint). Keys themselves are never stored.
+export const fingerprint = (key) => createHash('sha256').update(String(key)).digest('hex');
+
+// The secret the sign-in gateway sends to prove a request comes from it: JOB_APPLY_GATEWAY_SECRET, or
+// private/gateway-secret next to the access key. None: the dashboard accepts no gateway requests.
+export function loadGatewaySecret({ config = configPath() } = {}) {
+  const env = (process.env.JOB_APPLY_GATEWAY_SECRET ?? '').trim();
+  if (env) return env;
+  try {
+    return readFileSync(resolve(dirname(config), 'gateway-secret'), 'utf8').trim() || null;
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    return null;
+  }
+}
 
 export function sameSecret(expected, given) {
   if (!expected || typeof given !== 'string' || !given) return false;
