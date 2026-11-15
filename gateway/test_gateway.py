@@ -31,6 +31,7 @@ class FakeDashboard:
 
     def __init__(self):
         self.seen = []
+        self.onboarding = {'ok': True, 'text': 'Dear Hiring Manager,'}
         dash = self
 
         class H(BaseHTTPRequestHandler):
@@ -41,7 +42,7 @@ class FakeDashboard:
                 length = int(self.headers.get('Content-Length') or 0)
                 body = self.rfile.read(length).decode() if length else ''
                 dash.seen.append({'method': self.command, 'path': self.path, 'headers': dict(self.headers), 'body': body})
-                data = json.dumps({'user': self.headers.get(gw.USER_HEADER)}).encode()
+                data = json.dumps(dash.onboarding if self.path.startswith('/onboarding/') else {'user': self.headers.get(gw.USER_HEADER)}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(data)))
@@ -120,7 +121,7 @@ class Base(unittest.TestCase):
                              VALUES (?, 'Test Admin', ?, 'admin', 'approved', ?, 'x', '.')""",
                           (self.admin_id, ADMIN_EMAIL, gw.hash_password(ADMIN_PASSWORD)))
         self.dashboard = FakeDashboard()
-        self.gateway = gw.Gateway(self.people, ORIGIN, SECRET, self.dashboard.port, clock=self.clock, log=self.logged.append)
+        self.gateway = gw.Gateway(self.people, ORIGIN, SECRET, self.dashboard.port, clock=self.clock, log=self.logged.append, server_port=self.dashboard.port)
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), self.gateway.handler())
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -156,6 +157,9 @@ class Base(unittest.TestCase):
         self.assertEqual(status, 200, text)
         return a
 
+    def finish_start(self, user_id):
+        self.people.write("INSERT INTO onboarding (user_id, started_at, completed_at) VALUES (?, 'x', 'x')", (user_id,))
+
     def first_sign_in(self, browser, email):
         """Email and password are all it takes: straight to the dashboard (or the Account page while waiting)."""
         status, _, headers = self.sign_in(browser, email, NEW_PASSWORD)
@@ -183,7 +187,8 @@ class RequestAndApproval(Base):
         self.assertTrue(os.path.isdir(os.path.join(self.dir, 'users', user['id'], 'private')))
         names = dict(tuple(r) for r in self.people.all("SELECT id, answer FROM answer_bank WHERE user_id = ?", (user['id'],)))
         self.assertEqual(names, {'first_name': 'New', 'last_name': 'Person', 'full_name': 'New Person'})
-        # Their status changed, so they sign in again; then they reach the dashboard as themselves.
+        # Their status changed, so they sign in again; after Getting started they reach the dashboard as themselves.
+        self.finish_start(user['id'])
         b = Browser(self.port)
         self.sign_in(b, 'new@example.test', NEW_PASSWORD)
         status, text, _ = b.get('/api/jobs', accept='application/json')
@@ -271,6 +276,7 @@ class SignIn(Base):
     def test_a_removed_person_is_signed_out_at_once_and_their_key_stops(self):
         b, user = self.ask_for_access()
         a = self.approve(user['id'])
+        self.finish_start(user['id'])
         self.first_sign_in(b, 'new@example.test')
         b.post('/gateway/account/key', {'csrf': b.csrf('/gateway/account')})
         self.assertIsNotNone(self.people.by_id(user['id'])['key_hash'])
@@ -311,18 +317,19 @@ class KeysUploadsAndBilling(Base):
         a.post('/gateway/account/key', {'csrf': a.csrf('/gateway/account')})
         self.assertNotEqual(self.people.by_id(self.admin_id)['key_hash'], gw.fingerprint(key))  # the old one stopped
 
-    def upload(self, browser, kind, name, data):
-        csrf = browser.csrf('/gateway/account')
+    def upload(self, browser, kind, name, data, path='/gateway/account/upload'):
+        csrf = browser.csrf('/gateway/start' if path.startswith('/gateway/start') else '/gateway/account')
         boundary = 'testboundary123'
         body = (f'--{boundary}\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{csrf}\r\n'
                 f'--{boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\n{kind}\r\n'
                 f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode() \
             + data + f'\r\n--{boundary}--\r\n'.encode()
-        return browser.request('POST', '/gateway/account/upload', raw=body, content_type=f'multipart/form-data; boundary={boundary}')
+        return browser.request('POST', path, raw=body, content_type=f'multipart/form-data; boundary={boundary}')
 
     def approved_newcomer(self):
         b, user = self.ask_for_access()
         self.approve(user['id'])
+        self.finish_start(user['id'])
         self.first_sign_in(b, 'new@example.test')
         return b, user, None
 
@@ -386,6 +393,150 @@ class KeysUploadsAndBilling(Base):
         # Only the admin can change a wallet.
         self.assertEqual(b.post('/gateway/admin/credit', {'csrf': b.csrf('/gateway/account'), 'id': user['id'], 'usd': '100', 'action': 'add'})[0], 404)
         self.assertEqual(self.people.wallet(user['id'])['left'], 4.5)
+
+
+class GettingStartedAndMessages(Base):
+    upload = KeysUploadsAndBilling.upload  # noqa: F821 (defined above)
+    """docs/onboarding-and-messages.md."""
+
+    def publish(self, *questions):
+        for n, (text, kind, options, bank_ids) in enumerate(questions, start=1):
+            self.people.write("INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required, help, published_at) VALUES (?, ?, ?, ?, ?, 1, '', 'x')",
+                              (n, text, kind, json.dumps(options), json.dumps(bank_ids)))
+        return [r['id'] for r in self.people.all('SELECT id FROM onboarding_questions ORDER BY position')]
+
+    def newcomer(self):
+        b, user = self.ask_for_access()
+        self.approve(user['id'])
+        self.first_sign_in(b, 'new@example.test')
+        return b, user
+
+    def answer(self, b, qid, values, go):
+        form = [('csrf', b.csrf('/gateway/start')), ('question', str(qid)), ('go', str(go))] + [('answer', v) for v in values]
+        return b.post('/gateway/start/answer', form)
+
+    def test_nothing_opens_until_getting_started_is_done_and_the_admin_skips_it(self):
+        b, user = self.newcomer()
+        self.assertEqual(b.get('/')[2].get('Location'), '/gateway/start')
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 403)
+        b.post('/gateway/account/key', {'csrf': b.csrf('/gateway/account')})
+        self.assertIsNone(self.people.by_id(user['id'])['key_hash'])
+        self.assertIn('Finish <a href="/gateway/start">Getting started</a> first', b.get('/gateway/account')[1])
+        self.assertEqual(self.dashboard.seen, [])
+        a = self.admin()
+        self.assertEqual(a.get('/api/jobs', accept='application/json')[0], 200)
+
+    def test_questions_one_at_a_time_fill_every_bank_id_of_that_person_only(self):
+        self.people.write("""INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, 'veteran', 'Are you a veteran?', 'ADMIN-ONLY',
+                             ?, 'x')""", (self.admin_id, json.dumps({'q': 'Are you a veteran?', 'answer': 'ADMIN-ONLY', 'aliases': ['veteran status'], 'hints': ['vet']})))
+        q1, q2, q3 = self.publish(('Are you a veteran?', 'choice', ['Yes', 'No', "I don't wish to answer"], ['veteran', 'qvet2']),
+                                  ('Which shifts?', 'multi', ['Day', 'Night'], ['shifts']),
+                                  ('Anything the AI should know about how to answer for you?', 'long', [], []))
+        self.people.write("INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required) VALUES (9, 'Draft only', 'text', '[]', '[]', 1)")
+        b, user = self.newcomer()
+        text = b.get('/gateway/start')[1]
+        self.assertIn('Question 1 of 3', text)
+        self.assertNotIn('Draft only', text)
+        self.assertEqual(self.answer(b, q1, [], 1)[0], 400)            # required
+        self.assertEqual(self.answer(b, q1, ['Maybe'], 1)[0], 400)     # not a choice
+        status, text, _ = self.answer(b, q1, ["I don't wish to answer"], 1)
+        self.assertIn('Question 2 of 3', text)
+        self.assertIn('Question 1 of 3', self.answer(b, q2, [], 0)[1])  # Back works without an answer
+        self.answer(b, q2, ['Day', 'Night'], 2)
+        status, text, _ = self.answer(b, q3, ['Keep it short.'], 3)
+        self.assertIn('Your resume', text)                            # on to the files
+        bank = {r['id']: (r['answer'], json.loads(r['data'])) for r in self.people.all('SELECT id, answer, data FROM answer_bank WHERE user_id = ?', (user['id'],))}
+        self.assertEqual(bank['veteran'][0], "I don't wish to answer")
+        self.assertEqual(bank['veteran'][1]['aliases'], ['veteran status'])  # matching hints from the admin's entry
+        self.assertEqual(bank['qvet2'][0], "I don't wish to answer")
+        self.assertEqual(bank['shifts'][0], 'Day; Night')
+        self.assertEqual(self.people.one("SELECT answer FROM answer_bank WHERE user_id = ? AND id = 'veteran'", (self.admin_id,))['answer'], 'ADMIN-ONLY')
+        with open(os.path.join(self.dir, 'users', user['id'], 'private', 'answer-style.md'), encoding='utf-8') as f:
+            self.assertEqual(f.read().strip(), 'Keep it short.')
+
+    def test_resume_then_a_written_or_uploaded_cover_letter_then_the_dashboard(self):
+        b, user = self.newcomer()
+        self.assertIn('Your resume', b.get('/gateway/start')[1])  # no questions published: straight to the files
+        finish = lambda: b.post('/gateway/start/finish', {'csrf': b.csrf('/gateway/start')})
+        self.assertIn('Upload your resume', finish()[1])
+        status, text, _ = self.upload(b, 'template', 'Resume.docx', b'PK\x03\x04 resume', path='/gateway/start/upload')
+        self.assertEqual(status, 200, text)
+        self.assertIn('Upload a cover letter', finish()[1])
+        # The wallet is empty: the server says so and nothing is recorded.
+        self.dashboard.onboarding = {'ok': False, 'message': 'Your AI credit is used up. Ask the admin to add credit.'}
+        status, text, _ = b.post('/gateway/start/cover-letter', {'csrf': b.csrf('/gateway/start')})
+        self.assertEqual(status, 400)
+        self.assertIn('AI credit is used up', text)
+        self.dashboard.onboarding = {'ok': True, 'text': 'Dear Hiring Manager, <b>hi</b>'}
+        status, text, _ = b.post('/gateway/start/cover-letter', {'csrf': b.csrf('/gateway/start')})
+        self.assertIn('Dear Hiring Manager, &lt;b&gt;hi&lt;/b&gt;', text)
+        asked = [s for s in self.dashboard.seen if s['path'] == '/onboarding/cover-letter'][-1]
+        self.assertEqual((asked['headers'].get(gw.GATEWAY_HEADER), asked['headers'].get(gw.USER_HEADER)), (SECRET, user['id']))
+        self.assertEqual(self.people.one('SELECT cover_letter_source FROM onboarding WHERE user_id = ?', (user['id'],))[0], 'generated')
+        status, _, headers = finish()
+        self.assertEqual((status, headers.get('Location')), (303, '/'))
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 200)
+        # Uploading their own later replaces it.
+        self.upload(b, 'cover_letter', 'Mine.docx', b'PK\x03\x04 mine')
+        self.assertEqual(self.people.one("SELECT file_name FROM user_files WHERE user_id = ? AND kind = 'cover_letter' AND replaced_at IS NULL", (user['id'],))[0], 'Mine.docx')
+
+    def test_the_admin_builds_edits_orders_and_publishes_the_questions(self):
+        a = self.admin()
+        csrf = lambda: a.csrf('/gateway/admin/questions')
+        self.dashboard.onboarding = {'ok': True, 'count': 2}
+        status, text, _ = a.post('/gateway/admin/questions/build', {'csrf': csrf()})
+        self.assertIn('Built 2 questions as a draft', text)
+        self.assertEqual([s['headers'].get(gw.USER_HEADER) for s in self.dashboard.seen if s['path'] == '/onboarding/build-questions'], [self.admin_id])
+        for text_ in ('First?', 'Second?'):
+            a.post('/gateway/admin/questions/save', {'csrf': csrf(), 'id': 'new', 'question': text_, 'kind': 'text', 'required': '1'})
+        self.assertEqual(a.post('/gateway/admin/questions/save', {'csrf': csrf(), 'id': 'new', 'question': 'Pick', 'kind': 'choice', 'options': ''})[0], 400)
+        first, second = [r['id'] for r in self.people.all('SELECT id FROM onboarding_questions ORDER BY position')]
+        a.post('/gateway/admin/questions/move', {'csrf': csrf(), 'id': str(second), 'step': '-1'})
+        self.assertEqual([r['question'] for r in self.people.all('SELECT question FROM onboarding_questions ORDER BY position')], ['Second?', 'First?'])
+        a.post('/gateway/admin/questions/save', {'csrf': csrf(), 'id': str(first), 'question': 'First, reworded?', 'kind': 'yes_no'})
+        self.assertIn('Draft: nobody is asked', a.get('/gateway/admin/questions')[1])
+        b, user = self.newcomer()
+        self.assertIn('Your resume', b.get('/gateway/start')[1])  # drafts are not asked
+        a.post('/gateway/admin/questions/publish', {'csrf': csrf()})
+        self.assertIn('Question 1 of 2', b.get('/gateway/start')[1])
+        a.post('/gateway/admin/questions/delete', {'csrf': csrf(), 'id': str(second)})
+        self.assertIn('Question 1 of 1', b.get('/gateway/start')[1])
+        self.assertEqual(b.get('/gateway/admin/questions')[0], 404)
+        self.assertEqual(b.post('/gateway/admin/questions/build', {'csrf': b.csrf('/gateway/start')})[0], 404)
+
+    def test_messages_each_person_sees_their_own_and_the_admin_sees_and_answers_all(self):
+        b, user = self.newcomer()
+        send = lambda kind, body: b.post('/gateway/messages/send', {'csrf': b.csrf('/gateway/messages'), 'type': kind, 'body': body})
+        self.assertEqual(send('issue', '  ')[0], 400)
+        status, text, _ = send('issue', 'The <script>filler</script> stopped.')
+        self.assertIn('&lt;script&gt;filler&lt;/script&gt;', text)
+        send('billing', 'How much do I owe?')
+        a = self.admin()
+        self.assertIn('Messages (2)', a.get('/gateway/admin')[1])
+        listed = a.get('/gateway/admin/messages')[1]
+        self.assertIn('2 new', listed)
+        self.assertIn('Issue, Billing', listed)
+        self.assertNotIn('2 new', a.get('/gateway/admin/messages?type=feature')[1].split('<table>')[1].split('</table>')[0].replace('No messages.', ''))
+        opened = a.get(f'/gateway/admin/messages?person={user["id"]}')[1]
+        self.assertIn('How much do I owe?', opened)
+        self.assertNotIn('Messages (2)', a.get('/gateway/admin')[1])  # read now
+        a.post('/gateway/admin/messages/reply', {'csrf': a.csrf('/gateway/admin/messages'), 'id': user['id'], 'body': 'Nothing yet.'})
+        self.assertIn('Messages (1)', b.get('/gateway/account')[1])
+        mine = b.get('/gateway/messages')[1]
+        self.assertIn('Nothing yet.', mine)
+        self.assertIn('The &lt;script&gt;', mine)
+        a.post('/gateway/admin/messages/status', {'csrf': a.csrf('/gateway/admin/messages'), 'id': user['id'], 'status': 'done'})
+        self.assertIn('Open again', a.get(f'/gateway/admin/messages?person={user["id"]}')[1])
+        self.assertNotIn('New Person', a.get('/gateway/admin/messages?status=open')[1].split('<table>')[1])
+        send('question', 'One more thing')
+        self.assertEqual(self.people.one("SELECT MIN(status) AS s FROM messages WHERE user_id = ?", (user['id'],))['s'], 'open')
+        # Someone else sees none of it.
+        other_id = self.people.request('Other Person', 'other@example.test', NEW_PASSWORD)
+        self.people.decide(other_id, self.admin_id, True)
+        o = Browser(self.port)
+        self.sign_in(o, 'other@example.test', NEW_PASSWORD)
+        self.assertNotIn('How much do I owe?', o.get('/gateway/messages')[1])
+        self.assertEqual(o.post('/gateway/admin/messages/reply', {'csrf': o.csrf('/gateway/messages'), 'id': user['id'], 'body': 'x'})[0], 404)
 
 
 class Proxy(Base):

@@ -817,7 +817,8 @@ async function renderSchedule() {
 /* ---------- the app: what's running, what's missing, and closing it ---------- */
 let appClosing = false;
 async function loadApp() {
-  const app = await api('/api/app');
+  // Only the admin sees the app's processes and Close app; for anyone else the server refuses and the panel stays hidden.
+  const app = await api('/api/app').catch(() => ({ managed: false }));
   $('#app-box').hidden = !app.managed;
   if (!app.managed) return;
   fill($('#app-services'), app.services.map((s) => el('span', { title: `Log: ${s.log}` },

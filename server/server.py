@@ -1,5 +1,6 @@
 import collections
 import hashlib
+import hmac
 import os
 import json
 import uuid
@@ -14,6 +15,7 @@ from docx.shared import Pt, RGBColor
 import access_key
 import ai
 import filler_record
+import onboarding
 import store
 from platform_tools import find_libreoffice
 from resume_location import job_location, residency_conflict
@@ -132,6 +134,30 @@ def claim_admin_key(conn):
 
 # Requests that need no key: a browser's CORS preflight (it never carries one) and the health check, which shows nothing.
 OPEN_PATHS = {'/test'}
+# The sign-in gateway asks for these for the person signed in there (docs/onboarding-and-messages.md), proving itself with
+# its secret (private/gateway-secret) the way it does to the dashboard. Nothing else is reachable that way.
+GATEWAY_PATHS = {'/onboarding/build-questions', '/onboarding/cover-letter'}
+GATEWAY_SECRET_PATH = os.path.join(os.path.dirname(CONFIG_PATH), 'gateway-secret')
+_gateway_secret = {'value': None, 'read': 0}
+
+
+def gateway_secret():
+    if time.time() - _gateway_secret['read'] > 30:
+        try:
+            with open(GATEWAY_SECRET_PATH, encoding='utf-8') as f:
+                _gateway_secret['value'] = f.read().strip() or None
+        except OSError:
+            _gateway_secret['value'] = None
+        _gateway_secret['read'] = time.time()
+    return _gateway_secret['value']
+
+
+def person_from_gateway():
+    secret, given = gateway_secret(), request.headers.get('X-Job-Apply-Gateway') or ''
+    if not secret or not given or not hmac.compare_digest(secret, given):
+        return None
+    who = store.person(db(), request.headers.get('X-Job-Apply-User') or '')
+    return who if who and who['status'] == 'approved' else None
 _devices_noted = {}
 
 
@@ -149,6 +175,8 @@ def only_the_extension():
         return None
     given = request.headers.get(access_key.HEADER) or ''
     who = store.person_for_key_hash(db(), access_key.fingerprint(given)) if given else None
+    if not who and request.path in GATEWAY_PATHS:
+        who = person_from_gateway()
     if not who:
         return jsonify({"error": "Missing or wrong access key. Copy your key from your Account page into the "
                                  "extension's Settings (Access key)."}), 401
@@ -399,6 +427,34 @@ def job_check():
         if reason:
             return jsonify({"skipReason": reason})
     return jsonify({"skipReason": None})
+
+# Getting started (docs/onboarding-and-messages.md), asked for by the sign-in gateway.
+@app.route('/onboarding/build-questions', methods=['POST'])
+def onboarding_build_questions():
+    if g.person['role'] != 'admin':
+        return jsonify({"ok": False, "message": "Only the admin builds the questions."}), 403
+    try:
+        style = ''
+        if os.path.isfile(files().style):
+            with open(files().style, encoding='utf-8') as f:
+                style = f.read()
+        n = onboarding.build_questions(db(), style)
+    except ai.AiUnavailable as e:
+        return jsonify({"ok": False, "message": str(e)})
+    return jsonify({"ok": True, "count": n})
+
+
+@app.route('/onboarding/cover-letter', methods=['POST'])
+def onboarding_cover_letter():
+    out = next((p for p in files().cover_letters if p.endswith('.docx')), None)
+    if not out:
+        return jsonify({"ok": False, "message": "No place to save a cover letter."})
+    try:
+        text = onboarding.write_cover_letter(db(), files().template, out)
+    except ai.AiUnavailable as e:
+        return jsonify({"ok": False, "message": str(e)})
+    return jsonify({"ok": True, "text": text})
+
 
 @app.route('/spend', methods=['GET'])
 def spend():

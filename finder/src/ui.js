@@ -578,7 +578,11 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
       return boardsView(db);
     },
     'POST /api/run/stop': ({ me }) => runner.stop(me.id),
-    'GET /api/app': () => appStatus(dirname(config.dbPath ?? '.')),
+    // The app's processes, setup checks and Close app are the admin's alone.
+    'GET /api/app': ({ me }) => {
+      adminOnly(me);
+      return appStatus(dirname(config.dbPath ?? '.'));
+    },
     'POST /api/app/close': ({ me }) => {
       adminOnly(me);
       return requestClose(dirname(config.dbPath ?? '.'));

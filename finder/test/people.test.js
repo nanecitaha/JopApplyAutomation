@@ -114,6 +114,8 @@ test('boards, the schedule and closing the app are for the admin only', async ()
     assert.equal((await f.other('/api/boards/delete', { ats: 'lever', slug: 'acme' })).status, 403);
     assert.equal((await f.other('/api/schedule', { action: 'on' })).status, 403);
     assert.equal((await f.other('/api/app/close', {})).status, 403);
+    assert.equal((await f.other('/api/app')).status, 403); // the app's processes and setup checks
+    assert.equal((await f.admin('/api/app')).status, 200);
     assert.equal((await f.other('/api/boards')).status, 200); // seeing them is fine
     assert.equal((await f.admin('/api/boards', { url: 'https://jobs.lever.co/acme' })).status, 200);
   } finally {

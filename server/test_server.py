@@ -1126,6 +1126,99 @@ class TwoPeople(Base):
         self.assertFalse(store.spend_reached(self.conn))  # the admin has no wallet and is never stopped by it
 
 
+
+class GettingStarted(Base):
+    """docs/onboarding-and-messages.md: the AI work the gateway asks the server for."""
+    GATEWAY = 'test-gateway-secret'
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(TMP, 'gateway-secret'), 'w') as f:
+            f.write(self.GATEWAY)
+        server._gateway_secret['read'] = 0
+        add_person(self.conn, OTHER, 'other-key', name='Other Person')
+
+    def via_gateway(self, path, person, secret=None):
+        return self.web.post(path, json={}, environ_base={'HTTP_X_JOB_APPLY_KEY': ''},
+                             headers={'X-Job-Apply-Gateway': secret or self.GATEWAY, 'X-Job-Apply-User': person})
+
+    def test_the_admin_builds_one_draft_list_with_same_meaning_questions_merged(self):
+        store.upsert_bank(self.conn, [
+            {'id': 'veteran', 'q': 'Are you a veteran?', 'answer': 'No', 'options': ['Yes', 'No']},
+            {'id': 'qvet2', 'q': 'Veteran status', 'answer': 'No'},
+            {'id': 'first_name', 'q': 'First name', 'answer': 'Test'},
+            {'id': 'why_acme', 'q': 'Why Acme?', 'answer': 'Because'},
+            {'id': 'blank', 'q': 'Select', 'answer': 'x'}], admin=True)
+        reply_json = {'questions': [
+            {'question': 'Are you a veteran?', 'kind': 'choice', 'options': ['Yes', 'No'], 'bank_ids': ['veteran', 'qvet2', 'first_name', 'made_up'],
+             'help': '', 'sensitive': True},
+            {'question': 'Anything the AI should know about how to answer for you?', 'kind': 'long', 'options': ['x'], 'bank_ids': [], 'help': 'Tone.', 'sensitive': False}]}
+        client = fake_client(reply(json.dumps(reply_json)))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = self.via_gateway('/onboarding/build-questions', ADMIN).get_json()
+        self.assertEqual(r, {'ok': True, 'count': 2})
+        sent = client.messages.create.call_args.kwargs['messages'][0]['content']
+        self.assertIn('veteran | Are you a veteran? | Yes; No', sent)
+        self.assertNotIn('first_name', sent)  # the locked name is never offered
+        self.assertNotIn('blank | Select', sent)
+        rows = self.conn.execute('SELECT question, kind, options, bank_ids, published_at FROM onboarding_questions ORDER BY position').fetchall()
+        self.assertEqual(json.loads(rows[0]['bank_ids']), ['veteran', 'qvet2'])  # unknown ids and the name dropped
+        self.assertEqual(json.loads(rows[0]['options']), ['Yes', 'No', "I don't wish to answer"])
+        self.assertEqual((rows[1]['kind'], json.loads(rows[1]['options'])), ('long', []))
+        self.assertTrue(all(r['published_at'] is None for r in rows))  # a draft until the admin publishes
+        # Only the admin builds them.
+        self.assertEqual(self.via_gateway('/onboarding/build-questions', OTHER).status_code, 403)
+
+    def test_a_cover_letter_is_written_from_their_resume_charged_to_their_wallet(self):
+        from docx import Document
+        private = os.path.join(TMP, 'users', OTHER, 'private')
+        os.makedirs(private, exist_ok=True)
+        resume = Document()
+        resume.add_paragraph('Other Person. Python, SQL, five years at Example Corp.')
+        resume.save(os.path.join(private, 'Template.docx'))
+        # An empty wallet: nothing is written and no AI call is made.
+        client = fake_client(reply('Dear Hiring Manager,\n\nI build things.\n\nSincerely,\nOther Person'))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = self.via_gateway('/onboarding/cover-letter', OTHER).get_json()
+        self.assertFalse(r['ok'])
+        self.assertIn('AI credit is used up', r['message'])
+        client.messages.create.assert_not_called()
+        self.conn.execute("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 5, 'x', ?)", (OTHER, ADMIN))
+        self.conn.commit()
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = self.via_gateway('/onboarding/cover-letter', OTHER).get_json()
+        self.assertTrue(r['ok'], r)
+        self.assertIn('I build things.', r['text'])
+        self.assertIn('Python, SQL', client.messages.create.call_args.kwargs['messages'][0]['content'])
+        letter = Document(os.path.join(private, 'cover-letter.docx'))
+        self.assertEqual([p.text for p in letter.paragraphs][:2], ['Dear Hiring Manager,', 'I build things.'])
+        charged = self.conn.execute("SELECT COUNT(*) FROM ai_usage WHERE user_id = ? AND purpose = 'cover_letter'", (OTHER,)).fetchone()[0]
+        self.assertEqual(charged, 1)
+
+    def test_the_gateway_secret_opens_only_these_two_paths_and_only_for_approved_people(self):
+        self.assertEqual(self.via_gateway('/onboarding/cover-letter', OTHER, secret='wrong').status_code, 401)
+        self.assertEqual(self.web.post('/bank/upsert', json={'entries': []}, environ_base={'HTTP_X_JOB_APPLY_KEY': ''},
+                                       headers={'X-Job-Apply-Gateway': self.GATEWAY, 'X-Job-Apply-User': OTHER}).status_code, 401)
+        self.conn.execute("UPDATE users SET status = 'removed' WHERE id = ?", (OTHER,))
+        self.conn.commit()
+        self.assertEqual(self.via_gateway('/onboarding/cover-letter', OTHER).status_code, 401)
+
+
+    def test_an_older_file_list_learns_the_cover_letter_kind_and_keeps_its_rows(self):
+        self.conn.executescript("""DROP TABLE user_files;
+            CREATE TABLE user_files (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users (id),
+              kind TEXT NOT NULL CHECK (kind IN ('template', 'resume_pdf', 'experience', 'answer_style', 'answer_bank')),
+              file_name TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, path TEXT NOT NULL, uploaded_at TEXT NOT NULL, replaced_at TEXT);""")
+        self.conn.execute("INSERT INTO user_files (user_id, kind, file_name, size, sha256, path, uploaded_at) VALUES (?, 'template', 'R.docx', 5, 'h', 'p', 'x')", (OTHER,))
+        self.conn.commit()
+        store.migrate(self.conn)
+        self.conn.execute("INSERT INTO user_files (user_id, kind, file_name, size, sha256, path, uploaded_at) VALUES (?, 'cover_letter', 'C.docx', 5, 'h', 'p', 'x')", (OTHER,))
+        rows = self.conn.execute('SELECT kind, file_name FROM user_files WHERE user_id = ? ORDER BY id', (OTHER,)).fetchall()
+        self.assertEqual([tuple(r) for r in rows], [('template', 'R.docx'), ('cover_letter', 'C.docx')])
+        store.migrate(self.conn)  # once only
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM user_files WHERE user_id = ?', (OTHER,)).fetchone()[0], 2)
+
+
 class FillerRecordAndActivity(Base):
     """What the filler saw and did, and who did what, kept for the person (made-up runs only)."""
 

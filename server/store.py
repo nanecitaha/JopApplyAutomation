@@ -85,6 +85,33 @@ def migrate(conn):
         with open(os.path.join(ROOT, 'db', name), encoding='utf-8') as f:
             conn.executescript(f.read())
     conn.commit()
+    allow_cover_letter_files(conn)
+
+
+def allow_cover_letter_files(conn):
+    """user_files learned a new kind, cover_letter (Getting started). SQLite can't change a CHECK in place, so a table
+    made before is copied into the new shape once, every row kept."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'user_files'").fetchone()
+    if not row or "'cover_letter'" in row[0]:
+        return
+    conn.executescript("""BEGIN;
+        CREATE TABLE user_files_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          user_id TEXT NOT NULL REFERENCES users (id),
+          kind TEXT NOT NULL CHECK (kind IN ('template', 'resume_pdf', 'experience', 'answer_style', 'answer_bank', 'cover_letter')),
+          file_name TEXT NOT NULL,
+          size INTEGER NOT NULL,
+          sha256 TEXT NOT NULL,
+          path TEXT NOT NULL,
+          uploaded_at TEXT NOT NULL,
+          replaced_at TEXT
+        );
+        INSERT INTO user_files_new (id, user_id, kind, file_name, size, sha256, path, uploaded_at, replaced_at)
+          SELECT id, user_id, kind, file_name, size, sha256, path, uploaded_at, replaced_at FROM user_files /* every person */;
+        DROP TABLE user_files;
+        ALTER TABLE user_files_new RENAME TO user_files;
+        CREATE INDEX IF NOT EXISTS user_files_user ON user_files (user_id, kind);
+        COMMIT;""")
 
 
 def job_url_key(url):

@@ -20,8 +20,15 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 - **Account** (`/gateway/account`): whether you are approved; **Make my key** / **Make a new key** for the extension (shown
   once: only its fingerprint is kept, and a new one stops the old one); uploads (resume template, backup resume,
   experience.json, answer style, an answer bank export); this month's AI use and your limit.
+- **Getting started** (`/gateway/start`): before an approved person (not the admin) reaches the dashboard or makes a key:
+  the published questions one at a time, then their resume (.docx), and a cover letter they upload or have written from
+  their resume (AI, charged to their wallet). See docs/onboarding-and-messages.md.
+- **Messages** (`/gateway/messages`): each person's conversation with the admin, with a type (question, issue, billing,
+  feature request, other).
 - **Admin** (`/gateway/admin`, admin only): approve or reject requests; each person's last sign-in, all-time AI use (tokens and dollars),
-  their wallet (prepaid AI credit: add or remove dollars; their AI stops at $0) and price; rename (the name is locked for everyone else) or remove someone; monthly billing with a Paid switch;
+  their wallet (prepaid AI credit: add or remove dollars; their AI stops at $0) and price; **Questions**
+  (`/gateway/admin/questions`: build the Getting started list from the admin's answer bank with the AI, edit, order,
+  publish); **Messages** (`/gateway/admin/messages`: everyone's conversations, unread marked, reply, mark done); rename (the name is locked for everyone else) or remove someone; monthly billing with a Paid switch;
   the latest sign-ins.
 
 ## How it keeps people apart

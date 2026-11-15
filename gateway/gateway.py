@@ -83,6 +83,7 @@ UPLOADS = {
     'experience': ('Work and school history (experience.json)', ('.json',), 'private/experience.json', 'json'),
     'answer_style': ('How you like answers written (.md or .txt)', ('.md', '.txt'), 'private/answer-style.md', 'text'),
     'answer_bank': ('Answer bank export (.json)', ('.json',), 'private/answer-bank.json', 'json'),
+    'cover_letter': ('Cover letter (.docx)', ('.docx',), 'private/cover-letter.docx', lambda b: b[:2] == b'PK'),
 }
 LOCKED_BANK = ('first_name', 'last_name', 'full_name', 'legal_name', 'preferred_name')
 
@@ -274,6 +275,211 @@ class People:
         self.activity(by, 'admin.credit', user_id, {'usd': amount}, ip=ip)
         return self.wallet(user_id)
 
+    # ---------- Getting started (docs/onboarding-and-messages.md) ----------
+
+    def questions(self, published_only=True):
+        where = 'WHERE published_at IS NOT NULL ' if published_only else ''
+        return [dict(r, options=json.loads(r['options'] or '[]'), bank_ids=json.loads(r['bank_ids'] or '[]'))
+                for r in self.all(f'SELECT * FROM onboarding_questions {where}ORDER BY position, id')]
+
+    def answers(self, user_id):
+        return {r['question_id']: r['answer'] for r in self.all('SELECT question_id, answer FROM onboarding_answers WHERE user_id = ?', (user_id,))}
+
+    def has_file(self, user_id, kind):
+        return bool(self.one('SELECT 1 FROM user_files WHERE user_id = ? AND kind = ? AND replaced_at IS NULL', (user_id, kind)))
+
+    def start_state(self, user):
+        """Where a person is in Getting started: 'questions', 'files' or 'done'. The admin is always done."""
+        if user['role'] == 'admin':
+            return 'done'
+        row = self.one('SELECT completed_at, questions_done_at FROM onboarding WHERE user_id = ?', (user['id'],))
+        if row and row['completed_at']:
+            return 'done'
+        given = self.answers(user['id'])
+        open_ = [q for q in self.questions() if not given.get(q['id'])]
+        # Required ones must be answered; optional ones are still shown once, until they've been through the list.
+        if any(q['required'] for q in open_) or (open_ and not (row and row['questions_done_at'])):
+            return 'questions'
+        return 'files'
+
+    def begin(self, user_id):
+        self.write('INSERT OR IGNORE INTO onboarding (user_id, started_at) VALUES (?, ?)', (user_id, now_iso(self.clock())))
+
+    def save_answer(self, user, question_id, values, ip=None):
+        """One answer: checked against the question, kept, and written into the person's answer bank under every bank id
+        the question stands for (matching hints come from the admin's entry; the answer is theirs alone)."""
+        q = next((q for q in self.questions() if str(q['id']) == str(question_id)), None)
+        if not q:
+            raise ValueError('That question is not asked any more. Reload the page.')
+        values = [' '.join(str(v).split()) if q['kind'] != 'long' else str(v).strip() for v in values]
+        values = [v[:4000] for v in values if v]
+        if q['kind'] in ('choice', 'yes_no'):
+            allowed = q['options'] if q['kind'] == 'choice' else ['Yes', 'No']
+            values = values[:1]
+            if values and values[0] not in allowed:
+                raise ValueError('Choose one of the choices.')
+        elif q['kind'] == 'multi':
+            if any(v not in q['options'] for v in values):
+                raise ValueError('Choose from the choices.')
+        else:
+            values = values[:1]
+        answer = '; '.join(values)
+        if q['required'] and not answer:
+            raise ValueError('This question needs an answer.')
+        stamp = now_iso(self.clock())
+        admin = self.one("SELECT id FROM users WHERE role = 'admin' ORDER BY created_at LIMIT 1")
+        with self.lock:
+            self.conn.execute("""INSERT INTO onboarding (user_id, started_at) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING""", (user['id'], stamp))
+            self.conn.execute("""INSERT INTO onboarding_answers (user_id, question_id, answer, at) VALUES (?, ?, ?, ?)
+                                 ON CONFLICT(user_id, question_id) DO UPDATE SET answer = excluded.answer, at = excluded.at""",
+                              (user['id'], q['id'], answer, stamp))
+            for bank_id in (q['bank_ids'] or [f'getting_started_{q["id"]}']):
+                if bank_id in LOCKED_BANK:
+                    continue
+                row = self.conn.execute('SELECT data FROM answer_bank WHERE user_id = ? AND id = ?', (admin['id'], bank_id)).fetchone() if admin else None
+                template = json.loads(row['data']) if row else {}
+                data = {'id': bank_id, 'q': template.get('q') or q['question'], 'answer': answer,
+                        'aliases': template.get('aliases') or [q['question'].lower()], 'notAliases': template.get('notAliases') or [],
+                        'hints': template.get('hints') or [], 'options': template.get('options') or q['options'], 'verify': False,
+                        'uses': 0, 'createdAt': stamp, 'updatedAt': stamp, 'source': 'getting_started'}
+                self.conn.execute("""INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+                                     ON CONFLICT(user_id, id) DO UPDATE SET answer = excluded.answer, data = excluded.data,
+                                       updated_at = excluded.updated_at""",
+                                  (user['id'], bank_id, data['q'][:2000], answer, json.dumps(data, ensure_ascii=False), stamp))
+            self.conn.commit()
+        if STYLE_QUESTION.search(q['question']) and answer:
+            # How they want answers written: their answer style file, which the AI reads for them.
+            path = os.path.join(self.folder(user), 'private', 'answer-style.md')
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(answer + '\n')
+        return q
+
+    def finish_start(self, user):
+        if not self.has_file(user['id'], 'template'):
+            raise ValueError('Upload your resume (.docx) first.')
+        if not self.has_file(user['id'], 'cover_letter'):
+            raise ValueError('Upload a cover letter, or have one written from your resume.')
+        if self.start_state(user) == 'questions':
+            raise ValueError('Some questions still need an answer.')
+        stamp = now_iso(self.clock())
+        self.begin(user['id'])
+        self.write('UPDATE onboarding SET completed_at = ?, questions_done_at = COALESCE(questions_done_at, ?) WHERE user_id = ?', (stamp, stamp, user['id']))
+        self.activity(user['id'], 'getting_started.done')
+
+    def note_generated_letter(self, user, ip=None):
+        stamp = now_iso(self.clock())
+        path = os.path.join(self.folder(user), 'private', 'cover-letter.docx')
+        size = os.path.getsize(path) if os.path.isfile(path) else 0
+        with self.lock:
+            self.conn.execute('UPDATE user_files SET replaced_at = ? WHERE user_id = ? AND kind = ? AND replaced_at IS NULL', (stamp, user['id'], 'cover_letter'))
+            self.conn.execute('INSERT INTO user_files (user_id, kind, file_name, size, sha256, path, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                              (user['id'], 'cover_letter', 'cover-letter.docx (written from your resume)', size, '', 'private/cover-letter.docx', stamp))
+            self.conn.execute('INSERT INTO onboarding (user_id, started_at) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING', (user['id'], stamp))
+            self.conn.execute("UPDATE onboarding SET cover_letter_source = 'generated' WHERE user_id = ?", (user['id'],))
+            self.conn.commit()
+        self.activity(user['id'], 'getting_started.cover_letter', 'generated', ip=ip)
+
+    # The admin's list of questions.
+    def edit_question(self, question_id, form, by, ip=None):
+        text = ' '.join((form.get('question') or '').split())[:300]
+        if not text:
+            raise ValueError('A question needs its wording.')
+        kind = form.get('kind') if form.get('kind') in QUESTION_KINDS else 'text'
+        options = [' '.join(o.split())[:120] for o in (form.get('options') or '').splitlines() if o.strip()][:40]
+        if kind in ('choice', 'multi') and not options:
+            raise ValueError('A choice question needs its choices, one per line.')
+        if kind not in ('choice', 'multi'):
+            options = []
+        required = 1 if form.get('required') else 0
+        help_text = ' '.join((form.get('help') or '').split())[:300]
+        if question_id == 'new':
+            position = (self.one('SELECT COALESCE(MAX(position), 0) AS n FROM onboarding_questions')['n'] or 0) + 1
+            published = self.one('SELECT MAX(published_at) AS p FROM onboarding_questions')['p']
+            self.write('INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required, help, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                       (position, text, kind, json.dumps(options), '[]', required, help_text, published))
+        else:
+            self.write('UPDATE onboarding_questions SET question = ?, kind = ?, options = ?, required = ?, help = ? WHERE id = ?',
+                       (text, kind, json.dumps(options), required, help_text, int(question_id)))
+        self.activity(by, 'admin.question.save', str(question_id), ip=ip)
+
+    def move_question(self, question_id, step, by, ip=None):
+        rows = self.all('SELECT id FROM onboarding_questions ORDER BY position, id')
+        ids = [r['id'] for r in rows]
+        i = ids.index(int(question_id))
+        j = max(0, min(len(ids) - 1, i + step))
+        ids[i], ids[j] = ids[j], ids[i]
+        with self.lock:
+            for n, qid in enumerate(ids, start=1):
+                self.conn.execute('UPDATE onboarding_questions SET position = ? WHERE id = ?', (n, qid))
+            self.conn.commit()
+
+    def delete_question(self, question_id, by, ip=None):
+        self.write('DELETE FROM onboarding_questions WHERE id = ?', (int(question_id),))
+        self.activity(by, 'admin.question.delete', str(question_id), ip=ip)
+
+    def publish_questions(self, by, ip=None):
+        n = self.one('SELECT COUNT(*) AS n FROM onboarding_questions')['n']
+        if not n:
+            raise ValueError('There are no questions to publish.')
+        self.write('UPDATE onboarding_questions SET published_at = ?', (now_iso(self.clock()),))
+        self.activity(by, 'admin.question.publish', None, {'count': n}, ip=ip)
+        return n
+
+    # ---------- messages with the admin ----------
+
+    def send_message(self, conversation_of, sender, kind, body, ip=None):
+        body = (body or '').strip()[:5000]
+        if not body:
+            raise ValueError('Write a message first.')
+        from_admin = sender['role'] == 'admin' and sender['id'] != conversation_of
+        kind = kind if kind in MESSAGE_TYPES else 'other'
+        if not self.by_id(conversation_of):
+            raise ValueError('bad id')
+        with self.lock:
+            self.conn.execute('INSERT INTO messages (user_id, sender_id, from_admin, type, body, at) VALUES (?, ?, ?, ?, ?, ?)',
+                              (conversation_of, sender['id'], int(from_admin), kind, body, now_iso(self.clock())))
+            if not from_admin:  # a new message from the person opens the conversation again
+                self.conn.execute("UPDATE messages SET status = 'open' WHERE user_id = ?", (conversation_of,))
+            self.conn.commit()
+        self.activity(sender['id'], 'message.send', conversation_of, {'type': kind}, ip=ip)
+
+    def conversation(self, user_id, seen_by_admin):
+        """Oldest first. Marks the other side's messages read for whoever is looking."""
+        rows = self.all('SELECT m.*, u.name AS sender_name FROM messages m JOIN users u ON u.id = m.sender_id WHERE m.user_id = ? ORDER BY m.id', (user_id,))
+        self.write('UPDATE messages SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND from_admin = ?',
+                   (now_iso(self.clock()), user_id, 0 if seen_by_admin else 1))
+        return rows
+
+    def unread_for_person(self, user_id):
+        return self.one('SELECT COUNT(*) AS n FROM messages WHERE user_id = ? AND from_admin = 1 AND read_at IS NULL', (user_id,))['n']
+
+    def unread_for_admin(self):
+        return self.one('SELECT COUNT(*) AS n FROM messages WHERE user_id IS NOT NULL /* every person */ AND from_admin = 0 AND read_at IS NULL')['n']
+
+    def conversations(self, kind='', status=''):
+        """Every conversation for the admin, latest first: who, last message, unread count, types used, open or done."""
+        rows = self.all("""SELECT u.id, u.name, u.email, MAX(m.id) AS last_id, MAX(m.at) AS last_at,
+                                  SUM(CASE WHEN m.from_admin = 0 AND m.read_at IS NULL THEN 1 ELSE 0 END) AS unread,
+                                  GROUP_CONCAT(DISTINCT m.type) AS types, MIN(m.status) AS status
+                           FROM messages m JOIN users u ON u.id = m.user_id WHERE m.user_id IS NOT NULL /* every person */
+                           GROUP BY u.id ORDER BY last_at DESC""")
+        out = []
+        for r in rows:
+            if kind and kind not in (r['types'] or '').split(','):
+                continue
+            if status and r['status'] != status:
+                continue
+            last = self.one('SELECT body, from_admin FROM messages WHERE id = ? AND user_id = ?', (r['last_id'], r['id']))
+            out.append(dict(r, last=last['body'], last_from_admin=last['from_admin']))
+        return out
+
+    def set_conversation_status(self, user_id, status, by, ip=None):
+        if status not in ('open', 'done'):
+            raise ValueError('bad status')
+        self.write('UPDATE messages SET status = ? WHERE user_id = ?', (status, user_id))
+        self.activity(by, f'admin.message.{status}', user_id, ip=ip)
+
     def new_key(self, user_id, ip=None):
         """A new key for the extension. Returned once, to show; only its fingerprint is kept. The old one stops working."""
         key = secrets.token_urlsafe(32)
@@ -444,10 +650,19 @@ it, and its AI use for you, to run it and to bill AI use. It never records your 
 <button>Send request</button></form>''')
 
 
-def nav_html(user, csrf):
-    admin = '<a href="/gateway/admin">Admin</a>' if user['role'] == 'admin' else ''
-    dashboard = '<a href="/">Dashboard</a>' if user['status'] == 'approved' else ''
-    return (f'<nav>{dashboard}<a href="/gateway/account">Account</a>{admin}<form method="post" action="/gateway/logout" style="display:inline">'
+def nav_html(user, csrf, people=None):
+    done = people is None or people.start_state(user) == 'done'
+    admin = ''
+    if user['role'] == 'admin':
+        waiting = people.unread_for_admin() if people else 0
+        admin = (f'<a href="/gateway/admin">Admin</a><a href="/gateway/admin/questions">Questions</a>'
+                 f'<a href="/gateway/admin/messages">Messages{f" ({waiting})" if waiting else ""}</a>')
+        mine = ''
+    else:
+        unread = people.unread_for_person(user['id']) if people else 0
+        mine = f'<a href="/gateway/messages">Messages{f" ({unread})" if unread else ""}</a>' if user['status'] == 'approved' else ''
+    dashboard = ('<a href="/">Dashboard</a>' if done else '<a href="/gateway/start">Getting started</a>') if user['status'] == 'approved' else ''
+    return (f'<nav>{dashboard}{mine}<a href="/gateway/account">Account</a>{admin}<form method="post" action="/gateway/logout" style="display:inline">'
             f'<input type="hidden" name="csrf" value="{esc(csrf)}"><button style="margin:0">Sign out</button></form></nav>')
 
 
@@ -468,8 +683,11 @@ def account_page(people, user, csrf, message='', ok=False, new_key=None):
         if new_key:
             parts.append(f'<p class="ok">Your new key. Copy it now: it is shown only this once.</p><p class="key">{esc(new_key)}</p>'
                          '<p class="note">In the Job Apply extension: Settings, Access key. Any key made before stops working.</p>')
-        made = f'Your key was made {esc((user["key_created_at"] or "")[:16].replace("T", " "))} UTC.' if user['key_hash'] else 'You have no key yet.'
-        parts.append(f'''<h2>Key for the extension</h2><p>{made}</p><form method="post" action="/gateway/account/key">
+        if people.start_state(user) != 'done':
+            parts.append('<h2>Key for the extension</h2><p>Finish <a href="/gateway/start">Getting started</a> first.</p>')
+        else:
+            made = f'Your key was made {esc((user["key_created_at"] or "")[:16].replace("T", " "))} UTC.' if user['key_hash'] else 'You have no key yet.'
+            parts.append(f'''<h2>Key for the extension</h2><p>{made}</p><form method="post" action="/gateway/account/key">
 <input type="hidden" name="csrf" value="{esc(csrf)}"><button>{"Make a new key" if user["key_hash"] else "Make my key"}</button></form>''')
         rows = ''.join(f'<option value="{k}">{esc(v[0])}</option>' for k, v in UPLOADS.items())
         files = people.all('SELECT kind, file_name, size, uploaded_at FROM user_files WHERE user_id = ? AND replaced_at IS NULL ORDER BY kind', (user['id'],))
@@ -487,7 +705,7 @@ def account_page(people, user, csrf, message='', ok=False, new_key=None):
         parts.append(f'''<h2>AI use</h2><p>Wallet: {left}</p>
 <p>This month: {(bill["ai_calls"] if bill else 0):,} calls, {((bill["input_tokens"] + bill["output_tokens"]) if bill else 0):,} tokens,
 {dollars(bill["charge_usd"] if bill else 0)} charged. All time: {user["ai_tokens_used"]:,} tokens, {dollars(wallet["charged"])} charged.</p>''')
-    return page('Your account', ''.join(parts), nav_html(user, csrf))
+    return page('Your account', ''.join(parts), nav_html(user, csrf, people))
 
 
 def admin_page(people, me, csrf, message='', ok=False):
@@ -528,7 +746,140 @@ person's price, and their AI stops at $0. Price: what you charge per $1 of AI co
 <table><tr><th>Person</th><th>Last seen (UTC)</th><th>AI use (all time)</th><th>Wallet</th><th>Price per $1</th><th></th></tr>{"".join(people_rows)}</table>
 <h2>Billing</h2><table><tr><th>Month</th><th>Person</th><th>Calls</th><th>Tokens</th><th>Cost</th><th>To charge</th><th></th></tr>{bill_rows}</table>
 <h2>Recent sign-ins</h2><table><tr><th>When (UTC)</th><th>Who</th><th>Address</th><th>Result</th></tr>{signin_rows}</table>'''
-    return page('Admin', body, nav_html(me, csrf))
+    return page('Admin', body, nav_html(me, csrf, people))
+
+
+MESSAGE_TYPES = {'question': 'Question', 'issue': 'Issue', 'billing': 'Billing', 'feature': 'Feature request', 'other': 'Other'}
+QUESTION_KINDS = {'text': 'Short answer', 'long': 'A few sentences', 'choice': 'One choice', 'multi': 'Several choices', 'yes_no': 'Yes or no'}
+STYLE_QUESTION = re.compile(r'how to answer for you', re.I)
+
+
+def when(stamp):
+    return esc((stamp or '')[:16].replace('T', ' '))
+
+
+def question_field(q, answer):
+    """The input for one Getting started question, filled with the answer given so far."""
+    req = ' required' if q['required'] else ''
+    if q['kind'] == 'long':
+        return f'<textarea name="answer" rows="6" style="width:100%;font-size:16px"{req}>{esc(answer)}</textarea>'
+    if q['kind'] in ('choice', 'yes_no'):
+        options = q['options'] if q['kind'] == 'choice' else ['Yes', 'No']
+        return ''.join(f'<label style="display:flex;gap:.5em;align-items:center"><input type="radio" name="answer" value="{esc(o)}" style="width:auto;margin:0"'
+                       f'{" checked" if o == answer else ""}{req}>{esc(o)}</label>' for o in options)
+    if q['kind'] == 'multi':
+        chosen = set((answer or '').split('; '))
+        return ''.join(f'<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" name="answer" value="{esc(o)}" style="width:auto;margin:0"'
+                       f'{" checked" if o in chosen else ""}>{esc(o)}</label>' for o in q['options'])
+    return f'<input name="answer" value="{esc(answer)}"{req}>'
+
+
+def start_page(people, user, csrf, message='', ok=False, at=None, letter=None):
+    state = people.start_state(user)
+    questions = people.questions()
+    given = people.answers(user['id'])
+    nav = nav_html(user, csrf, people)
+    intro = '<p class="note">Before you start: a few questions, then your resume and cover letter. Your answers are saved as you go.</p>'
+    if state == 'done':
+        return page('Getting started', '<p class="ok">All done.</p><p><a href="/">Open your dashboard</a></p>', nav)
+    if questions and (at is not None or state == 'questions'):
+        index = at if at is not None else next((i for i, q in enumerate(questions) if not given.get(q['id'])), 0)
+        index = max(0, min(index, len(questions) - 1))
+        q = questions[index]
+        back = (f'<button name="go" value="{index - 1}" formnovalidate>Back</button> ' if index else '')
+        body = f'''{message_html(message, ok)}{intro}<p class="note">Question {index + 1} of {len(questions)}</p>
+<form method="post" action="/gateway/start/answer" style="max-width:36em"><input type="hidden" name="csrf" value="{esc(csrf)}">
+<input type="hidden" name="question" value="{q["id"]}"><h2 style="font-size:1.2em">{esc(q["question"])}</h2>
+{f'<p class="note">{esc(q["help"])}</p>' if q["help"] else ''}{question_field(q, given.get(q["id"], ""))}
+<p>{back}<button name="go" value="{index + 1}">{"Next" if index + 1 < len(questions) else "Save and continue"}</button></p></form>'''
+        return page('Getting started', body, nav)
+    has = lambda kind: people.has_file(user['id'], kind)
+    wallet = people.wallet(user['id'])
+    upload = lambda kind, note: f'''<form method="post" action="/gateway/start/upload" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{esc(csrf)}">
+<input type="hidden" name="kind" value="{kind}"><label>{esc(UPLOADS[kind][0])}{note}<input name="file" type="file" accept="{",".join(UPLOADS[kind][1])}" required></label>
+<button>Upload</button></form>'''
+    mark = lambda kind: '<span class="ok">uploaded</span>' if has(kind) else '<span class="err">not yet</span>'
+    write = (f'''<form method="post" action="/gateway/start/cover-letter"><input type="hidden" name="csrf" value="{esc(csrf)}">
+<button{" disabled" if not has("template") else ""}>Write my cover letter from my resume</button></form>
+<p class="note">Uses AI, charged to your wallet ({dollars(wallet["left"])} left).{" Upload your resume first." if not has("template") else ""}
+{" Your wallet is empty: upload your own cover letter, or <a href='/gateway/messages'>ask the admin</a> for credit." if wallet["left"] <= 0 else ""}</p>''')
+    letter_html = (f'<h3>Your cover letter</h3><div style="white-space:pre-wrap;border:1px solid #888;padding:.8em;max-width:40em">{esc(letter)}</div>'
+                   '<p class="note">Saved as your cover letter. Upload your own above to replace it.</p>' if letter else '')
+    back = f'<form method="get" action="/gateway/start"><input type="hidden" name="q" value="0"><button>Back to the questions</button></form>' if questions else ''
+    body = f'''{message_html(message, ok)}{intro}<h2>Your resume</h2><p>Resume (.docx): {mark("template")}. The app tailors this file for each job.</p>
+{upload("template", " (required)")}{upload("resume_pdf", " (optional)")}
+<h2>Your cover letter</h2><p>Cover letter: {mark("cover_letter")}.</p>{upload("cover_letter", " (or have one written below)")}{write}{letter_html}
+<h2>Finish</h2><form method="post" action="/gateway/start/finish"><input type="hidden" name="csrf" value="{esc(csrf)}"><button>Finish and open my dashboard</button></form>{back}'''
+    return page('Getting started', body, nav)
+
+
+def messages_page(people, user, csrf, message='', ok=False):
+    rows = people.conversation(user['id'], seen_by_admin=False)
+    thread = ''.join(f'''<div style="margin:.6em 0;padding:.6em .8em;border:1px solid #888;border-radius:8px;max-width:40em;{"margin-left:3em" if not m["from_admin"] else ""}">
+<div class="note">{"Admin" if m["from_admin"] else "You"} &middot; {esc(MESSAGE_TYPES.get(m["type"], m["type"]))} &middot; {when(m["at"])} UTC</div>
+<div style="white-space:pre-wrap">{esc(m["body"])}</div></div>''' for m in rows) or '<p class="note">No messages yet.</p>'
+    types = ''.join(f'<option value="{k}">{esc(v)}</option>' for k, v in MESSAGE_TYPES.items())
+    body = f'''{message_html(message, ok)}<p class="note">Your conversation with the admin. Answers show up here.</p>{thread}
+<form method="post" action="/gateway/messages/send" style="max-width:40em"><input type="hidden" name="csrf" value="{esc(csrf)}">
+<label>Type<select name="type">{types}</select></label><label>Message<textarea name="body" rows="5" style="width:100%;font-size:16px" required></textarea></label>
+<button>Send</button></form>'''
+    return page('Messages', body, nav_html(user, csrf, people))
+
+
+def admin_messages_page(people, me, csrf, person=None, kind='', status='', message='', ok=False):
+    hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    filters = (f'<form method="get" action="/gateway/admin/messages" class="row"><label>Type<select name="type"><option value="">All</option>'
+               + ''.join(f'<option value="{k}"{" selected" if k == kind else ""}>{esc(v)}</option>' for k, v in MESSAGE_TYPES.items())
+               + f'</select></label><label>Status<select name="status"><option value="">All</option><option value="open"{" selected" if status == "open" else ""}>Open</option>'
+               f'<option value="done"{" selected" if status == "done" else ""}>Done</option></select></label><button>Show</button></form>')
+    rows = ''.join(f'''<tr><td><a href="/gateway/admin/messages?person={esc(c["id"])}">{esc(c["name"])}</a><br><span class="note">{esc(c["email"])}</span></td>
+<td>{"<b>" + str(c["unread"]) + " new</b>" if c["unread"] else ""}</td><td>{esc(", ".join(MESSAGE_TYPES.get(t, t) for t in (c["types"] or "").split(",")))}</td>
+<td>{esc(c["status"])}</td><td>{when(c["last_at"])}</td><td>{"You: " if c["last_from_admin"] else ""}{esc((c["last"] or "")[:120])}</td></tr>'''
+                   for c in people.conversations(kind, status)) or '<tr><td colspan="6">No messages.</td></tr>'
+    detail = ''
+    if person:
+        who = people.by_id(person)
+        if not who:
+            raise ValueError('bad id')
+        thread = ''.join(f'''<div style="margin:.6em 0;padding:.6em .8em;border:1px solid #888;border-radius:8px;max-width:40em;{"margin-left:3em" if m["from_admin"] else ""}">
+<div class="note">{esc(m["sender_name"]) if not m["from_admin"] else "You"} &middot; {esc(MESSAGE_TYPES.get(m["type"], m["type"]))} &middot; {when(m["at"])} UTC</div>
+<div style="white-space:pre-wrap">{esc(m["body"])}</div></div>''' for m in people.conversation(person, seen_by_admin=True))
+        is_open = bool(people.one("SELECT 1 FROM messages WHERE user_id = ? AND status = 'open'", (person,)))
+        detail = f'''<h2>{esc(who["name"])}</h2>{thread or '<p class="note">No messages yet.</p>'}
+<form method="post" action="/gateway/admin/messages/reply" style="max-width:40em">{hidden}<input type="hidden" name="id" value="{esc(person)}">
+<label>Reply<textarea name="body" rows="4" style="width:100%;font-size:16px" required></textarea></label><button>Send reply</button></form>
+<form method="post" action="/gateway/admin/messages/status">{hidden}<input type="hidden" name="id" value="{esc(person)}">
+<button name="status" value="{"done" if is_open else "open"}">{"Mark done" if is_open else "Open again"}</button></form>'''
+    body = f'''{message_html(message, ok)}{filters}<table><tr><th>Person</th><th>Unread</th><th>Types</th><th>Status</th><th>Last (UTC)</th><th>Last message</th></tr>{rows}</table>{detail}'''
+    return page('Messages', body, nav_html(me, csrf, people))
+
+
+def admin_questions_page(people, me, csrf, message='', ok=False):
+    hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    questions = people.questions(published_only=False)
+    published = questions and all(q['published_at'] for q in questions)
+    state = (f'<p class="ok">Published {when(questions[0]["published_at"])} UTC: new people answer these. Edits apply at once.</p>' if published else
+             '<p class="err">Draft: nobody is asked these until you publish.</p>' if questions else
+             '<p class="note">No questions yet. Build them from your answer bank, or add them one by one.</p>')
+    kinds = lambda chosen: ''.join(f'<option value="{k}"{" selected" if k == chosen else ""}>{esc(v)}</option>' for k, v in QUESTION_KINDS.items())
+
+    def editor(q, n):
+        qid = q['id'] if q else 'new'
+        return f'''<form method="post" action="/gateway/admin/questions/save" style="border-top:1px solid #888;padding:.6em 0;max-width:46em">{hidden}
+<input type="hidden" name="id" value="{qid}"><b>{n}.</b><label>Question<input name="question" value="{esc(q["question"] if q else "")}" required></label>
+<label>Kind<select name="kind">{kinds(q["kind"] if q else "text")}</select></label>
+<label>Choices (one per line; for choice questions)<textarea name="options" rows="3" style="width:100%">{esc(chr(10).join(q["options"]) if q else "")}</textarea></label>
+<label>Help (optional)<input name="help" value="{esc(q["help"] if q else "")}"></label>
+<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" name="required" value="1" style="width:auto;margin:0"{" checked" if not q or q["required"] else ""}>Required</label>
+{f'<p class="note">Fills: {esc(", ".join(q["bank_ids"]) or "a new entry")}</p>' if q else ''}<button>{"Save" if q else "Add question"}</button>
+{f'<button formaction="/gateway/admin/questions/move" name="step" value="-1" formnovalidate>Up</button><button formaction="/gateway/admin/questions/move" name="step" value="1" formnovalidate>Down</button><button formaction="/gateway/admin/questions/delete" formnovalidate>Delete</button>' if q else ''}</form>'''
+    body = f'''{message_html(message, ok)}{state}
+<form method="post" action="/gateway/admin/questions/build">{hidden}<button>Build the questions from my answer bank</button></form>
+<p class="note">The AI (on your account) reads your whole answer bank and your answer style, merges questions that ask the same
+thing, and leaves out company-specific and work-history ones. It replaces this list as a draft. It can take a minute or two.</p>
+{f'<form method="post" action="/gateway/admin/questions/publish">{hidden}<button>Publish these {len(questions)} questions</button></form>' if questions and not published else ''}
+{"".join(editor(q, n) for n, q in enumerate(questions, start=1))}<h2>Add a question</h2>{editor(None, len(questions) + 1)}'''
+    return page('Getting started questions', body, nav_html(me, csrf, people))
 
 
 def cookie_of(header, name):
@@ -562,7 +913,8 @@ def load_gateway_secret(path):
 # ---------- the gateway ----------
 
 class Gateway:
-    def __init__(self, people, public_origin, secret, dashboard_port=4173, clock=time.time, backend_host='127.0.0.1', log=None):
+    def __init__(self, people, public_origin, secret, dashboard_port=4173, clock=time.time, backend_host='127.0.0.1', log=None, server_port=5070):
+        self.server_port = server_port
         self.people = people
         self.public_origin = public_origin.rstrip('/')
         self.secret = secret
@@ -639,6 +991,24 @@ class Gateway:
             self.people.session_active(s['row'], user['id'], ip)
         return user, s
 
+    def ask_server(self, path, user, timeout=300):
+        """The app's server does the AI work of Getting started for the signed-in person (docs/onboarding-and-messages.md).
+        Returns its JSON reply, or {'ok': False, 'message': ...} when it can't be reached."""
+        conn = http.client.HTTPConnection(self.backend_host, self.server_port, timeout=timeout)
+        try:
+            conn.request('POST', path, body=b'{}', headers={'Content-Type': 'application/json', 'Host': f'127.0.0.1:{self.server_port}',
+                                                            GATEWAY_HEADER: self.secret, USER_HEADER: user['id']})
+            res = conn.getresponse()
+            data = res.read()
+            try:
+                return json.loads(data)
+            except ValueError:
+                return {'ok': False, 'message': f'The app answered {res.status}.'}
+        except OSError:
+            return {'ok': False, 'message': 'Job Apply is not running on the server right now. Try again in a few minutes.'}
+        finally:
+            conn.close()
+
     def same_origin(self, headers):
         origin = headers.get('Origin')
         if origin:
@@ -688,7 +1058,10 @@ class Gateway:
                 return self.rfile.read(length) if length else b''
 
             def form(self):
-                return {k: v[0] for k, v in parse_qs(self.body().decode('utf-8', 'replace')).items()}
+                parsed = parse_qs(self.body().decode('utf-8', 'replace'))
+                form = {k: v[0] for k, v in parsed.items()}
+                form['answer_list'] = parsed.get('answer', [])
+                return form
 
             def handle_one_request(self):
                 self.status_sent = None
@@ -759,6 +1132,10 @@ class Gateway:
                         return self.reply(404, page('Not found', ''))
                     if user['status'] != 'approved':
                         return self.go('/gateway/account') if self.command == 'GET' else self.reply(403, page('Not approved yet', ''))
+                    if gw.people.start_state(user) != 'done':
+                        if self.command == 'GET' and 'text/html' in (self.headers.get('Accept') or ''):
+                            return self.go('/gateway/start')
+                        return self.reply(403, json.dumps({'error': 'Finish Getting started first.'}), 'application/json')
                     return self.proxy(user)
                 except ValueError as e:
                     return self.reply(413 if str(e) == 'too large' else 400, page('Not accepted', f'<p class="err">{esc(e)}</p>'))
@@ -812,7 +1189,7 @@ class Gateway:
                     return self.go('/gateway/login', [f'{SESSION_COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'])
                 if path == '/gateway/account':
                     return self.reply(200, account_page(people, user, session['csrf']))
-                if path == '/gateway/account/key' and unsafe_method(self) and user['status'] == 'approved':
+                if path == '/gateway/account/key' and unsafe_method(self) and user['status'] == 'approved' and people.start_state(user) == 'done':
                     key = people.new_key(user['id'], ip)
                     return self.reply(200, account_page(people, people.by_id(user['id']), session['csrf'], new_key=key))
                 if path == '/gateway/account/upload' and unsafe_method(self) and user['status'] == 'approved':
@@ -821,11 +1198,23 @@ class Gateway:
                     except ValueError as e:
                         return self.reply(400, account_page(people, user, session['csrf'], str(e)))
                     return self.reply(200, account_page(people, user, session['csrf'], note, ok=True))
+                if path.startswith('/gateway/start') and user['status'] == 'approved':
+                    return self.getting_started(path, user, session, form, upload, ip)
+                if path.startswith('/gateway/messages') and user['status'] == 'approved':
+                    if path == '/gateway/messages/send' and unsafe_method(self):
+                        try:
+                            people.send_message(user['id'], user, form.get('type'), form.get('body'), ip)
+                        except ValueError as e:
+                            return self.reply(400, messages_page(people, user, session['csrf'], str(e)))
+                        return self.reply(200, messages_page(people, user, session['csrf'], 'Sent.', ok=True))
+                    return self.reply(200, messages_page(people, user, session['csrf']))
                 if path.startswith('/gateway/admin'):
                     if user['role'] != 'admin' or user['status'] != 'approved':
                         return self.reply(404, page('Not found', ''))
                     if path == '/gateway/admin':
                         return self.reply(200, admin_page(people, user, session['csrf']))
+                    if path.startswith('/gateway/admin/messages') or path.startswith('/gateway/admin/questions'):
+                        return self.admin_extra(path, user, session, form, ip)
                     if not unsafe_method(self):
                         return self.reply(405, page('Not allowed', ''))
                     try:
@@ -856,6 +1245,95 @@ class Gateway:
                         return self.reply(400, admin_page(people, user, session['csrf'], str(e)))
                     return self.reply(200, admin_page(people, user, session['csrf'], note, ok=True))
                 return self.reply(404, page('Not found', ''))
+
+            def getting_started(self, path, user, session, form, upload, ip):
+                people, csrf = gw.people, session['csrf']
+                if people.start_state(user) == 'done' and path != '/gateway/start':
+                    return self.go('/')
+                people.begin(user['id'])
+                if not unsafe_method(self):
+                    query = parse_qs(urlsplit(self.path).query)
+                    at = query.get('q', [None])[0]
+                    return self.reply(200, start_page(people, user, csrf, at=int(at) if at and at.isdigit() else None))
+                try:
+                    if path == '/gateway/start/answer':
+                        go = form.get('go', '')
+                        q = None
+                        values = form.get('answer_list') or []
+                        try:
+                            q = people.save_answer(user, form.get('question'), values, ip)
+                        except ValueError as e:
+                            index = next((i for i, x in enumerate(people.questions()) if str(x['id']) == str(form.get('question'))), 0)
+                            back = go.isdigit() and int(go) < index
+                            if not back:
+                                return self.reply(400, start_page(people, user, csrf, str(e), at=index))
+                        index = int(go) if go.isdigit() else None
+                        if index is not None and index >= len(people.questions()):
+                            index = None  # past the last question: through the list
+                            people.write('UPDATE onboarding SET questions_done_at = COALESCE(questions_done_at, ?) WHERE user_id = ?',
+                                         (now_iso(gw.clock()), user['id']))
+                        return self.reply(200, start_page(people, user, csrf, at=index))
+                    if path == '/gateway/start/upload':
+                        if form.get('kind') not in ('template', 'resume_pdf', 'cover_letter'):
+                            raise ValueError('Choose what the file is.')
+                        note = people.save_upload(user, form.get('kind'), *(upload or ('', b'')), ip=ip)
+                        if form.get('kind') == 'cover_letter':
+                            people.write("UPDATE onboarding SET cover_letter_source = 'uploaded' WHERE user_id = ?", (user['id'],))
+                        return self.reply(200, start_page(people, user, csrf, note, ok=True))
+                    if path == '/gateway/start/cover-letter':
+                        reply = gw.ask_server('/onboarding/cover-letter', user)
+                        if not reply.get('ok'):
+                            raise ValueError(reply.get('message') or 'The cover letter could not be written.')
+                        people.note_generated_letter(user, ip)
+                        return self.reply(200, start_page(people, user, csrf, 'Your cover letter is written.', ok=True, letter=reply.get('text')))
+                    if path == '/gateway/start/finish':
+                        people.finish_start(user)
+                        return self.go('/')
+                except ValueError as e:
+                    return self.reply(400, start_page(people, user, csrf, str(e)))
+                return self.reply(404, page('Not found', ''))
+
+            def admin_extra(self, path, user, session, form, ip):
+                people, csrf = gw.people, session['csrf']
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                if path == '/gateway/admin/messages' and not unsafe_method(self):
+                    return self.reply(200, admin_messages_page(people, user, csrf, query.get('person'), query.get('type', ''), query.get('status', '')))
+                if path == '/gateway/admin/questions' and not unsafe_method(self):
+                    return self.reply(200, admin_questions_page(people, user, csrf))
+                if not unsafe_method(self):
+                    return self.reply(405, page('Not allowed', ''))
+                target = form.get('id', '')
+                try:
+                    if path == '/gateway/admin/messages/reply':
+                        people.send_message(target, user, 'other', form.get('body'), ip)
+                        return self.reply(200, admin_messages_page(people, user, csrf, target, message='Reply sent.', ok=True))
+                    if path == '/gateway/admin/messages/status':
+                        people.set_conversation_status(target, form.get('status'), user['id'], ip)
+                        return self.reply(200, admin_messages_page(people, user, csrf, target, message='Updated.', ok=True))
+                except ValueError as e:
+                    return self.reply(400, admin_messages_page(people, user, csrf, message=str(e)))
+                try:
+                    if path == '/gateway/admin/questions/build':
+                        reply = gw.ask_server('/onboarding/build-questions', user)
+                        if not reply.get('ok'):
+                            raise ValueError(reply.get('message') or 'The questions could not be built.')
+                        note = f'Built {reply.get("count")} questions as a draft. Check them, then publish.'
+                    elif path == '/gateway/admin/questions/save':
+                        people.edit_question(target, form, user['id'], ip)
+                        note = 'Saved.'
+                    elif path == '/gateway/admin/questions/move':
+                        people.move_question(target, -1 if form.get('step') == '-1' else 1, user['id'], ip)
+                        note = 'Moved.'
+                    elif path == '/gateway/admin/questions/delete':
+                        people.delete_question(target, user['id'], ip)
+                        note = 'Deleted.'
+                    elif path == '/gateway/admin/questions/publish':
+                        note = f'Published {people.publish_questions(user["id"], ip)} questions.'
+                    else:
+                        return self.reply(404, page('Not found', ''))
+                except (ValueError, TypeError) as e:
+                    return self.reply(400, admin_questions_page(people, user, csrf, str(e)))
+                return self.reply(200, admin_questions_page(people, user, csrf, note, ok=True))
 
             def proxy(self, user):
                 data = self.body()
@@ -977,11 +1455,12 @@ def app_config():
         config = json.load(f)
     db = config.get('db_path') or 'data/jobs.db'
     db = db if os.path.isabs(db) else os.path.join(ROOT, db)
-    return path, db, int((config.get('ports') or {}).get('dashboard') or 4173)
+    ports = config.get('ports') or {}
+    return path, db, int(ports.get('dashboard') or 4173), int(ports.get('server') or 5070)
 
 
 def main(argv=None):
-    config_path, default_db, default_port = app_config()
+    config_path, default_db, default_port, server_port = app_config()
     parser = argparse.ArgumentParser(description='The sign-in front door for Job Apply.')
     parser.add_argument('--db', default=default_db, help='the app database (default: %(default)s)')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -999,7 +1478,7 @@ def main(argv=None):
         if not urlsplit(args.public_origin).scheme == 'https':
             raise SystemExit('--public-origin must be an https:// address.')
         secret = load_gateway_secret(os.path.join(os.path.dirname(os.path.abspath(config_path)), 'gateway-secret'))
-        return serve(Gateway(people, args.public_origin, secret, args.dashboard_port), listen_address(args.listen))
+        return serve(Gateway(people, args.public_origin, secret, args.dashboard_port, server_port=server_port), listen_address(args.listen))
     if args.command == 'list':
         for u in people.all('SELECT name, email, role, status, last_seen_at FROM users ORDER BY role, name'):
             print(f'{u["name"]} <{u["email"]}>: {u["role"]}, {u["status"]}, last seen {u["last_seen_at"] or "never"}')

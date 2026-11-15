@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS user_devices (
 CREATE TABLE IF NOT EXISTS user_files (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id TEXT NOT NULL REFERENCES users (id),
-  kind TEXT NOT NULL CHECK (kind IN ('template', 'resume_pdf', 'experience', 'answer_style', 'answer_bank')),
+  kind TEXT NOT NULL CHECK (kind IN ('template', 'resume_pdf', 'experience', 'answer_style', 'answer_bank', 'cover_letter')),
   file_name TEXT NOT NULL,
   size INTEGER NOT NULL,
   sha256 TEXT NOT NULL,
@@ -196,3 +196,48 @@ CREATE TABLE IF NOT EXISTS wallet_credits (
   note TEXT
 );
 CREATE INDEX IF NOT EXISTS wallet_credits_user ON wallet_credits (user_id);
+
+-- Getting started (docs/onboarding-and-messages.md). The question list is shared and made by the admin (built by the AI
+-- from the admin's answer bank, then edited); nothing is asked until it is published.
+CREATE TABLE IF NOT EXISTS onboarding_questions (
+  id INTEGER PRIMARY KEY,
+  position INTEGER NOT NULL,
+  question TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'text',         -- text | long | choice | multi | yes_no
+  options TEXT NOT NULL DEFAULT '[]',        -- JSON list, for choice and multi
+  bank_ids TEXT NOT NULL DEFAULT '[]',       -- JSON list: the answer bank ids one answer fills
+  required INTEGER NOT NULL DEFAULT 1,
+  help TEXT,
+  published_at TEXT                          -- null: a draft only the admin sees
+);
+
+-- One row per person going through Getting started.
+CREATE TABLE IF NOT EXISTS onboarding (
+  user_id TEXT PRIMARY KEY REFERENCES users (id),
+  started_at TEXT NOT NULL,
+  questions_done_at TEXT,
+  cover_letter_source TEXT,                  -- uploaded | generated
+  completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS onboarding_answers (
+  user_id TEXT NOT NULL REFERENCES users (id),
+  question_id INTEGER NOT NULL,
+  answer TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (user_id, question_id)
+);
+
+-- Each person's conversation with the admin. user_id is whose conversation it is; from_admin says who wrote it.
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users (id),
+  sender_id TEXT NOT NULL REFERENCES users (id),
+  from_admin INTEGER NOT NULL DEFAULT 0,
+  type TEXT NOT NULL DEFAULT 'other',        -- question | issue | billing | feature | other
+  body TEXT NOT NULL,
+  at TEXT NOT NULL,
+  read_at TEXT,                              -- when the other side saw it
+  status TEXT NOT NULL DEFAULT 'open'        -- open | done (the admin marks a conversation done)
+);
+CREATE INDEX IF NOT EXISTS messages_user ON messages (user_id, id);

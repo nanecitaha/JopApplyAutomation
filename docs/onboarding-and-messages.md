@@ -1,6 +1,6 @@
 # Getting started questions, resume and cover letter, and messages to the admin
 
-Status: design, waiting for the owner's approval. Builds on docs/multi-user.md.
+Status: built (approved 2026-11-15). Builds on docs/multi-user.md.
 
 ## What changes for a new person
 
