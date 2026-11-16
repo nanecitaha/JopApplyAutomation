@@ -1249,6 +1249,48 @@ class GettingStarted(Base):
         charged = self.conn.execute("SELECT COUNT(*) FROM ai_usage WHERE user_id = ? AND purpose = 'onboarding_prefill'", (OTHER,)).fetchone()[0]
         self.assertEqual(charged, 1)
 
+    def test_the_last_step_is_set_up_from_resume_and_answers_and_searches_are_built_here(self):
+        from docx import Document
+        private = os.path.join(TMP, 'users', OTHER, 'private')
+        os.makedirs(private, exist_ok=True)
+        resume = Document()
+        resume.add_paragraph('Other Person. Backend Engineer at Acme since 2020. B.S. CS, State U, 2018.')
+        resume.save(os.path.join(private, 'Template.docx'))
+        for bank_id, answer in (('qmvzwxwtu5m9b', 'No'), ('qmvzwajjiewzr', 'Yes'), ('location', 'Austin, TX')):
+            self.conn.execute("INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, 'q', ?, '{}', 'x')", (OTHER, bank_id, answer))
+        self.conn.commit()
+        # No credit: what follows from the answers is still made, and the reason kept.
+        r = self.via_gateway('/onboarding/setup', OTHER).get_json()
+        self.assertEqual((r['ok'], r['ai']), (True, False))
+        data = json.loads(self.conn.execute('SELECT data FROM onboarding_setup WHERE user_id = ?', (OTHER,)).fetchone()[0])
+        self.assertEqual((data['skip_citizen_required'], data['skip_clearance_required'], data['home_location'], data['file_name']),
+                         (True, False, 'Austin, TX', 'Other_Person_Resume.docx'))
+        self.assertEqual((data['standard_answers'], data['searches'], data['experience']), ('', [], None))
+        # With credit: the AI's part, cleaned; the search addresses are built here from its keywords.
+        self.conn.execute("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 5, 'x', ?)", (OTHER, ADMIN))
+        self.conn.commit()
+        reply_json = {'standard_answers': 'Target salary: 120,000\nSponsorship: not needed.', 'title_include': ['Backend Engineer', 'backend engineer', 'Software Engineer'],
+                      'title_exclude': ['Intern'], 'searches': [{'keywords': 'Backend Engineer', 'remote': True}, {'keywords': 'Software Engineer', 'remote': False},
+                                                                {'keywords': ' ', 'remote': True}],
+                      'jobs': [{'title': 'Backend Engineer', 'company': 'Acme', 'location': 'Austin, TX', 'from': '01/2020', 'to': '', 'current': True, 'description': 'APIs'},
+                               {'title': '', 'company': 'Nameless', 'location': '', 'from': '', 'to': '', 'current': False, 'description': ''}],
+                      'education': [{'school': 'State U', 'degree': 'B.S.', 'field': 'CS', 'from': '2014', 'to': '2018'}], 'skills': ['Python', 'python', 'AWS']}
+        client = fake_client(reply(json.dumps(reply_json)))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = self.via_gateway('/onboarding/setup', OTHER).get_json()
+        self.assertEqual((r['ok'], r['ai']), (True, True))
+        data = json.loads(self.conn.execute('SELECT data FROM onboarding_setup WHERE user_id = ?', (OTHER,)).fetchone()[0])
+        self.assertEqual(data['title_include'], ['backend engineer', 'software engineer'])
+        urls = [s['url'] for s in data['searches']]
+        self.assertTrue(all(u.startswith(('https://www.linkedin.com/jobs/search/?', 'https://my.greenhouse.io/jobs/search?')) for u in urls), urls)
+        self.assertIn('https://www.linkedin.com/jobs/search/?keywords=Backend+Engineer&f_TPR=r604800&location=United+States&f_WT=2', urls)
+        self.assertIn('https://www.linkedin.com/jobs/search/?keywords=Software+Engineer&f_TPR=r604800&location=Austin%2C+TX&distance=25', urls)
+        self.assertEqual(len(urls), 4)
+        self.assertEqual([j['company'] for j in data['experience']['jobs']], ['Acme'])  # one without a title dropped
+        self.assertTrue(data['experience']['jobs'][0]['current'])
+        self.assertEqual(data['experience']['skills'], ['python', 'aws'])
+        self.assertIn('Target salary: 120,000', data['standard_answers'])
+
     def test_smart_filler_through_the_gateway_needs_the_key_and_the_gateway_to_name_the_same_person(self):
         """docs/phase-2-extension.md, section 3: the gateway sends the key on, with its secret and the person's id."""
         def call(key, person, secret=None, forwarded='198.51.100.77'):

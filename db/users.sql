@@ -267,6 +267,18 @@ CREATE TABLE IF NOT EXISTS onboarding_drafts (
 );
 CREATE INDEX IF NOT EXISTS onboarding_drafts_user ON onboarding_drafts (user_id, status);
 
+-- The last step of Getting started: what the AI set up from the resume and answers (standard answers, job titles,
+-- saved searches, work history) and what follows from the answers (skip boxes, home location, resume file name),
+-- waiting for the person to check. data is JSON. Nothing is applied until they confirm.
+CREATE TABLE IF NOT EXISTS onboarding_setup (
+  user_id TEXT PRIMARY KEY REFERENCES users (id),
+  data TEXT NOT NULL,
+  note TEXT,                                 -- why the AI part is missing (no credit), shown to them
+  made_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',      -- draft | applied
+  decided_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS onboarding_answers (
   user_id TEXT NOT NULL REFERENCES users (id),
   question_id INTEGER NOT NULL,

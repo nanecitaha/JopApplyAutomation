@@ -380,7 +380,7 @@ class People:
         new required questions were published goes through the steps they're missing before the dashboard again."""
         if user['role'] == 'admin':
             return 'done'
-        row = self.one('SELECT completed_at, questions_done_at, prefilled_at FROM onboarding WHERE user_id = ?', (user['id'],))
+        row = self.one('SELECT completed_at, questions_done_at, prefilled_at, setup_at FROM onboarding WHERE user_id = ?', (user['id'],))
         if not self.has_file(user['id'], 'template') or not self.has_file(user['id'], 'cover_letter'):
             return 'files'
         given = self.answers(user['id'])
@@ -392,7 +392,66 @@ class People:
         # Required ones must be answered; optional ones are still shown once, until they've been through the list.
         if any(q['required'] for q in open_) or (open_ and not (row and row['questions_done_at'])):
             return 'questions'
+        # Last: their job search set up from their resume and answers, checked once (also by people who finished before).
+        if not (row and row['setup_at']):
+            return 'setup'
         return 'done'
+
+    # ----- the last step: set up their job search from resume and answers -----
+
+    def setup_draft(self, user_id):
+        row = self.one("SELECT data, note FROM onboarding_setup WHERE user_id = ? AND status = 'draft'", (user_id,))
+        return {**json.loads(row['data']), 'note': row['note']} if row else None
+
+    def settings_of(self, user_id):
+        return {r['key']: json.loads(r['value']) for r in self.all('SELECT key, value FROM settings WHERE user_id = ?', (user_id,))}
+
+    def set_setting(self, user_id, key, value):
+        self.write('INSERT INTO settings (user_id, key, value) VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value',
+                   (user_id, key, json.dumps(value)))
+
+    def apply_setup(self, user, form, ip=None):
+        """What they confirmed on the "I set these up for you" page: settings, saved searches and their work history file.
+        A work history file they already have is never replaced. Returns what was saved, in words."""
+        draft = self.setup_draft(user['id'])
+        if not draft:
+            raise ValueError('There is nothing to set up any more. Reload the page.')
+        uid, done = user['id'], []
+        terms = lambda v: [t for t in dict.fromkeys(' '.join(x.split()).lower() for x in str(v or '').split(',')) if t][:20]
+        if form.get('keep_standard'):
+            self.set_setting(uid, 'standard_answers', str(form.get('standard_answers') or '').strip()[:5000])
+            done.append('standard answers')
+        self.set_setting(uid, 'title_include', terms(form.get('title_include')))
+        self.set_setting(uid, 'title_exclude', terms(form.get('title_exclude')))
+        self.set_setting(uid, 'skip_citizen_required', bool(form.get('skip_citizen_required')))
+        self.set_setting(uid, 'skip_clearance_required', bool(form.get('skip_clearance_required')))
+        self.set_setting(uid, 'home_location', ' '.join(str(form.get('home_location') or '').split())[:120])
+        file_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(form.get('file_name') or '').strip())[:80]
+        if file_name:
+            self.set_setting(uid, 'file_name', file_name if file_name.lower().endswith('.docx') else file_name + '.docx')
+        done.append('job titles and filters')
+        stamp = now_iso(self.clock())
+        kept = 0
+        for n, s in enumerate(draft.get('searches') or []):
+            if form.get(f'search_{n}'):
+                kept += self.write('INSERT OR IGNORE INTO saved_searches (user_id, label, url, max_jobs, created_at) VALUES (?, ?, ?, 50, ?)',
+                                   (uid, s['label'][:120], s['url'], stamp)).rowcount
+        if kept:
+            done.append(f'{kept} saved search{"" if kept == 1 else "es"}')
+        if form.get('keep_experience') and draft.get('experience') and not self.has_file(uid, 'experience'):
+            self.save_upload(user, 'experience', 'experience.json', json.dumps(draft['experience'], indent=2, ensure_ascii=False).encode(), ip=ip)
+            done.append('your work history')
+        self.write("UPDATE onboarding_setup SET status = 'applied', decided_at = ? WHERE user_id = ?", (stamp, uid))
+        self.begin(uid)
+        self.write('UPDATE onboarding SET setup_at = ? WHERE user_id = ?', (stamp, uid))
+        self.activity(uid, 'getting_started.setup', detail={'saved': done}, ip=ip)
+        return done
+
+    def skip_setup(self, user_id):
+        self.begin(user_id)
+        stamp = now_iso(self.clock())
+        self.write("UPDATE onboarding_setup SET status = 'skipped', decided_at = ? WHERE user_id = ? AND status = 'draft'", (stamp, user_id))
+        self.write('UPDATE onboarding SET setup_at = ? WHERE user_id = ? AND setup_at IS NULL', (stamp, user_id))
 
     def complete_if_ready(self, user):
         """Marks Getting started done when nothing is left. True when it was finished just now (the first time)."""
@@ -1143,6 +1202,16 @@ It takes about half a minute and uses a little AI credit ({dollars(wallet["left"
         return page('Getting started', body, nav)
     if state == 'review' and at is None:
         return page('Getting started', review_html(people.drafts(user['id']), hidden, message, ok), nav)
+    if state == 'setup' and at is None:
+        draft = people.setup_draft(user['id'])
+        if draft:
+            return page('Getting started', setup_html(draft, people.settings_of(user['id']), people.has_file(user['id'], 'experience'), hidden, message, ok), nav)
+        body = f'''{message_html(message, ok)}<h2>One last step: your job search</h2>
+<p>From your resume and answers I can set up your standard answers, the job titles you apply to, a few saved searches and
+your work history, for you to check. It takes about half a minute and uses a little AI credit.</p>
+<form method="post" action="/gateway/start/run-setup">{hidden}<button>Set up my job search</button></form>
+<form method="post" action="/gateway/start/setup-skip">{hidden}<button>Skip: I'll set it up on the dashboard</button></form>'''
+        return page('Getting started', body, nav)
     if questions and (at is not None or state == 'questions'):
         skipped = bool(people.one('SELECT 1 FROM onboarding WHERE user_id = ? AND questions_done_at IS NOT NULL', (user['id'],)))
         index = at if at is not None else next((i for i, q in enumerate(questions) if not given.get(q['id']) and (q['required'] or not skipped)), 0)
@@ -1172,6 +1241,52 @@ It takes about half a minute and uses a little AI credit ({dollars(wallet["left"
 {field("template", " (required; the app tailors it for each job)", True)}{field("resume_pdf", " (optional)")}{field("cover_letter", " (optional)")}{letter_note}
 <p><button>Save and continue</button></p><p class="note">Next, I read your resume (about half a minute).</p></form>{letter_html}'''
     return page('Getting started', body, nav)
+
+
+def setup_html(draft, current, has_experience, hidden, message='', ok=False):
+    """The "I set these up for you" page: everything editable, each part with its own keep box. What they already set
+    themselves is shown instead of the suggestion, so saving never overwrites it."""
+    pick = lambda key: current[key] if current.get(key) not in (None, '', [], False) else draft.get(key)
+    mine = lambda key: ' <span class="note">(yours, kept)</span>' if current.get(key) not in (None, '', [], False) else ''
+    check = lambda name, on, label: (f'<label style="display:flex;gap:.5em;align-items:center"><input type="checkbox" name="{name}" value="1" '
+                                     f'style="width:auto;margin:0"{" checked" if on else ""}>{label}</label>')
+    standard = pick('standard_answers') or ''
+    note = (f'<p class="err">I couldn\'t use the AI this time ({esc(draft["note"])}), so only what follows from your answers is filled. '
+            'You can add the rest later on your dashboard.</p>') if draft.get('note') else ''
+    searches = ''.join(check(f'search_{n}', True, f'{esc(s["label"])} <a href="{esc(s["url"])}" target="_blank" rel="noopener">open</a>')
+                       for n, s in enumerate(draft.get('searches') or [])) or '<p class="note">No searches suggested.</p>'
+    exp = draft.get('experience')
+    if has_experience:
+        work = '<p class="note">You already have a work history file: it stays as it is.</p>'
+    elif exp:
+        jobs = ''.join(f'<li>{esc(j["title"])}, {esc(j["company"])} ({esc(j.get("from") or "?")} to {"now" if j.get("current") else esc(j.get("to") or "?")})</li>'
+                       for j in exp.get('jobs') or [])
+        schools = ''.join(f'<li>{esc(e["degree"])} {esc(e["field"])}, {esc(e["school"])} {esc(e.get("to") or "")}</li>' for e in exp.get('education') or [])
+        skills = esc(', '.join(exp.get('skills') or []))
+        work = (f'<ul>{jobs}{schools}</ul>' + (f'<p class="note">Skills: {skills}</p>' if skills else '') +
+                check('keep_experience', True, 'Keep this work history (for the job and school boxes on Workday forms)'))
+    else:
+        work = '<p class="note">No work history found in your resume.</p>'
+    return f'''{message_html(message, ok)}<h2>I set these up for you from your resume and answers. Please check them.</h2>
+{note}<p class="note">Change anything you like; untick what you don't want. Nothing is saved until you press the button. You can
+change all of it later on your dashboard.</p>
+<form method="post" action="/gateway/start/setup" style="max-width:44em">{hidden}
+<h3>Standard answers{mine("standard_answers")}</h3><p class="note">Your positions on pay, work authorization and work
+questions: the AI uses them for similar questions on applications.</p>
+<textarea name="standard_answers" rows="9" style="width:100%;font-size:15px">{esc(standard)}</textarea>
+{check('keep_standard', bool(standard), 'Keep these standard answers')}
+<h3>Which jobs</h3>
+<label>Job titles to apply to (comma separated){mine("title_include")}<input name="title_include" value="{esc(", ".join(pick("title_include") or []))}"></label>
+<label>Titles to skip{mine("title_exclude")}<input name="title_exclude" value="{esc(", ".join(pick("title_exclude") or []))}"></label>
+{check('skip_citizen_required', bool(pick('skip_citizen_required')), 'Skip jobs that require U.S. citizenship')}
+{check('skip_clearance_required', bool(pick('skip_clearance_required')), 'Skip jobs that require a security clearance')}
+<h3>Your resume</h3>
+<label>Where you live (goes on your tailored resume){mine("home_location")}<input name="home_location" value="{esc(pick("home_location") or "")}"></label>
+<label>Resume file name companies see{mine("file_name")}<input name="file_name" value="{esc(pick("file_name") or "")}"></label>
+<h3>Saved searches</h3><p class="note">Smart Filler runs these when you press Find jobs. Nothing runs now.</p>{searches}
+<h3>Your work history</h3>{work}
+<p><button>Save and continue</button></p></form>
+<form method="post" action="/gateway/start/setup-skip">{hidden}<button>Skip all of this</button></form>'''
 
 
 def review_html(drafts, hidden, message='', ok=False):
@@ -1859,7 +1974,21 @@ class Gateway:
                                          (now_iso(gw.clock()), user['id']))
                         if people.complete_if_ready(user):
                             return self.go('/gateway/extension?welcome=1')
+                        if people.start_state(user) == 'setup' and index is None:
+                            return self.run_setup(user, csrf)
                         return self.reply(200, start_page(people, user, csrf, at=index))
+                    if path == '/gateway/start/run-setup':
+                        return self.run_setup(user, csrf)
+                    if path == '/gateway/start/setup':
+                        saved = people.apply_setup(user, form, ip)
+                        if people.complete_if_ready(user):
+                            return self.go('/gateway/extension?welcome=1')
+                        return self.reply(200, start_page(people, user, csrf, 'Saved: ' + ', '.join(saved) + '.', ok=True))
+                    if path == '/gateway/start/setup-skip':
+                        people.skip_setup(user['id'])
+                        if people.complete_if_ready(user):
+                            return self.go('/gateway/extension?welcome=1')
+                        return self.go('/gateway/start')
                     if path == '/gateway/start/read-resume':
                         return self.read_resume(user, csrf)
                     if path == '/gateway/start/skip-resume':
@@ -1869,6 +1998,8 @@ class Gateway:
                         kept = people.save_review(user, form, ip)
                         if people.complete_if_ready(user):
                             return self.go('/gateway/extension?welcome=1')
+                        if people.start_state(user) == 'setup':
+                            return self.run_setup(user, csrf)
                         return self.reply(200, start_page(people, user, csrf, f'Saved {kept} answer{"" if kept == 1 else "s"} from your resume. '
                                                                         'Now the questions your resume doesn\'t answer.', ok=True))
                     if path == '/gateway/start/upload':
@@ -1902,6 +2033,8 @@ class Gateway:
                         # Next: the AI reads the resume and answers what it can, for them to check.
                         if people.start_state(user) == 'resume':
                             return self.read_resume(user, csrf)
+                        if people.start_state(user) == 'setup':
+                            return self.run_setup(user, csrf)
                         if people.complete_if_ready(user):
                             # Then Smart Filler, which runs their searches and fills applications (nothing runs without it).
                             return self.go('/gateway/extension?welcome=1')
@@ -1909,6 +2042,15 @@ class Gateway:
                 except ValueError as e:
                     return self.reply(400, start_page(people, user, csrf, str(e)))
                 return self.reply(404, page('Not found', ''))
+
+            def run_setup(self, user, csrf):
+                """The server sets up their job search from resume and answers (onboarding.setup_from_resume); they check it
+                next. When the server can't be reached, they can skip it and set things up on the dashboard."""
+                reply = gw.ask_server('/onboarding/setup', user)
+                if reply.get('ok') or gw.people.setup_draft(user['id']):
+                    return self.go('/gateway/start')
+                return self.reply(200, start_page(gw.people, user, csrf, f'I couldn\'t set up your job search this time '
+                                                                         f'({reply.get("message") or "no answer"}).'))
 
             def read_resume(self, user, csrf):
                 """The AI reads their resume and drafts answers for them to check. When it can't (no AI credit, an

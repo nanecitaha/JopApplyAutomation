@@ -168,7 +168,7 @@ class Base(unittest.TestCase):
 
     def finish_start(self, user_id):
         self.with_files(user_id)
-        self.people.write("INSERT INTO onboarding (user_id, started_at, completed_at) VALUES (?, 'x', 'x')", (user_id,))
+        self.people.write("INSERT INTO onboarding (user_id, started_at, completed_at, setup_at) VALUES (?, 'x', 'x', 'x')", (user_id,))
 
     def first_sign_in(self, browser, email):
         """Email and password are all it takes: straight to the dashboard (or the Account page while waiting)."""
@@ -850,6 +850,63 @@ class GettingStartedAndMessages(Base):
         self.assertEqual(headers.get('Location'), '/gateway/start')
         self.assertIn('Question 1 of 50', other.get('/gateway/start')[1])
 
+    def setup_draft(self, user_id, **data):
+        """What the server's setup leaves (onboarding.setup_from_resume), made here: the stand-in server can't."""
+        base = {'skip_citizen_required': True, 'skip_clearance_required': True, 'home_location': 'Austin, TX', 'file_name': 'New_Person_Resume.docx',
+                'standard_answers': 'Target salary: 120,000\nSponsorship: I don\'t need it.', 'title_include': ['software engineer', 'backend engineer'],
+                'title_exclude': ['intern', 'director'], 'searches': [
+                    {'label': 'backend engineer, remote (LinkedIn)', 'url': 'https://www.linkedin.com/jobs/search/?keywords=backend+engineer&f_WT=2'},
+                    {'label': 'backend engineer, United States (Greenhouse)', 'url': 'https://my.greenhouse.io/jobs/search?query=backend+engineer'}],
+                'experience': {'jobs': [{'title': 'Engineer', 'company': 'Acme', 'location': 'Austin, TX', 'from': '01/2020', 'current': True, 'description': 'Built things'}],
+                               'education': [{'school': 'State U', 'degree': 'B.S.', 'field': 'CS', 'from': '2014', 'to': '2018'}], 'skills': ['python']}}
+        base.update(data)
+        self.people.write("INSERT INTO onboarding_setup (user_id, data, note, made_at) VALUES (?, ?, ?, 'x')", (user_id, json.dumps(base), base.pop('note', None)))
+
+    def test_the_last_step_sets_up_the_job_search_and_never_overwrites_what_they_set(self):
+        b, user = self.newcomer()
+        self.with_files(user['id'])
+        self.people.write("INSERT INTO onboarding (user_id, started_at, prefilled_at) VALUES (?, 'x', 'x')", (user['id'],))
+        self.people.set_setting(user['id'], 'title_exclude', ['manager'])  # their own: kept
+        self.setup_draft(user['id'])
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 403)  # not done yet
+        text = b.get('/gateway/start')[1]
+        self.assertIn('I set these up for you from your resume and answers', text)
+        self.assertIn('Target salary: 120,000', text)
+        self.assertIn('value="manager"', text)                   # theirs shown, not the suggestion
+        self.assertIn('(yours, kept)', text)
+        form = {'csrf': b.csrf('/gateway/start'), 'keep_standard': '1', 'standard_answers': 'Target salary: 130,000',
+                'title_include': 'software engineer, Backend Engineer', 'title_exclude': 'manager', 'skip_citizen_required': '1',
+                'home_location': 'Austin, TX', 'file_name': 'New Person Resume', 'search_0': '1', 'keep_experience': '1'}
+        status, _, headers = b.post('/gateway/start/setup', form)
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/extension?welcome=1'))
+        s = self.people.settings_of(user['id'])
+        self.assertEqual((s['standard_answers'], s['title_include'], s['title_exclude']), ('Target salary: 130,000', ['software engineer', 'backend engineer'], ['manager']))
+        self.assertEqual((s['skip_citizen_required'], s['skip_clearance_required'], s['home_location'], s['file_name']),
+                         (True, False, 'Austin, TX', 'New_Person_Resume.docx'))
+        searches = self.people.all('SELECT label, max_jobs FROM saved_searches WHERE user_id = ?', (user['id'],))
+        self.assertEqual([tuple(r) for r in searches], [('backend engineer, remote (LinkedIn)', 50)])  # only the one kept
+        path = os.path.join(self.dir, 'users', user['id'], 'private', 'experience.json')
+        self.assertEqual(json.load(open(path, encoding='utf-8'))['jobs'][0]['company'], 'Acme')
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 200)  # done
+
+    def test_someone_who_finished_before_gets_the_last_step_once_and_can_skip_it(self):
+        b, user = self.newcomer()
+        self.with_files(user['id'])
+        self.people.write("INSERT INTO onboarding (user_id, started_at, completed_at, prefilled_at) VALUES (?, 'x', 'x', 'x')", (user['id'],))
+        self.assertIn('One last step: your job search', b.get('/gateway/start')[1])
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 403)
+        # The setup runs on the server; the stand-in makes no draft and the page stays usable.
+        self.dashboard.onboarding = {'ok': True, 'ai': False, 'note': 'Your AI credit is used up.'}
+        self.assertEqual(b.post('/gateway/start/run-setup', {'csrf': b.csrf('/gateway/start')})[2].get('Location'), '/gateway/start')
+        self.setup_draft(user['id'], note='Your AI credit is used up.', standard_answers='', searches=[], experience=None)
+        text = b.get('/gateway/start')[1]
+        self.assertIn('the AI this time (Your AI credit is used up.)', text)
+        self.assertIn('No searches suggested', text)
+        status, _, headers = b.post('/gateway/start/setup-skip', {'csrf': b.csrf('/gateway/start')})
+        self.assertEqual(headers.get('Location'), '/gateway/start')  # they had finished before: no welcome page again
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 200)
+        self.assertEqual(self.people.settings_of(user['id']), {})  # skipping saves nothing
+
     def test_the_command_line_loads_the_same_50(self):
         self.assertEqual(self.people.load_standard_questions(), 50)
         self.assertEqual(self.people.load_standard_questions(), 50)  # again: replaced, not added
@@ -883,7 +940,8 @@ class GettingStartedAndMessages(Base):
         self.assertIn('Question 1 of 3', self.answer(b, q2, [], 0)[1])  # Back works without an answer
         self.answer(b, q2, ['Day', 'Night'], 2)
         status, _, headers = self.answer(b, q3, ['Keep it short.'], 3)
-        self.assertEqual(headers.get('Location'), '/gateway/extension?welcome=1')  # files were in: done, on to Smart Filler
+        self.assertEqual(headers.get('Location'), '/gateway/start')  # files were in: on to the last step (setup)
+        self.assertIn('/onboarding/setup', [s['path'] for s in self.dashboard.seen])
         bank = {r['id']: (r['answer'], json.loads(r['data'])) for r in self.people.all('SELECT id, answer, data FROM answer_bank WHERE user_id = ?', (user['id'],))}
         self.assertEqual(bank['veteran'][0], "I don't wish to answer")
         self.assertEqual(bank['veteran'][1]['aliases'], ['veteran status'])  # matching hints from the admin's entry
@@ -919,6 +977,8 @@ class GettingStartedAndMessages(Base):
         # With credit, Save writes the letter from the resume and opens the Smart Filler page: the last step.
         self.dashboard.onboarding = {'ok': True, 'text': 'Dear Hiring Manager, hi'}
         status, _, headers = self.finish_with(b, {})
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/start'))  # no questions here: the last step
+        status, _, headers = b.post('/gateway/start/setup-skip', {'csrf': b.csrf('/gateway/start')})
         self.assertEqual((status, headers.get('Location')), (303, '/gateway/extension?welcome=1'))
         page_text = b.get('/gateway/extension?welcome=1')[1]
         self.assertIn('Getting started is done', page_text)
@@ -936,7 +996,7 @@ class GettingStartedAndMessages(Base):
         b, user = self.newcomer()
         status, _, headers = self.finish_with(b, {'template': ('Resume.docx', b'PK\x03\x04 resume'), 'resume_pdf': ('Resume.pdf', b'%PDF-1.4 x'),
                                                   'cover_letter': ('Letter.docx', b'PK\x03\x04 letter')})
-        self.assertEqual((status, headers.get('Location')), (303, '/gateway/extension?welcome=1'))
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/start'))
         self.assertTrue(all(self.people.has_file(user['id'], k) for k in ('template', 'resume_pdf', 'cover_letter')))
         self.assertEqual(self.people.one('SELECT cover_letter_source FROM onboarding WHERE user_id = ?', (user['id'],))[0], 'uploaded')
         self.assertEqual([s for s in self.dashboard.seen if s['path'] == '/onboarding/cover-letter'], [])
@@ -970,7 +1030,7 @@ class GettingStartedAndMessages(Base):
         self.assertIn('Draft: nobody is asked', a.get('/gateway/admin/questions')[1])
         b, user = self.newcomer()
         self.with_files(user['id'])
-        self.assertIn('All done', b.get('/gateway/start')[1])  # drafts are not asked
+        self.assertIn('One last step', b.get('/gateway/start')[1])  # drafts are not asked
         a.post('/gateway/admin/questions/publish', {'csrf': csrf()})
         self.assertIn('Question 1 of 2', b.get('/gateway/start')[1])
         a.post('/gateway/admin/questions/delete', {'csrf': csrf(), 'id': str(second)})

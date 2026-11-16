@@ -136,7 +136,7 @@ def claim_admin_key(conn):
 OPEN_PATHS = {'/test'}
 # The sign-in gateway asks for these for the person signed in there (docs/onboarding-and-messages.md), proving itself with
 # its secret (private/gateway-secret) the way it does to the dashboard. Nothing else is reachable that way.
-GATEWAY_PATHS = {'/onboarding/build-questions', '/onboarding/cover-letter', '/onboarding/prefill'}
+GATEWAY_PATHS = {'/onboarding/build-questions', '/onboarding/cover-letter', '/onboarding/prefill', '/onboarding/setup'}
 GATEWAY_SECRET_PATH = os.path.join(os.path.dirname(CONFIG_PATH), 'gateway-secret')
 _gateway_secret = {'value': None, 'read': 0}
 
@@ -464,6 +464,13 @@ def onboarding_prefill():
     except ai.AiUnavailable as e:
         return jsonify({"ok": False, "message": str(e)})
     return jsonify({"ok": True, "answers": answers, "extra": extra})
+
+
+@app.route('/onboarding/setup', methods=['POST'])
+def onboarding_setup():
+    """The last step of Getting started: their job search set up from resume and answers, for them to check."""
+    ai_ran, note = onboarding.setup_from_resume(db(), files().template)
+    return jsonify({"ok": True, "ai": ai_ran, "note": note})
 
 
 @app.route('/onboarding/cover-letter', methods=['POST'])
