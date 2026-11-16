@@ -1,8 +1,9 @@
 import { greenhouseMy } from './greenhouseMy.js';
+import { hiringcafe } from './hiringcafe.js';
 import { linkedin } from './linkedin.js';
 
 // One crawler per site, chosen by the search URL's host. To support a new site, add its crawler here.
-const CRAWLERS = [greenhouseMy, linkedin];
+const CRAWLERS = [greenhouseMy, linkedin, hiringcafe];
 
 export function findCrawler(url) {
   let parsed;

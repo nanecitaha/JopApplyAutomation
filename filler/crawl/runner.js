@@ -69,8 +69,9 @@ async function go(tabId, url) {
   await sleep(timing.loaded);
 }
 
-async function inPage(tabId, func) {
-  const [first] = await chrome.scripting.executeScript({ target: { tabId }, func });
+// world 'MAIN': the page's own JavaScript, for crawlers that read the page's data (HiringCafe's React jobs).
+async function inPage(tabId, func, args = [], world = 'ISOLATED') {
+  const [first] = await chrome.scripting.executeScript({ target: { tabId }, func, args, world });
   return first?.result;
 }
 
@@ -80,7 +81,8 @@ const tabUrl = async (tabId) => (await chrome.tabs.get(tabId)).url || '';
 async function guard(tabId, crawler) {
   const url = await tabUrl(tabId);
   if (crawler.needsLogin?.(url)) throw new Stop(`${crawler.name} wants you to sign in. Sign in to it in Chrome, then run the search again from the website.`);
-  const check = await inPage(tabId, pageCheck);
+  let check = await inPage(tabId, pageCheck);
+  if (!check?.blocked && crawler.check) check = await inPage(tabId, crawler.check, [], crawler.world);
   if (check?.blocked) throw new Stop(`${crawler.name} showed ${check.reason}. Smart Filler stopped. Deal with it in Chrome yourself, wait a while, then search again.`);
 }
 
@@ -93,6 +95,7 @@ async function runSearch(source, start, ctx) {
   let left = start.maxNew;
   let added = 0;
   const applyLinks = [];
+  const postings = [];
   const send = async () => {
     if (!unsent.length) return;
     const r = await api('/crawl/jobs', { runId: start.runId, jobs: unsent });
@@ -100,7 +103,9 @@ async function runSearch(source, start, ctx) {
     added += r.added;
     left = r.left;
     applyLinks.push(...(r.needApplyLink || []));
+    postings.push(...(r.needPosting || []));
   };
+  const world = crawler.world || 'ISOLATED';
   const { windowId, tabId } = await openWindow(source.url);
   ctx.windows.push(windowId);
   await guard(tabId, crawler);
@@ -108,21 +113,23 @@ async function runSearch(source, start, ctx) {
   let idle = 0, scrolls = 0, pages = 1;
   while (left > 0 && !stopAsked) {
     const before = found.size;
-    for (const job of (await inPage(tabId, crawler.collect)) || []) {
+    for (const job of (await inPage(tabId, crawler.collect, [], world)) || []) {
       if (job?.url && !found.has(job.url)) { found.set(job.url, job); unsent.push(job); }
     }
     idle = found.size === before ? idle + 1 : 0;
     await status(`Searching ${crawler.name}: ${found.size} found, ${added} new so far.`);
     if (unsent.length >= Math.min(LIMITS.sendEvery, left)) await send();
     if (left <= 0 || scrolls >= LIMITS.scrolls || Date.now() - began > LIMITS.minutes * 60_000) break;
-    if (idle >= LIMITS.idleRounds) {
-      if (crawler.source !== 'linkedin' || pages >= LIMITS.pages || !(await inPage(tabId, nextLinkedInPage))) break;
+    // A site that pages (HiringCafe) moves on as soon as a page gave nothing new; LinkedIn after a few tries.
+    if (idle >= (crawler.nextPageInPage ? 1 : LIMITS.idleRounds)) {
+      const nextPage = crawler.nextPageInPage || (crawler.source === 'linkedin' ? nextLinkedInPage : null);
+      if (!nextPage || pages >= LIMITS.pages || !(await inPage(tabId, nextPage, [], world))) break;
       pages++;
       idle = 0;
       await sleep(timing.nextPage);
       await guard(tabId, crawler);
     } else {
-      const moved = await inPage(tabId, crawler.scroll ?? scrollStep);
+      const moved = await inPage(tabId, crawler.scroll ?? scrollStep, [], world);
       if (moved?.advanced) idle = 0;
     }
     scrolls++;
@@ -131,7 +138,23 @@ async function runSearch(source, start, ctx) {
   await send();
   // LinkedIn lists jobs; their real application is on the company's site, behind the Apply button.
   if (crawler.applyLink && applyLinks.length) await readApplyLinks(tabId, crawler, applyLinks);
+  // HiringCafe: each new job's description, from its HiringCafe page, read inside this search page.
+  if (crawler.describe && postings.length) await readListings(tabId, crawler, postings);
   return { found: found.size, added };
+}
+
+async function readListings(tabId, crawler, items) {
+  let batch = [];
+  for (const [i, { url, read }] of items.entries()) {
+    if (stopAsked) break;
+    await status(`Reading job descriptions on ${crawler.name}: ${i + 1} of ${items.length}.`);
+    const r = (await inPage(tabId, crawler.describe, [read], crawler.world || 'ISOLATED')) || {};
+    batch.push(r.text ? { url, posting: { text: r.text } } : { url, error: r.error || 'Smart Filler could not read it.' });
+    if (batch.length >= 10) { await api('/crawl/postings', { items: batch }); batch = []; }
+    await pace();
+  }
+  if (batch.length) await api('/crawl/postings', { items: batch });
+  await guard(tabId, crawler);
 }
 
 async function readApplyLinks(tabId, crawler, urls) {

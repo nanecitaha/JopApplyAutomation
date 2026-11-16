@@ -5,7 +5,8 @@ import { openChrome, signInChrome } from './crawlers/browser.js';
 import { crawlerNames, findCrawler } from './crawlers/index.js';
 import { LoginRequiredError, inspectSearch, runCrawl } from './crawlers/run.js';
 import { describeReason } from './crawlers/scroll.js';
-import { finishSearchRun, markApplyChecked, openDb, recordCrawled, setApplyUrl, startSearchRun, uncheckedApplyLinks } from './db.js';
+import { finishSearchRun, markApplyChecked, openDb, recordCrawled, saveDescribeError, saveDescription, setApplyUrl, startSearchRun, uncheckedApplyLinks } from './db.js';
+import { isListing } from './crawlers/hiringcafe.js';
 import { cliPerson } from './shared/scoped.js';
 import { canonicalUrl } from './shared/capture.js';
 
@@ -95,6 +96,24 @@ export async function resolveApplyLinks({ db, crawler, context, urls, options = 
   console.log(`Apply links: ${counts.set} saved, ${counts.duplicate} already listed from another site, ${counts.easyApply} Easy Apply or none (kept the LinkedIn link), ${counts.failed} couldn't be read.`);
 }
 
+// HiringCafe: each new job's description, read from its HiringCafe page inside the open search page, at the crawl's
+// pace. A page that can't be read is noted on the job, so the describe stage can try its apply link later.
+export async function describeListings({ db, crawler, page, jobs, options = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const todo = jobs.filter((j) => isListing(j.listing)).slice(0, options.maxJobs ?? 200);
+  if (!todo.length) return { described: 0, failed: 0 };
+  console.log(`Reading the description of ${todo.length} new job${todo.length === 1 ? '' : 's'} on ${crawler.name}…`);
+  const counts = { described: 0, failed: 0 };
+  for (const job of todo) {
+    const r = await page.evaluate(crawler.describe, job.listing).catch((e) => ({ error: e.message }));
+    const url = canonicalUrl(job.url);
+    if (r?.text) { saveDescription(db, url, { text: r.text }); counts.described++; }
+    else { saveDescribeError(db, url, String(r?.error ?? 'Could not read it.').slice(0, 300)); counts.failed++; }
+    await sleep((options.minDelayMs ?? 1500) + Math.random() * ((options.maxDelayMs ?? 3000) - (options.minDelayMs ?? 1500)));
+  }
+  console.log(`Descriptions: ${counts.described} read, ${counts.failed} couldn't be read.`);
+  return counts;
+}
+
 async function crawl({ url, crawler, context, values, config }) {
   const options = {
     ...config.crawl,
@@ -121,13 +140,24 @@ async function crawlFor(db, { url, crawler, context, values, config, options }) 
     console.log(`Finishing ${leftover.length} Apply link${leftover.length === 1 ? '' : 's'} left from an earlier crawl.`);
     await resolveApplyLinks({ db, crawler, context, urls: leftover, options });
   }
-  const { jobs, reason, scrolls } = await runCrawl({ url, crawler, context, options });
+  const known = db.prepare('SELECT 1 FROM jobs WHERE url = ?');
+  let fresh = null;
+  let result = null;
+  // Sites whose descriptions are read from the search page itself (HiringCafe's job pages): the jobs are saved first,
+  // then the new ones are described while that page is still open.
+  const beforeClose = crawler.describe ? async (page, found) => {
+    fresh = found.map((j) => canonicalUrl(j.url)).filter((u) => !known.get(u));
+    result = recordCrawled(db, found, { bigTech: loadBigTech(config) });
+    await describeListings({ db, crawler, page, jobs: found.filter((j) => fresh.includes(canonicalUrl(j.url))), options });
+  } : null;
+  const { jobs, reason, scrolls } = await runCrawl({ url, crawler, context, options, beforeClose });
   console.log(`Found ${jobs.length} jobs in ${scrolls} scrolls (${describeReason(reason)}).`);
   for (const job of jobs.slice(0, 3)) console.log(`  e.g. ${job.title} | ${job.company ?? '?'} | ${job.location ?? '?'} | ${job.workMode ?? '?'} | ${job.postedAt?.slice(0, 10) ?? '?'}\n       from: ${job.raw ?? job.url}`);
 
-  const known = db.prepare('SELECT 1 FROM jobs WHERE url = ?');
-  const fresh = jobs.map((j) => canonicalUrl(j.url)).filter((u) => !known.get(u));
-  const result = recordCrawled(db, jobs, { bigTech: loadBigTech(config) });
+  if (!result) {
+    fresh = jobs.map((j) => canonicalUrl(j.url)).filter((u) => !known.get(u));
+    result = recordCrawled(db, jobs, { bigTech: loadBigTech(config) });
+  }
   console.log(`${result.added} new, ${result.existing} already known.`);
   if (crawler.applyLink) await resolveApplyLinks({ db, crawler, context, urls: fresh, options });
   if (!jobs.length) console.log('No jobs matched. If the page loaded, its markup may differ from what this crawler expects: run with --inspect.');

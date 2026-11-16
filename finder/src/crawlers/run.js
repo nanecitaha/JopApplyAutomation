@@ -8,6 +8,15 @@ export class LoginRequiredError extends Error {
   }
 }
 
+// A site's "are you human" check (HiringCafe's Cloudflare): the crawl stops at once and never tries to get past it.
+export class CheckError extends Error {}
+
+async function checked(page, crawler) {
+  if (!crawler.check) return;
+  const r = await page.evaluate(crawler.check).catch(() => null);
+  if (r?.blocked) throw new CheckError(`${crawler.name} showed ${r.reason}, so this search stopped. Open the site in Chrome yourself, wait a while, then search again.`);
+}
+
 async function open(context, url, crawler) {
   const page = await context.newPage();
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -16,11 +25,14 @@ async function open(context, url, crawler) {
     await page.close();
     throw new LoginRequiredError(crawler.name, page.url());
   }
+  try { await checked(page, crawler); } catch (e) { await page.close(); throw e; }
   return page;
 }
 
 // Loads the search URL, scrolls it to the end (or a limit) and returns the jobs in the shared shape.
-export async function runCrawl({ url, crawler, context, options, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+// beforeClose(page, jobs): more work on the still-open search page (HiringCafe: the new jobs' descriptions), whose
+// result is returned as `after`.
+export async function runCrawl({ url, crawler, context, options, beforeClose = null, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const page = await open(context, url, crawler);
   try {
     const { jobs, reason, scrolls } = await scrollUntilEnd({
@@ -29,16 +41,14 @@ export async function runCrawl({ url, crawler, context, options, sleep = (ms) =>
       nextPage: crawler.nextPage && (async () => {
         const advanced = await crawler.nextPage(page);
         if (crawler.needsLogin?.(page.url())) throw new LoginRequiredError(crawler.name, page.url());
+        await checked(page, crawler);
         return advanced;
       }),
       sleep,
       options,
     });
-    return {
-      reason,
-      scrolls,
-      jobs: jobs.map((job) => ({ company: null, location: null, ...(crawler.normalize?.(job) ?? job), source: crawler.source, searchUrl: url })),
-    };
+    const shaped = jobs.map((job) => ({ company: null, location: null, ...(crawler.normalize?.(job) ?? job), source: crawler.source, searchUrl: url }));
+    return { reason, scrolls, jobs: shaped, after: beforeClose ? await beforeClose(page, shaped) : undefined };
   } finally {
     await page.close();
   }

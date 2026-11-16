@@ -70,7 +70,7 @@ test('findCrawler picks the crawler from the URL host and says so for unknown si
   assert.equal(findCrawler('https://www.linkedin.com/jobs/search-results/?currentJobId=4456192375&keywords=Software%20Engineer%20C%23%20.Net&f_TPR=r86400').source, 'linkedin');
   assert.equal(findCrawler('https://www.linkedin.com/jobs/view/123/'), null);
   assert.throws(() => findCrawler('not a url'), /Not a valid URL/);
-  assert.deepEqual(crawlerNames(), ['Greenhouse candidate portal', 'LinkedIn Jobs']);
+  assert.deepEqual(crawlerNames(), ['Greenhouse candidate portal', 'LinkedIn Jobs', 'HiringCafe']);
 });
 
 function fakeContext({ landOn, jobs = [] }) {

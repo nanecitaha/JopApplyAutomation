@@ -12,6 +12,7 @@ import { saveSearch } from '../src/db.js';
 import { createRunner } from '../src/runner.js';
 import { createApp } from '../src/ui.js';
 import { addPerson, KEY, OTHER, OTHER_KEY, openTestDb } from './helpers.js';
+import { HC_CHECK, HC_SEARCH, hiringCafeRoute } from './mockHiringCafe.js';
 
 const SEARCH = 'https://www.linkedin.com/jobs/search/?keywords=engineer';
 const WALL = 'https://www.linkedin.com/jobs/search/?keywords=wall';
@@ -111,7 +112,8 @@ globalThis.chrome = {
     get: async (tabId) => ({ id: tabId, url: tabs.get(tabId).url() }),
     onUpdated: { addListener: (fn) => loaded.add(fn), removeListener: (fn) => loaded.delete(fn) },
   },
-  scripting: { executeScript: async ({ target, func }) => [{ result: await tabs.get(target.tabId).evaluate(func) }] },
+  // Playwright's evaluate runs in the page's own world, which is what world: 'MAIN' asks Chrome for.
+  scripting: { executeScript: async ({ target, func, args = [] }) => [{ result: await tabs.get(target.tabId).evaluate(func, ...args.slice(0, 1)) }] },
 };
 
 await import('../../filler/lib/connection.js');
@@ -124,6 +126,7 @@ let f;
 before(async () => {
   session = await openChrome({ profileDir: mkdtempSync(join(tmpdir(), 'smart-filler-test-chrome-')), headless: true });
   await session.context.route('https://www.linkedin.com/**', linkedIn);
+  await session.context.route('https://hiring.cafe/**', hiringCafeRoute());
   const mine = await openTestDb(':memory:');
   const theirs = addPerson(mine, OTHER, { key: OTHER_KEY, name: 'Other Person' });
   mine.raw.prepare("INSERT INTO boards (ats, region, slug, first_seen) VALUES ('lever', '', 'acme', 'x')").run();
@@ -187,3 +190,31 @@ for (const [name, url, says] of [['a sign-in wall', WALL, /wants you to sign in/
     assert.equal(windows.size, 0);
   });
 }
+
+// HiringCafe (docs/hiringcafe-crawler.md): the cards' own jobs, read in the page's world, page by page, the same limits.
+test('a HiringCafe search is read in Chrome: 50 new jobs under their apply links, each with its description', async () => {
+  f.mine.raw.prepare('DELETE FROM search_runs WHERE user_id = ?').run(OTHER); // a fresh start for the rules
+  assert.equal((await f.ask({ task: 'crawl', url: HC_SEARCH })).queued, true);
+  await runner.checkRequests();
+  const cafe = listOf(OTHER).filter((j) => /\/cafe\d+\//.test(j.url));
+  assert.equal(cafe.length, 50); // 63 with apply links over 3 pages, 50 per search
+  assert.ok(cafe.every((j) => ['greenhouse', 'lever'].includes(j.ats)));
+  const described = f.mine.raw.prepare(`SELECT COUNT(*) AS n FROM job_details d JOIN user_jobs u ON u.url = d.url AND u.user_id = ?
+    WHERE d.description LIKE 'About Cafe Co %'`).get(OTHER).n;
+  assert.equal(described, 50);
+  const run = f.mine.raw.prepare('SELECT sites, status, new_jobs, via FROM search_runs WHERE user_id = ? ORDER BY id DESC LIMIT 1').get(OTHER);
+  assert.deepEqual({ ...run }, { sites: 'HiringCafe', status: 'ok', new_jobs: 50, via: 'extension' });
+  assert.equal(windows.size, 0);
+  // The same rules as every search: the next crawl waits.
+  assert.equal((await f.ask({ task: 'crawl', url: HC_SEARCH })).error.includes('6 hours'), true);
+});
+
+test('HiringCafe\'s Cloudflare check stops the search at once and says so', async () => {
+  f.mine.raw.prepare('DELETE FROM search_runs WHERE user_id = ?').run(OTHER);
+  assert.equal((await f.ask({ task: 'crawl', url: HC_CHECK })).queued, true);
+  await runner.checkRequests();
+  const run = f.mine.raw.prepare('SELECT status, error FROM search_runs WHERE user_id = ? ORDER BY id DESC LIMIT 1').get(OTHER);
+  assert.equal(run.status, 'stopped');
+  assert.match(run.error, /showed a security check/);
+  assert.equal(windows.size, 0);
+});

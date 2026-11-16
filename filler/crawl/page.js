@@ -6,7 +6,7 @@ export function pageCheck() {
   const text = (document.body?.innerText || '').slice(0, 6000);
   const frame = document.querySelector('iframe[src*="captcha" i], iframe[title*="challenge" i], iframe[src*="challenge" i], #captcha-internal, [id*="captcha" i]');
   if (frame) return { blocked: true, reason: 'a check (CAPTCHA)' };
-  if (/verify (that )?you('|’)?re (a )?human|security verification|unusual activity|let'?s do a quick security check|are you a robot/i.test(text)) {
+  if (/verify (that )?you( a|'|’)?re (a )?human|security verification|unusual activity|let'?s do a quick security check|are you a robot/i.test(text)) {
     return { blocked: true, reason: 'a security check' };
   }
   if (/you('|’)ve reached the (weekly|commercial use|search) limit/i.test(text)) return { blocked: true, reason: 'a search limit' };

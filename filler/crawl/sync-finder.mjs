@@ -6,7 +6,7 @@ import { copyFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const SHARED = ['crawlers/index.js', 'crawlers/linkedin.js', 'crawlers/greenhouseMy.js', 'workplace.js', 'adapters.js',
+export const SHARED = ['crawlers/index.js', 'crawlers/linkedin.js', 'crawlers/greenhouseMy.js', 'crawlers/hiringcafe.js', 'workplace.js', 'adapters.js',
   'fetchPosting.js', 'http.js', 'boards.js', 'shared/ats.js', 'shared/capture.js', 'shared/page.js'];
 
 const here = dirname(fileURLToPath(import.meta.url));

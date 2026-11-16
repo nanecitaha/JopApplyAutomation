@@ -4,6 +4,7 @@
 import { boardId, boardOf, boardsFromUrls, postingIdOf } from './boards.js';
 import { finishSearchRun, isManualOnly, listSearches, markApplyChecked, markClosed, recordCrawled, saveDescribeError, saveDescription, setApplyUrl } from './db.js';
 import { findCrawler } from './crawlers/index.js';
+import { isListing } from './crawlers/hiringcafe.js';
 import { classifyLocation } from './location.js';
 import { placeByDate, postingDateChanged } from './queue.js';
 import { canonicalUrl } from './shared/capture.js';
@@ -176,7 +177,7 @@ export function askExtension(my, me, task, body = {}, now = new Date()) {
     try {
       if (!findCrawler(url)) throw new Error();
     } catch {
-      throw fail(400, 'Smart Filler can search LinkedIn and the Greenhouse candidate portal. Paste one of their search URLs.');
+      throw fail(400, 'Smart Filler can search LinkedIn, HiringCafe and the Greenhouse candidate portal. Paste one of their search URLs.');
     }
     detail = { url, searchId: search?.id ?? null, maxJobs: Number(body.maxJobs) || search?.maxJobs || null };
   } else if (task === 'searches' && Array.isArray(body.ids)) {
@@ -298,7 +299,7 @@ export function extensionRoutes({ bigTech, now = () => new Date() }) {
         query = search?.url ?? String(body.url ?? '');
         let crawler = null;
         try { crawler = findCrawler(query); } catch { /* below */ }
-        if (!crawler) throw fail(400, 'Smart Filler can search LinkedIn and the Greenhouse candidate portal.');
+        if (!crawler) throw fail(400, 'Smart Filler can search LinkedIn, HiringCafe and the Greenhouse candidate portal.');
         sites = crawler.name;
         searchId = search?.id ?? null;
         maxNew = Number(body.maxJobs) || search?.maxJobs || 200;
@@ -330,9 +331,12 @@ export function extensionRoutes({ bigTech, now = () => new Date() }) {
       const result = recordCrawled(my, kept, { bigTech: bt(), now: at });
       my.prepare('UPDATE search_runs SET jobs_found = jobs_found + ?, new_jobs = new_jobs + ?, new_postings = new_postings + ? WHERE user_id = ? AND id = ?')
         .run(items.length, result.added, result.newPostings, uidOf(my), run.id);
-      const added = fresh.slice(0, left).map((j) => canonicalUrl(j.url));
+      const taken = fresh.slice(0, left);
+      const added = taken.map((j) => canonicalUrl(j.url));
       return { ...result, refused: Math.max(0, fresh.length - left), left: allowance(my, me, { ...run, new_jobs: run.new_jobs + result.added }),
-        needApplyLink: crawler.applyLink ? added : [] };
+        needApplyLink: crawler.applyLink ? added : [],
+        // HiringCafe: the new jobs' own HiringCafe pages, whose descriptions Smart Filler reads from the search page.
+        needPosting: crawler.describe ? taken.filter((j) => isListing(j.listing)).map((j) => ({ url: canonicalUrl(j.url), read: j.listing })) : [] };
     },
     // One board's jobs, read with its public API by Smart Filler.
     'POST /ext/crawl/boards': ({ my, me, body }) => {
