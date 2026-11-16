@@ -86,6 +86,9 @@ UPLOADS = {
     'cover_letter': ('Cover letter (.docx)', ('.docx',), 'private/cover-letter.docx', lambda b: b[:2] == b'PK'),
 }
 LOCKED_BANK = ('first_name', 'last_name', 'full_name', 'legal_name', 'preferred_name')
+# The standard Getting started questions everyone must answer (load-questions; Admin > Questions).
+STANDARD_QUESTIONS = os.path.join(ROOT, 'gateway', 'standard-questions.json')
+DECLINE = "I don't wish to answer"  # offered on every sensitive choice (same words as server/onboarding.py)
 
 
 def now_iso(t=None):
@@ -375,14 +378,48 @@ class People:
         if user['role'] == 'admin':
             return 'done'
         row = self.one('SELECT completed_at, questions_done_at FROM onboarding WHERE user_id = ?', (user['id'],))
-        if row and row['completed_at']:
-            return 'done'
         given = self.answers(user['id'])
         open_ = [q for q in self.questions() if not given.get(q['id'])]
-        # Required ones must be answered; optional ones are still shown once, until they've been through the list.
-        if any(q['required'] for q in open_) or (open_ and not (row and row['questions_done_at'])):
+        # Required questions come first, for everyone: someone who finished before new ones were published answers those
+        # before reaching the dashboard again (the filler needs the answers to apply).
+        if any(q['required'] for q in open_):
+            return 'questions'
+        if row and row['completed_at']:
+            return 'done'
+        # Optional ones are still shown once, until they've been through the list.
+        if open_ and not (row and row['questions_done_at']):
             return 'questions'
         return 'files'
+
+    def load_standard_questions(self, by=None, ip=None):
+        """Replaces the question list with the standard 50 (gateway/standard-questions.json), published and required.
+        Choices named by options_from come from the admin's answer bank entry; sensitive ones also offer DECLINE.
+        Returns how many."""
+        with open(STANDARD_QUESTIONS, encoding='utf-8') as f:
+            wanted = json.load(f)['questions']
+        admin = self.one("SELECT id FROM users WHERE role = 'admin' ORDER BY created_at LIMIT 1")
+        stamp = now_iso(self.clock())
+        rows = []
+        for n, q in enumerate(wanted, start=1):
+            kind, options = q['kind'], list(q.get('options') or [])
+            if q.get('options_from') and admin:
+                entry = self.one('SELECT data FROM answer_bank WHERE user_id = ? AND id = ?', (admin['id'], q['options_from']))
+                options = [str(o) for o in (json.loads(entry['data']).get('options') or [])] if entry else []
+                options = [o for o in dict.fromkeys(' '.join(o.split())[:120] for o in options) if o and o.lower() not in ('select', 'select...', 'please select')]
+            if kind in ('choice', 'multi') and not options:
+                kind = 'text'  # no choices to offer: they type it
+            if q.get('sensitive') and kind in ('choice', 'multi') and DECLINE not in options:
+                options.append(DECLINE)
+            bank_ids = [b for b in q['bank_ids'] if b not in LOCKED_BANK]
+            rows.append((n, q['question'], kind, json.dumps(options if kind in ('choice', 'multi') else []), json.dumps(bank_ids), q.get('help') or None, stamp))
+        with self.lock:
+            self.conn.execute('DELETE FROM onboarding_questions')
+            self.conn.executemany("""INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required, help, published_at)
+                                     VALUES (?, ?, ?, ?, ?, 1, ?, ?)""", rows)
+            self.conn.commit()
+        if by:
+            self.activity(by, 'admin.questions.standard', detail={'count': len(rows)}, ip=ip)
+        return len(rows)
 
     def begin(self, user_id):
         self.write('INSERT OR IGNORE INTO onboarding (user_id, started_at) VALUES (?, ?)', (user_id, now_iso(self.clock())))
@@ -1030,7 +1067,13 @@ def start_page(people, user, csrf, message='', ok=False, at=None, letter=None):
     questions = people.questions()
     given = people.answers(user['id'])
     nav = nav_html(user, csrf, people)
-    intro = '<p class="note">Before you start: a few questions, then your resume and cover letter. Your answers are saved as you go.</p>'
+    returning = bool(people.one('SELECT 1 FROM onboarding WHERE user_id = ? AND completed_at IS NOT NULL', (user['id'],)))
+    missing = sum(1 for q in questions if q['required'] and not given.get(q['id']))
+    intro = (f'<p class="err"><b>Please answer {missing} new question{"" if missing == 1 else "s"}.</b> Job applications ask these, and '
+             'Smart Filler fills them from your answers. Your dashboard opens again when they are done; answers are saved as you go.</p>'
+             if returning and missing else
+             '<p class="note">Before you start: the questions job applications ask most (Smart Filler fills forms from your answers), '
+             'then your resume and cover letter. Your answers are saved as you go.</p>')
     if state == 'done':
         return page('Getting started', '<p class="ok">All done.</p><p><a href="/">Open your dashboard</a></p>', nav)
     if questions and (at is not None or state == 'questions'):
@@ -1126,6 +1169,9 @@ def admin_questions_page(people, me, csrf, message='', ok=False):
 {f'<p class="note">Fills: {esc(", ".join(q["bank_ids"]) or "a new entry")}</p>' if q else ''}<button>{"Save" if q else "Add question"}</button>
 {f'<button formaction="/gateway/admin/questions/move" name="step" value="-1" formnovalidate>Up</button><button formaction="/gateway/admin/questions/move" name="step" value="1" formnovalidate>Down</button><button formaction="/gateway/admin/questions/delete" formnovalidate>Delete</button>' if q else ''}</form>'''
     body = f'''{message_html(message, ok)}{state}
+<form method="post" action="/gateway/admin/questions/standard">{hidden}<button>Use the standard 50 questions</button></form>
+<p class="note">The 50 questions application forms ask most, all required, published at once. Everyone who isn't an admin
+answers the ones they're missing before they reach the dashboard again. It replaces this list.</p>
 <form method="post" action="/gateway/admin/questions/build">{hidden}<button>Build the questions from my answer bank</button></form>
 <p class="note">The AI (on your account) reads your whole answer bank and your answer style, merges questions that ask the same
 thing, and leaves out company-specific and work-history ones. It replaces this list as a draft. It can take a minute or two.</p>
@@ -1785,6 +1831,8 @@ class Gateway:
                         note = 'Deleted.'
                     elif path == '/gateway/admin/questions/publish':
                         note = f'Published {people.publish_questions(user["id"], ip)} questions.'
+                    elif path == '/gateway/admin/questions/standard':
+                        note = f'Published the standard {people.load_standard_questions(user["id"], ip)} questions, all required.'
                     else:
                         return self.reply(404, page('Not found', ''))
                 except (ValueError, TypeError) as e:
@@ -1940,8 +1988,14 @@ def main(argv=None):
     for cmd in ('set-password', 'unlock'):
         sub.add_parser(cmd).add_argument('email')
     sub.add_parser('list')
+    sub.add_parser('load-questions', help='publish the standard 50 Getting started questions (gateway/standard-questions.json), all required')
     args = parser.parse_args(argv)
     people = People(args.db)
+
+    if args.command == 'load-questions':
+        print(f'Published {people.load_standard_questions()} questions, all required. Everyone who is not an admin answers the '
+              'ones they are missing before reaching the dashboard again.')
+        return 0
 
     if args.command == 'serve':
         if not urlsplit(args.public_origin).scheme == 'https':

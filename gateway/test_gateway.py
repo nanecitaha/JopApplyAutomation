@@ -738,6 +738,47 @@ class GettingStartedAndMessages(Base):
         form = [('csrf', b.csrf('/gateway/start')), ('question', str(qid)), ('go', str(go))] + [('answer', v) for v in values]
         return b.post('/gateway/start/answer', form)
 
+    def test_the_standard_50_are_required_and_hold_back_even_people_who_finished_before(self):
+        # Choices for State come from the admin's answer bank entry; sensitive ones offer the decline answer.
+        self.people.write("""INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, 'state', 'State', 'TX', ?, 'x')""",
+                          (self.admin_id, json.dumps({'options': ['Select', 'Texas', 'Ohio']})))
+        b, user = self.newcomer()
+        self.finish_start(user['id'])  # done before the questions existed
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 200)
+        a = self.admin()
+        status, text, _ = a.post('/gateway/admin/questions/standard', {'csrf': a.csrf('/gateway/admin/questions')})
+        self.assertEqual(status, 200, text)
+        questions = self.people.questions()
+        self.assertEqual((len(questions), all(q['required'] for q in questions), all(q['published_at'] for q in questions)), (50, True, True))
+        by_text = {q['question']: q for q in questions}
+        self.assertEqual(by_text['State']['options'], ['Texas', 'Ohio'])
+        self.assertEqual(by_text['Gender']['options'][-1], gw.DECLINE)
+        self.assertEqual(by_text['Your time zone']['kind'], 'text')  # no choices in this bank: typed
+        self.assertTrue(all(not set(q['bank_ids']) & set(gw.LOCKED_BANK) for q in questions))
+        # They finished Getting started before: now the dashboard, their API calls and Smart Filler wait for the answers.
+        self.assertEqual(b.get('/')[2].get('Location'), '/gateway/start')
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 403)
+        self.assertIn('Please answer 50 new questions', b.get('/gateway/start')[1])
+        for n, q in enumerate(questions):
+            value = q['options'][0] if q['kind'] == 'choice' else 'Yes' if q['kind'] == 'yes_no' else 'An answer'
+            status, text, _ = self.answer(b, q['id'], [value], n + 1)
+            self.assertEqual(status, 200, text)
+            if n == 10:  # skipping ahead isn't possible: the dashboard stays closed until the last one
+                self.assertEqual(b.get('/')[2].get('Location'), '/gateway/start')
+        self.assertIn('All done', b.get('/gateway/start')[1])
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 200)
+        # Each answer filled every answer bank entry its question stands for.
+        bank = {r['id']: r['answer'] for r in self.people.all('SELECT id, answer FROM answer_bank WHERE user_id = ?', (user['id'],))}
+        self.assertEqual((bank['sponsorship'], bank['qmw3ow7slvwxn']), ('Yes', 'Yes'))
+        self.assertEqual(bank['state'], 'Texas')
+        # The admin is never held back.
+        self.assertEqual(a.get('/api/jobs', accept='application/json')[0], 200)
+
+    def test_the_command_line_loads_the_same_50(self):
+        self.assertEqual(self.people.load_standard_questions(), 50)
+        self.assertEqual(self.people.load_standard_questions(), 50)  # again: replaced, not added
+        self.assertEqual(len(self.people.questions()), 50)
+
     def test_nothing_opens_until_getting_started_is_done_and_the_admin_skips_it(self):
         b, user = self.newcomer()
         self.assertEqual(b.get('/')[2].get('Location'), '/gateway/start')

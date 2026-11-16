@@ -1,0 +1,62 @@
+{
+  "_": "The 50 questions everyone answers in Getting started before the dashboard (all required). Picked from what 366 real applications asked most, duplicates merged (2026-11-16). bank_ids: the answer bank entries each answer fills, so the filler uses it. options_from: take the choices from the admin's answer bank entry. sensitive: offers \"I don't wish to answer\". Load with: python gateway/gateway.py load-questions (or the Admin > Questions page).",
+  "questions": [
+    {"question": "Your phone number", "kind": "text", "bank_ids": ["phone"], "help": "With the area code, like (555) 123-4567."},
+    {"question": "Street address", "kind": "text", "bank_ids": ["address", "qmvzpy3y7eusu"]},
+    {"question": "City", "kind": "text", "bank_ids": ["city", "qmvzw26p8k311"]},
+    {"question": "State", "kind": "choice", "options_from": "state", "bank_ids": ["state", "qmvzw26p8dz36", "qmvzr7t8ccufw"]},
+    {"question": "ZIP code", "kind": "text", "bank_ids": ["zip"]},
+    {"question": "Country", "kind": "choice", "options_from": "country", "bank_ids": ["country", "reviewed_2249"]},
+    {"question": "Where you live, as City, State", "kind": "text", "bank_ids": ["location", "qmvzplle84w74"], "help": "Like Austin, TX."},
+    {"question": "Your time zone", "kind": "choice", "options_from": "qmvzw26p7w050", "bank_ids": ["qmvzw26p7w050", "qmvzracu38unv"]},
+
+    {"question": "Your LinkedIn profile address", "kind": "text", "bank_ids": ["linkedin", "qmvzxu8foire1"], "help": "Like https://www.linkedin.com/in/yourname"},
+    {"question": "Your personal website or portfolio", "kind": "text", "bank_ids": ["website", "qmvzxwl0myyvy"], "help": "Type none if you don't have one."},
+    {"question": "Your GitHub profile", "kind": "text", "bank_ids": ["github"], "help": "Type none if you don't have one."},
+
+    {"question": "Are you legally authorized to work in the United States?", "kind": "yes_no", "bank_ids": ["work_auth", "reviewed_2253", "qmvzq25uvn2b0", "qmvzrjztvtu6i", "qmvzwr2r8rdx2", "qmw3ow56qarza"]},
+    {"question": "Will you now or in the future need visa sponsorship to work (for example H-1B)?", "kind": "yes_no", "bank_ids": ["sponsorship", "qmvzwgm3ao1qc", "qmvzqzym1c3z4", "qmvzvsh02ojp2", "qmvzwr6hq3x7c", "qmvzxwpbb9r6e", "qmw3ow7slvwxn", "qmvzpx3ksoxam"]},
+    {"question": "Are you a U.S. citizen or green card holder?", "kind": "yes_no", "bank_ids": ["qmvzwxwtu5m9b"]},
+    {"question": "Are you on F-1 or J-1 status, or working on CPT, OPT or STEM OPT?", "kind": "yes_no", "bank_ids": ["reviewed_1378"]},
+    {"question": "Are you 18 or older?", "kind": "yes_no", "bank_ids": ["qmvzwaq8e26d1"]},
+    {"question": "Do you have an active security clearance?", "kind": "yes_no", "bank_ids": ["qmvzwajjiewzr"]},
+
+    {"question": "Your desired yearly salary", "kind": "text", "bank_ids": ["salary", "qmvzn1yfjdzhc", "qmvzr0oe1vo5h", "qmvzws186jr2b", "reviewed_1340"], "help": "A number or a range in US dollars, like 120,000 or 110,000-130,000."},
+    {"question": "Can you work in the location and setup a job lists (remote, hybrid or onsite)?", "kind": "yes_no", "bank_ids": ["reviewed_2255"], "help": "Your usual answer; you only apply to jobs you can do."},
+    {"question": "Are you willing to relocate?", "kind": "yes_no", "bank_ids": ["relocate"]},
+    {"question": "Are you willing to travel for work?", "kind": "choice", "options": ["No", "Up to 25%", "Up to 50%", "Yes, any amount"], "bank_ids": ["std_travel"]},
+    {"question": "When can you start a new job?", "kind": "text", "bank_ids": ["std_notice"], "help": "Like: Immediately, or 2 weeks after an offer."},
+    {"question": "Do you have a non-compete, non-solicit or similar agreement that limits where you can work?", "kind": "yes_no", "bank_ids": ["reviewed_2257", "qmw168zsj6bna", "reviewed_1379", "qmw3owbgt7b0g"]},
+    {"question": "Can you do a job's essential duties, on your own or with a reasonable accommodation?", "kind": "yes_no", "bank_ids": ["reviewed_2256"]},
+    {"question": "May companies text you about your applications?", "kind": "yes_no", "bank_ids": ["reviewed_2258", "qmvzwa44osh7n", "qmvzvm8c1t3qt", "reviewed_425"]},
+    {"question": "Do you agree to interviews being recorded (audio, video or transcript)?", "kind": "yes_no", "bank_ids": ["qmvzpzvbyzymo"]},
+    {"question": "When a form asks \"How did you hear about us?\", what should it say?", "kind": "choice", "options": ["LinkedIn", "Indeed", "Company website", "Another job board", "Referral", "A recruiter contacted me", "Other"], "bank_ids": ["how_heard", "qmvzx1msuqquj"]},
+    {"question": "Have you worked for the companies you apply to before? (your usual answer)", "kind": "yes_no", "bank_ids": ["qmvzvllzkrx2u"], "help": "Most people answer No. If you did work somewhere, fix that one form by hand."},
+    {"question": "Have you applied to the companies you apply to before? (your usual answer)", "kind": "yes_no", "bank_ids": ["qmvzpx87wdila"]},
+
+    {"question": "How many years of professional experience do you have?", "kind": "text", "bank_ids": ["std_years"], "help": "A number, like 6."},
+    {"question": "Which languages do you speak fluently?", "kind": "text", "bank_ids": ["qmvzwac6zvcfs"], "help": "Like English, Spanish."},
+    {"question": "Have you ever worked for a government agency (federal, state, local or foreign)?", "kind": "yes_no", "bank_ids": ["qmvzwasvgdp6h"]},
+    {"question": "Are you willing to have a background check?", "kind": "yes_no", "bank_ids": ["std_background"]},
+    {"question": "Are you willing to take a drug test?", "kind": "yes_no", "bank_ids": ["std_drug"]},
+
+    {"question": "Your current or most recent employer", "kind": "text", "bank_ids": ["current_company", "qmw3ud9fnq2mn"]},
+    {"question": "Your current or most recent job title", "kind": "text", "bank_ids": ["current_title", "qmw3ud277wagu"]},
+    {"question": "Are you working right now?", "kind": "yes_no", "bank_ids": ["std_employed"]},
+
+    {"question": "Your highest degree", "kind": "choice", "options": ["High school or GED", "Associate's degree", "Bachelor's degree", "Master's degree", "MBA", "Doctorate (PhD)", "Law degree (JD)", "Medical degree (MD)", "No degree"], "bank_ids": ["degree"]},
+    {"question": "Your school or university", "kind": "text", "bank_ids": ["school", "qmvzvoegmnpdt"]},
+    {"question": "Your field of study", "kind": "text", "bank_ids": ["discipline"], "help": "Like Computer Science."},
+    {"question": "Did you graduate?", "kind": "yes_no", "bank_ids": ["qmvzw26p7269b"]},
+    {"question": "Your graduation year", "kind": "text", "bank_ids": ["std_grad_year"], "help": "Like 2018, or the year you expect to."},
+
+    {"question": "Gender", "kind": "choice", "options": ["Male", "Female", "Non-binary"], "sensitive": true, "bank_ids": ["gender"], "help": "Companies ask this for equal opportunity reports. You can decline."},
+    {"question": "Do you identify as transgender?", "kind": "choice", "options": ["Yes", "No"], "sensitive": true, "bank_ids": ["qmvzqwxdzxd78"]},
+    {"question": "Are you Hispanic or Latino?", "kind": "choice", "options": ["Yes", "No"], "sensitive": true, "bank_ids": ["hispanic"]},
+    {"question": "Race or ethnicity", "kind": "choice", "options": ["American Indian or Alaska Native", "Asian", "Black or African American", "Hispanic or Latino", "Native Hawaiian or Other Pacific Islander", "White", "Two or more races"], "sensitive": true, "bank_ids": ["race", "qmvzqy6ya9ehw", "qmvzwrvtgz9pa", "qmvzrayofvrce", "qmvzwc7j9gobj"]},
+    {"question": "Veteran status", "kind": "choice", "options": ["I am not a protected veteran", "I am a protected veteran"], "sensitive": true, "bank_ids": ["veteran", "qmvzqyh7qklor", "qmvzrb182uiem", "qmw46mamhyj6k"]},
+    {"question": "Do you have a disability?", "kind": "choice", "options": ["No, I do not have a disability", "Yes, I have a disability (or had one in the past)"], "sensitive": true, "bank_ids": ["qmvzqyc18sb0m", "disability"]},
+    {"question": "Sexual orientation", "kind": "choice", "options": ["Heterosexual or straight", "Gay or lesbian", "Bisexual", "Asexual", "Queer", "Something else"], "sensitive": true, "bank_ids": ["qmw3vwfcqz4a3", "qmvzqw5yt17ye", "qmvzxwxn91wkt"]},
+    {"question": "Your pronouns", "kind": "choice", "options": ["He/him", "She/her", "They/them"], "sensitive": true, "bank_ids": ["qmvzu7mdkdqbe", "qmvzwgg0537d9"]}
+  ]
+}
