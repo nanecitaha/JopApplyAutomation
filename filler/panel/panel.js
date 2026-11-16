@@ -544,6 +544,7 @@ async function loadSettings() {
     const { signedIn } = await chrome.storage.local.get('signedIn');
     $('connectedAs').textContent = `Linked to ${connection.site || connection.server}${signedIn && signedIn.name ? ` as ${signedIn.name}` : ''}.`;
   }
+  $('workdayWhere').value = workdayWhere();
   $('useAi').checked = !!settings.useAi;
   $('autoRun').checked = !!settings.autoRun;
   $('displayResumePath').checked = !!settings.displayResumePath;
@@ -557,7 +558,7 @@ async function saveSettings() {
     tailorTimeout: Math.max(10, Number($('tailorTimeout').value) || 180),
     threshold: Math.min(0.95, Math.max(0.4, Number($('threshold').value) || 0.6)), autoRun: $('autoRun').checked,
     displayResumePath: $('displayResumePath').checked, useAi: $('useAi').checked,
-    autoDelay: Math.max(1, Number($('autoDelay').value) || 15) };
+    autoDelay: Math.max(1, Number($('autoDelay').value) || 15), workdayWhere: $('workdayWhere').value === 'server' ? 'server' : 'chrome' };
   const f = $('fixedFile').files[0];
   const toSet = { settings };
   if (f) toSet.fixedResume = await blobToFile(f, f.name);
@@ -631,12 +632,94 @@ async function markApplied() {
 
 // ---------- adapters: which filler a site gets ----------
 // Most application forms are one page and are filled here, in your tab. Multi-page sites that need an account
-// (Workday) go to the page-by-page filler, which the server runs in its own Chrome window. In an Auto batch it
-// submits once nothing on Review blocks it; otherwise it stops at Review: you check it and click Submit in that
-// window, and this panel sees the result.
+// (Workday) go to the page-by-page filler: in this Chrome, in your tab (docs/phase-3-workday.md), or for an admin who
+// chose it, on the server in its own Chrome window. In an Auto batch it submits once nothing on Review blocks it;
+// otherwise it stops at Review: you check it and click Submit, and this panel sees the result.
 const ADAPTERS = [
-  { name: 'Page-by-page filler', hosts: /\.(myworkdayjobs|myworkdaysite)\.com$/i, apply: applyWithSmartFiller },
+  { name: 'Page-by-page filler', hosts: /\.(myworkdayjobs|myworkdaysite)\.com$/i,
+    apply: job => (workdayWhere() === 'chrome' ? applyWorkdayHere(job) : applyWithSmartFiller(job)) },
 ];
+
+// ---------- Workday in this Chrome ----------
+// A copy downloaded from the website fills Workday in its own Chrome; the server's own copy (loaded from the repo) on
+// the server, as before. Settings can change it (on the server: admins only).
+const workdayWhere = () => settings.workdayWhere || (connection ? 'chrome' : 'server');
+let workdayModule = null;
+async function workdayFiller() {
+  if (!workdayModule) {
+    globalThis.SFExtension = true; // the engine's copy then never reaches for the server's own files
+    workdayModule = await import('../workday/run.js');
+  }
+  return workdayModule;
+}
+const SUBMITTED_TEXT = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
+
+async function coverLetterFile() {
+  const res = await fetch(settings.tailorUrl.replace(/\/+$/, '') + '/cover-letter', { headers: serverHeaders() });
+  if (!res.ok) return null;
+  return blobToFile(await res.blob(), nameFromDisposition(res) || 'Cover_Letter.pdf');
+}
+
+// After Review, in a batch: waits for you to press Submit on the page (its confirmation shows), or for a batch button.
+async function waitForSubmit(tabId) {
+  for (;;) {
+    await sleep(2000);
+    if (batch && batch.stop) return { outcome: 'stopped' };
+    if (manualChoice) return manualChoice;
+    let text = '';
+    try {
+      const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: () => (document.body ? document.body.innerText.slice(0, 5000) : '') });
+      text = (res && res.result) || '';
+    } catch (e) {
+      return { outcome: 'needs_human', reason: 'Filled to Review; the tab was closed without submitting.' };
+    }
+    if (SUBMITTED_TEXT.test(text)) return { outcome: 'applied', submitted: true, reason: null };
+  }
+}
+
+// Fills one Workday job in this Chrome's tab. Returns { outcome, reason, submitted } like applyWithSmartFiller.
+async function applyWorkdayHere(job) {
+  const say = t => (batch ? batchMsg : status)(`${job.company ? job.company + ': ' : ''}${t}`);
+  const tabId = batch ? batch.tabId : ((await chrome.tabs.query({ active: true, currentWindow: true }))[0] || {}).id;
+  if (!tabId) return { outcome: 'needs_human', reason: 'No tab to fill in.' };
+  try { await bg({ type: 'syncBank' }); } catch (e) { /* the copy in Chrome is used */ }
+  const { bank, fixedResume } = await chrome.storage.local.get(['bank', 'fixedResume']);
+  const stop = { stopped: false };
+  manualChoice = null;
+  if (batch) $('batchManual').hidden = false;
+  const watch = setInterval(() => { if (batch && (batch.stop || manualChoice)) stop.stopped = true; }, 300);
+  try {
+    const W = await workdayFiller();
+    say('Filling this Workday application in this tab. Keep this panel open. Chrome shows "Smart Filler started debugging this browser" while it fills.');
+    let r;
+    try {
+      r = await W.fillWorkday({ tabId, url: job.applyUrl, base: settings.tailorUrl.replace(/\/+$/, ''), headers: async (extra = {}) => serverHeaders(extra),
+        bank: (bank && bank.entries) || {},
+        getResume: settings.resumeMode === 'tailor' ? (jd, techStack, page, stackError) => getResume(jd, techStack, page, stackError) : null,
+        getCoverLetter: coverLetterFile, fallbackResume: settings.resumeMode === 'off' ? null : fixedResume || null,
+        submit: !!(batch && currentMode() === 'auto' && job.applicationId), applicationId: Number.isInteger(job.applicationId) ? job.applicationId : null,
+        jobRegion: job.region === 'us' ? 'us' : '', useAi: !!settings.useAi, say, stop });
+    } catch (e) {
+      return { outcome: 'needs_human', reason: `Smart Filler couldn't fill this tab: ${e.message}` };
+    }
+    if (batch) batch.resumeSource = r.resumeSource || null;
+    const todo = (r.needsYou || []).map(n => `${n.page}: ${n.todo}`);
+    if (todo.length) $('resume').prepend(h('div', { class: 'blocker warn' }, `What you need to do: ${todo.join(' · ')}`));
+    if (batch && batch.stop) return { outcome: 'stopped' };
+    if (manualChoice) return manualChoice;
+    if (r.status === 'submitted') return { outcome: 'applied', submitted: true, reason: null };
+    if (r.status === 'ready') {
+      if (!batch) return { outcome: 'ready', reason: 'Filled to Review. Check it and press Submit on the page.' };
+      say('Filled to Review. Check it and press Submit on the page, or use the buttons below.');
+      return waitForSubmit(tabId);
+    }
+    const outcome = { closed: 'closed', skipped: 'skipped', stopped: batch ? 'stopped' : 'needs_human' }[r.status] || 'needs_human';
+    return { outcome, reason: r.reason };
+  } finally {
+    clearInterval(watch);
+    if (batch) $('batchManual').hidden = true;
+  }
+}
 function adapterFor(url) {
   let host = '';
   try { host = new URL(url).hostname; } catch (e) { return null; }
@@ -734,7 +817,7 @@ async function batchLoop() {
     const adapter = job.filler === 'smart' ? ADAPTERS[0] : adapterFor(job.applyUrl);
     let outcome;
     if (adapter) {
-      batchMsg(`Job ${job.position} of ${job.planned}: ${job.company || ''} - ${job.title} goes to the ${adapter.name.toLowerCase()}, in its own window.`);
+      batchMsg(`Job ${job.position} of ${job.planned}: ${job.company || ''} - ${job.title} goes to the ${adapter.name.toLowerCase()}, ${workdayWhere() === 'chrome' ? 'in this tab' : 'in its own window'}.`);
       outcome = await adapter.apply(job);
     } else {
       const tab = await openAndWait(batch.tabId, job.applyUrl);

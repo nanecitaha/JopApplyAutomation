@@ -100,6 +100,12 @@
       Smart Filler section. Pick Fixed file there to use the file you choose here.</div>
     <label>Tailor timeout (seconds) <input id="tailorTimeout" type="number" min="10" max="600"></label>
     <label>Fixed resume file <input id="fixedFile" type="file" accept=".pdf,.doc,.docx"></label>
+    <label>Workday applications
+      <select id="workdayWhere">
+        <option value="chrome">Fill in this Chrome, in my tab</option>
+        <option value="server">Fill on the server (admins only)</option>
+      </select>
+    </label>
     <div id="fixedName" class="muted"></div>
     <label>Fuzzy match threshold (0.5 = loose, 0.8 = strict) <input id="threshold" type="number" min="0.4" max="0.95" step="0.05"></label>
     <label class="check"><input id="autoRun" type="checkbox"> Fill automatically when the panel opens</label>

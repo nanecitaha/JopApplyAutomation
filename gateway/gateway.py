@@ -138,7 +138,8 @@ EXT_CALLS = 240                    # Smart Filler calls per person per minute
 # server's /tailor. Anything else is 404.
 EXT_SERVER = {'/bank', '/bank/upsert', '/tailor', '/generate', '/cover-letter', '/tech-stack', '/ai/answer', '/ai/choose',
               '/ai/repair', '/job-check', '/job-location', '/filler-for', '/next-job', '/mark-applied', '/batch/start',
-              '/batch/next', '/batch/stop', '/spend', '/test'}
+              '/batch/next', '/batch/stop', '/spend', '/test',
+              '/experience', '/smart-fill/record'}  # Workday in Smart Filler (docs/phase-3-workday.md)
 EXT_SERVER_PATTERN = re.compile(r'^/applications/\d{1,12}/(submitting|finish)$')
 # These start the Workday filler on the VPS itself: admins only.
 EXT_ADMIN_PATTERN = re.compile(r'^/smart-fill/(start|[0-9a-f]{10}|[0-9a-f]{10}/stop)$')
@@ -148,7 +149,7 @@ FILLER_DIR = os.path.join(ROOT, 'filler')
 STATIC_DIR = os.path.join(ROOT, 'gateway', 'static', 'extension')
 # What goes into a person's Smart Filler download: the extension's own files only.
 ZIP_SKIP_DIRS = {'test-harness', 'node_modules', '.git', '__pycache__'}
-ZIP_SKIP_FILES = {'package.json', 'package-lock.json', '.gitignore', 'connection.json', '.DS_Store', 'sync-finder.mjs'}
+ZIP_SKIP_FILES = {'package.json', 'package-lock.json', '.gitignore', 'connection.json', '.DS_Store', 'sync-finder.mjs', 'sync-engine.mjs'}
 
 
 def filler_manifest():
@@ -1118,6 +1119,13 @@ EXTENSION_FAQ = (
     ('LinkedIn shows a check or asks me to sign in',
      'Smart Filler stops that search at once and tells you. Sign in to LinkedIn or finish the check yourself, wait a '
      'while, and run the search again. It never tries to get around a check.'),
+    ('Workday: Chrome says "Smart Filler started debugging this browser"',
+     'That bar shows while Smart Filler fills a Workday application: Workday\'s forms only take real clicks and typing, '
+     'which Chrome allows through that switch. It works only in that tab and goes away when the fill ends. Press '
+     '<b>Cancel</b> on it to stop the fill. Keep the Smart Filler panel open while it fills.'),
+    ('Workday asks me to sign in or create an account',
+     'Sign in or create your account yourself, in that tab (Chrome can save the password for you). Smart Filler waits, '
+     'then goes on by itself. It never makes accounts or types passwords for you.'),
     ('How many jobs can I find?',
      'Up to 50 new jobs per search or job board, and 4 searches or boards in a row (200 jobs). Then start applying: '
      'the next search opens after you started an application and 6 hours have passed. With 500 jobs waiting, apply to '

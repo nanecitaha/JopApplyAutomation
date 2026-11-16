@@ -1,11 +1,19 @@
-import { createRequire } from 'node:module';
-import { keyHeaders } from '../../finder/src/shared/accessKey.js';
 import { resolveChoice } from './recovery.js';
-import { uidOf } from '../../finder/src/shared/scoped.js';
 
-// The same matching rules as the extension filler, so an answer means the same thing in both.
-const require = createRequire(import.meta.url);
-require('../../filler/lib/match.js');
+// This file also runs inside Smart Filler (a copy in filler/workday/engine/, docs/phase-3-workday.md), where the
+// extension has loaded match.js already and the server's key travels in headers the extension gives. Only under Node
+// does it load the Node-only parts: the key file, the person's id, and match.js. (Tests of the extension's copy run
+// under Node and set globalThis.SFExtension, as the extension does.)
+const NODE = typeof process !== 'undefined' && !!process.versions?.node && !globalThis.SFExtension;
+let keyHeaders = (headers = {}) => headers;
+let uidOf = () => { throw new Error('loadBank runs only under Node.'); };
+if (NODE) {
+  ({ keyHeaders } = await import('../../finder/src/shared/accessKey.js'));
+  ({ uidOf } = await import('../../finder/src/shared/scoped.js'));
+  // The same matching rules as the extension filler, so an answer means the same thing in both.
+  const { createRequire } = await import('node:module');
+  createRequire(import.meta.url)('../../filler/lib/match.js');
+}
 export const M = globalThis.JAFMatch;
 
 const THRESHOLD = 0.6;
@@ -60,7 +68,8 @@ const EXACT_ONLY = /\bextension\b|\bext\.?$|middle name|address line 2|suffix|al
 const AI_KIND = { listbox: 'select', multiselect: 'combo', checkgroup: 'checkbox', textarea: 'textarea', text: 'text', select: 'select', radio: 'radio', checkbox: 'checkbox' };
 
 // The local app's server: AI answers (from the resume, with its own safety checks and spend limit) and the skip rules.
-export function serverApi(base, { budget = null, onUsage = () => {} } = {}) {
+// headers: the extension's own (its key, Chrome and version); under Node, the server's key file.
+export function serverApi(base, { budget = null, onUsage = () => {}, headers = null } = {}) {
   const usage = { requests: 0, modelCalls: 0, inputTokens: 0, outputTokens: 0, estimatedUsd: 0, unmeteredRequests: 0, blockedRequests: 0 };
   const byPurpose = Object.create(null);
 
@@ -72,7 +81,7 @@ export function serverApi(base, { budget = null, onUsage = () => {} } = {}) {
       throw new Error('The AI call limit for this job was reached.');
     }
     if (metered) usage.requests++;
-    const r = await fetch(base + path, { method: 'POST', headers: keyHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });
+    const r = await fetch(base + path, { method: 'POST', headers: await (headers || keyHeaders)({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });
     if (metered) {
       const header = r.headers.get('X-Filler-AI-Usage');
       let rows;

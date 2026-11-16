@@ -67,8 +67,10 @@ HOME_LOCATION = config.get("home_location", "")
 
 # Each person's own files. The admin's are the ones in config.json (private/, as before); everyone else's are in their
 # folder, data/users/<id>/, which only the app writes (uploads from their Account page).
-Files = collections.namedtuple('Files', 'template output_dir backup_resume style cover_letters home_location file_name')
+Files = collections.namedtuple('Files', 'template output_dir backup_resume style cover_letters home_location file_name experience')
 USERS_DIR = os.path.join(os.path.dirname(DB_PATH), 'users')
+# Jobs and schools for Workday's My Experience page (smart-filler/experience.example.json).
+EXPERIENCE_PATH = project_path(config.get('experience_path', 'private/experience.json'))
 
 
 def files():
@@ -76,7 +78,7 @@ def files():
         who = store.person(db(), store.uid(db()))
         folder = (who['folder'] if who else '') or '.'
         if folder == '.':
-            g.files = Files(TEMPLATE_PATH, OUTPUT_DIR, BACKUP_RESUME, STYLE_PATH, COVER_LETTER_PATHS, HOME_LOCATION, FILE_NAME)
+            g.files = Files(TEMPLATE_PATH, OUTPUT_DIR, BACKUP_RESUME, STYLE_PATH, COVER_LETTER_PATHS, HOME_LOCATION, FILE_NAME, EXPERIENCE_PATH)
         else:
             base = os.path.join(USERS_DIR, who['id'])
             if not re.fullmatch(r'[0-9a-f-]{36}', who['id']):
@@ -86,7 +88,8 @@ def files():
             g.files = Files(os.path.join(private, 'Template.docx'), os.path.join(base, 'resumes'), os.path.join(private, 'resume-backup.pdf'),
                             os.path.join(private, 'answer-style.md'),
                             [os.path.join(private, 'cover-letter.pdf'), os.path.join(private, 'cover-letter.docx')],
-                            settings.get('home_location') or '', settings.get('file_name') or 'Resume.docx')
+                            settings.get('home_location') or '', settings.get('file_name') or 'Resume.docx',
+                            os.path.join(private, 'experience.json'))
     return g.files
 
 
@@ -706,6 +709,17 @@ def cover_letter():
     return send_file(path, as_attachment=True, download_name=name)
 
 
+# For Smart Filler's Workday filler: the person's jobs and schools (from Getting started or their Account page).
+@app.route('/experience', methods=['GET'])
+def experience():
+    try:
+        with open(files().experience, encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = None
+    return jsonify({"experience": data if isinstance(data, dict) else None})
+
+
 @app.route('/test', methods=['GET'])
 def test():
     return jsonify({"status": "success"})
@@ -862,6 +876,24 @@ def smart_fill_status(run_id):
         except Exception as e:  # the record is for later reading; the run's own result still goes back to the panel
             print(f'Could not record filler run {run_id}: {type(e).__name__}')
     return jsonify(status or {"state": "starting", "message": "Starting…"})
+
+
+@app.route('/smart-fill/record', methods=['POST'])
+def smart_fill_record():
+    """A Workday fill that ran in the person's own Smart Filler (docs/phase-3-workday.md): its fields and AI calls go
+    into the database for them, the same way as a run on the server."""
+    data = request.json or {}
+    report, events = data.get('report'), data.get('events')
+    if not isinstance(report, dict) or not isinstance(report.get('pages', []), list) or not isinstance(events or [], list):
+        return jsonify({"ok": False, "message": "No report."}), 400
+    application = data.get('applicationId')
+    if application is not None:
+        mine = isinstance(application, int) and not isinstance(application, bool) and db().execute(
+            'SELECT 1 FROM applications WHERE user_id = ? AND id = ?', (store.uid(db()), application)).fetchone()
+        if not mine:
+            return jsonify({"ok": False, "message": "Not your application."}), 404
+    fields, calls = filler_record.record_report(db(), report, events or [], application)
+    return jsonify({"ok": True, "fields": fields, "calls": calls})
 
 
 @app.route('/smart-fill/<run_id>/stop', methods=['POST'])

@@ -77,14 +77,26 @@ def record_run(conn, report_path, application_id=None, allowed_dir=None):
             report = json.load(f)
     except (OSError, ValueError):
         return 0, 0
+    audit = report.get('auditPath')
+    events = read_audit(audit) if audit and (not allowed_dir or inside(audit, allowed_dir)) else []
+    return record_report(conn, report, events, application_id)
+
+
+def record_report(conn, report, events, application_id=None):
+    """Writes one finished run's fields and AI calls for the connection's person, from its report and audit events (a
+    run on the server reads them from its files; Smart Filler sends them). Returns (fields, calls) written."""
     person = store.uid(conn)
-    job_url = report.get('url')
+    job_url = clip(report.get('url'), 2000)
     stamp = store.now()
-    site_errors = {(b.get('question'), b.get('entry') or ''): b for b in report.get('blockers') or []}
+    site_errors = {(b.get('question'), b.get('entry') or ''): b for b in report.get('blockers') or [] if isinstance(b, dict)}
     field_ids = {}
     n_fields = 0
-    for page in report.get('pages') or []:
-        for position, field in enumerate(page.get('fields') or [], start=1):
+    for page in (report.get('pages') or [])[:30]:
+        if not isinstance(page, dict):
+            continue
+        for position, field in enumerate((page.get('fields') or [])[:300], start=1):
+            if not isinstance(field, dict):
+                continue
             question = field.get('question') or ''
             blocker = site_errors.get((question, field.get('entry') or ''), {})
             site_error = blocker.get('why') if blocker.get('code') in ('invalid', 'field_error', 'page_error') else None
@@ -102,7 +114,7 @@ def record_run(conn, report_path, application_id=None, allowed_dir=None):
                                 clip(field.get('reason')), clip(site_error), 1, stamp))
             field_ids[(page.get('step'), question)] = cur.lastrowid
             n_fields += 1
-    calls = ai_calls_from(read_audit(report.get('auditPath'))) if report.get('auditPath') and (not allowed_dir or inside(report['auditPath'], allowed_dir)) else []
+    calls = ai_calls_from([e for e in events[:2000] if isinstance(e, dict)])
     for call in calls:
         response = call['response'] or {}
         conn.execute("""INSERT INTO ai_calls (user_id, application_id, field_id, kind, request, response, verdict, verdict_reason, kept, model, at)

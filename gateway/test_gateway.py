@@ -528,6 +528,11 @@ class SmartFillerCalls(Base):
         self.assertEqual((self.dashboard.seen[-1]['path'], json.loads(self.dashboard.seen[-1]['body'])), ('/bank/upsert', {'entries': [], 'deleted': []}))
         self.assertEqual(ext_call(browser, 'POST', '/ext/applications/12/finish', key, body={'outcome': 'applied'})[0], 200)
         self.assertIn(f'{user["email"]} POST /ext/applications/12/finish 200', '\n'.join(self.logged))
+        # Workday in Smart Filler (docs/phase-3-workday.md): everyone's copy reads its experience and records its runs.
+        self.assertEqual(ext_call(browser, 'GET', '/ext/experience', key)[0], 200)
+        self.assertEqual(self.dashboard.seen[-1]['path'], '/experience')
+        self.assertEqual(ext_call(browser, 'POST', '/ext/smart-fill/record', key, body={'report': {'pages': []}, 'events': []})[0], 200)
+        self.assertEqual(self.dashboard.seen[-1]['path'], '/smart-fill/record')
 
     def test_nothing_reaches_the_app_without_a_good_key_a_signed_in_chrome_and_a_listed_path(self):
         user, key = self.ready_person()

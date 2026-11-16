@@ -1446,6 +1446,48 @@ class FillerRecordAndActivity(Base):
         self.assertEqual(filler_record.record_run(self.conn, report, None, allowed_dir=os.path.join(TMP, 'smart-filler')), (0, 0))
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM filler_fields').fetchone()[0], 0)
 
+    def test_smart_filler_records_its_own_workday_run_for_its_person_only(self):
+        """Workday in Smart Filler (docs/phase-3-workday.md): the run's report and AI timeline come in the request."""
+        add_person(self.conn, OTHER, 'other-key', name='Other Person')
+        url = add_job(self.conn, 1)
+        self.conn.execute("""INSERT INTO applications (user_id, job_url, company, status, started_at) VALUES (?, ?, 'Acme', 'in_progress', 'x')""", (ADMIN, url))
+        self.conn.commit()
+        mine = self.conn.execute('SELECT id FROM applications WHERE user_id = ?', (ADMIN,)).fetchone()[0]
+        with open(self.made_up_run(os.path.join(TMP, 'smart-filler')), encoding='utf-8') as f:
+            report = json.load(f)
+        with open(report.pop('auditPath'), encoding='utf-8') as f:
+            events = [json.loads(line) for line in f if line.strip()]
+        other = {'HTTP_X_JOB_APPLY_KEY': 'other-key'}
+        # Someone else's application id is refused, and nothing is written.
+        r = self.web.post('/smart-fill/record', json={'report': report, 'events': events, 'applicationId': mine}, environ_base=other)
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM filler_fields').fetchone()[0], 0)
+        r = self.web.post('/smart-fill/record', json={'report': report, 'events': events}, environ_base=other).get_json()
+        self.assertEqual((r['ok'], r['fields'], r['calls']), (True, 3, 2))
+        rows = self.conn.execute('SELECT user_id, application_id, answer FROM filler_fields ORDER BY id').fetchall()
+        self.assertEqual({(row['user_id'], row['application_id']) for row in rows}, {(OTHER, None)})
+        self.assertEqual(rows[1]['answer'], 'Test_Person_Resume.pdf')
+        self.assertEqual({c[0] for c in self.conn.execute('SELECT user_id FROM ai_calls').fetchall()}, {OTHER})
+        r = self.web.post('/smart-fill/record', json={'report': report, 'events': events, 'applicationId': mine}).get_json()
+        self.assertTrue(r['ok'])
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM filler_fields WHERE user_id = ? AND application_id = ?', (ADMIN, mine)).fetchone()[0], 3)
+        self.assertEqual(self.web.post('/smart-fill/record', json={'report': 'nope'}).status_code, 400)
+
+    def test_experience_is_each_persons_own_file(self):
+        add_person(self.conn, OTHER, 'other-key', name='Other Person')
+        users = tempfile.mkdtemp()
+        admin_file = os.path.join(users, 'admin-experience.json')
+        with open(admin_file, 'w', encoding='utf-8') as f:
+            json.dump({'jobs': [{'title': 'Admin job', 'company': 'A'}], 'education': []}, f)
+        other = {'HTTP_X_JOB_APPLY_KEY': 'other-key'}
+        with mock.patch.object(server, 'USERS_DIR', users), mock.patch.object(server, 'EXPERIENCE_PATH', admin_file):
+            self.assertEqual(self.web.get('/experience', environ_base=other).get_json(), {'experience': None})
+            os.makedirs(os.path.join(users, OTHER, 'private'))
+            with open(os.path.join(users, OTHER, 'private', 'experience.json'), 'w', encoding='utf-8') as f:
+                json.dump({'jobs': [{'title': 'Their job', 'company': 'B'}], 'education': []}, f)
+            self.assertEqual(self.web.get('/experience', environ_base=other).get_json()['experience']['jobs'][0]['title'], 'Their job')
+            self.assertEqual(self.web.get('/experience').get_json()['experience']['jobs'][0]['title'], 'Admin job')
+
     def test_every_change_through_the_server_is_logged_without_what_was_typed(self):
         url = add_job(self.conn, 1)
         self.web.post('/mark-applied', json={'url': url})

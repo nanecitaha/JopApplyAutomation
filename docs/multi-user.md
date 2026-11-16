@@ -154,7 +154,8 @@ Each phase is its own branch off `dev` with its own test plan.
 2. **The extension from anywhere.** The gateway carries the extension's requests over HTTPS with its key, and every
    crawl for a person runs in their own Chrome, not on the VPS. Design: [phase-2-extension.md](phase-2-extension.md).
    The domain (weapplywise.com), IIS HTTPS and ports 443/80 are in place.
-3. **Workday in the extension.** The page-by-page filler moves into the extension.
+3. **Workday in the extension.** The page-by-page filler moves into the extension. Design and what was built:
+   [phase-3-workday.md](phase-3-workday.md).
 
 ## Phase 1 test plan
 
