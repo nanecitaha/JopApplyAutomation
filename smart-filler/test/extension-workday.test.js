@@ -208,7 +208,7 @@ test('with job-site accounts off it never makes an account: the person signs in'
   const { r, log, said } = await run('/job-wdaccount', { account: { enabled: false, email: 'person@example.test', password: null, status: null },
     ask: async () => null, signInWait: 3000 });
   assert.equal(r.status, 'needs_human');
-  assert.ok(said.some((t) => /Sign in or create your account/.test(t) && /Smart Filler section, tick "Let Smart Filler create and sign in to job-site accounts for me"/.test(t)),
+  assert.ok(said.some((t) => /Sign in or create your account/.test(t) && /\/#smart-filler, in the Smart Filler section tick "Let Smart Filler create and sign in to job-site accounts for me"/.test(t)),
     'it says where to switch account making on');
   assert.equal(log.signups, undefined);
   assert.equal(log.signins.length, 0);
