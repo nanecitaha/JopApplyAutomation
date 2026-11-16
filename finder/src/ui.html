@@ -285,9 +285,14 @@
         <span class="muted">Applying a sort or restoring an order saves the order it replaces first, as a backup.</span></div>
       <div id="order-list"></div>
     </details>
+    <div class="row" id="pick-bar">
+      <button class="btn small" id="skip-picked" disabled>Remove selected</button>
+      <button class="btn small ghost" id="clear-queue" title="Every New and ReadyToApply job becomes Skipped">Clear queue</button>
+      <span class="muted" id="pick-count">Tick jobs to remove them from what you apply to. Removed jobs become Skipped and don't come back from searches; set one back to New any time.</span>
+    </div>
     <div class="scroll">
       <table>
-        <thead><tr><th>#</th><th>Title</th><th>Company</th><th>Location</th><th>Tags</th><th>Status</th></tr></thead>
+        <thead><tr><th><input type="checkbox" id="pick-all" aria-label="Select every job on this page"></th><th>#</th><th>Title</th><th>Company</th><th>Location</th><th>Tags</th><th>Status</th></tr></thead>
         <tbody id="jobs"></tbody>
       </table>
     </div>
@@ -449,7 +454,11 @@ async function loadJobs() {
       ? 'Queue order is the order batches apply in. To drag rows, clear the filters (Reset), or use Apply to queue to put these jobs on top.'
       : 'This sort only changes what you see. Batches follow Queue order; use Apply to queue to make it the apply order (your order is saved first).';
   const rows = data.jobs.map((job, i) => {
+    const pick = el('input', { type: 'checkbox', 'aria-label': `Select ${job.title}`, checked: picked.has(job.url),
+      disabled: job.status === 'Applying' || job.status === 'Applied' || job.status === 'Skipped' });
+    pick.addEventListener('change', () => { if (pick.checked) picked.add(job.url); else picked.delete(job.url); showPicked(); });
     const row = el('tr', { onclick: () => showDetail(job.url) },
+    el('td', { onclick: (e) => e.stopPropagation() }, pick),
     el('td', { class: 'pos' },
       drag && job.queued && el('span', { class: 'grip', title: 'Drag to change the apply order' }, '⠿'),
       sort === 'custom' && job.queued ? String(data.offset + i + 1) : ''),
@@ -466,12 +475,44 @@ async function loadJobs() {
     if (drag && job.queued) makeDraggable(row, job);
     return row;
   });
-  fill($('#jobs'), ...(rows.length ? rows : [el('tr', {}, el('td', { colspan: 6, class: 'muted' }, 'No jobs match.'))]));
+  fill($('#jobs'), ...(rows.length ? rows : [el('tr', {}, el('td', { colspan: 7, class: 'muted' }, 'No jobs match.'))]));
+  showPicked();
   const from = data.total ? data.offset + 1 : 0;
   $('#count').textContent = `${from}-${data.offset + data.jobs.length} of ${data.total}`;
   $('#prev').disabled = data.offset === 0;
   $('#next').disabled = data.offset + data.jobs.length >= data.total;
 }
+
+// Ticked jobs, kept across pages and filters until they are removed.
+const picked = new Set();
+function showPicked() {
+  $('#skip-picked').disabled = !picked.size;
+  $('#skip-picked').textContent = picked.size ? `Remove selected (${picked.size})` : 'Remove selected';
+  const boxes = [...$('#jobs').querySelectorAll('input[type=checkbox]:not(:disabled)')];
+  $('#pick-all').checked = boxes.length > 0 && boxes.every((b) => b.checked);
+}
+$('#pick-all').addEventListener('change', () => {
+  for (const box of $('#jobs').querySelectorAll('input[type=checkbox]:not(:disabled)')) {
+    box.checked = $('#pick-all').checked;
+    box.dispatchEvent(new Event('change'));
+  }
+});
+$('#skip-picked').addEventListener('click', attempt(async () => {
+  if (!picked.size || !confirm(`Remove ${picked.size} job${picked.size === 1 ? '' : 's'} from what you apply to? They become Skipped.`)) return;
+  const r = await api('/api/jobs/skip', { urls: [...picked] });
+  picked.clear();
+  toast(`Removed ${r.skipped} job${r.skipped === 1 ? '' : 's'}. They're under Status: Skipped if you want one back.`);
+  loadJobs();
+  loadSummary();
+}));
+$('#clear-queue').addEventListener('click', attempt(async () => {
+  if (!confirm('Clear your whole queue? Every New and ReadyToApply job becomes Skipped, so batches apply to nothing until new jobs are found.')) return;
+  const r = await api('/api/queue/clear', {});
+  picked.clear();
+  toast(`Cleared the queue: ${r.skipped} job${r.skipped === 1 ? '' : 's'} skipped.`);
+  loadJobs();
+  loadSummary();
+}));
 
 // Drag and drop between rows of the same group (ReadyToApply or New). The drop saves right away.
 let dragged = null;

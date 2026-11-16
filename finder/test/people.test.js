@@ -175,3 +175,34 @@ test('a crawl from the dashboard runs for the person who started it, and only th
   assert.equal(runner.recent(8, ADMIN).length, 0);
   assert.equal(runner.recent(8, OTHER).length, 1);
 });
+
+// Clear queue and Remove selected: jobs become Skipped for that person only, and a later search doesn't bring them back.
+test('Clear queue and Remove selected skip only the asker\'s own jobs, and searches don\'t add them back', async () => {
+  const f = await twoPeople();
+  const status = (db, n) => db.prepare('SELECT status FROM user_jobs WHERE user_id = ? AND url = ?').get(db.uid, gh(n))?.status;
+  try {
+    f.mine.prepare("UPDATE user_jobs SET status = 'Applied' WHERE user_id = ? AND url = ?").run(ADMIN, gh(2));
+    // Remove selected: the other person ticks their 4 and the admin's 1 (not theirs): only 4 changes.
+    assert.deepEqual((await f.other('/api/jobs/skip', { urls: [gh(4), gh(1)] })).data, { skipped: 1 });
+    assert.equal(status(f.theirs, 4), 'Skipped');
+    assert.equal(status(f.mine, 1), 'New');
+    assert.equal((await f.other('/api/jobs/skip', { urls: [] })).status, 400);
+    // An Applied job stays Applied, even when ticked.
+    assert.deepEqual((await f.admin('/api/jobs/skip', { urls: [gh(2)] })).data, { skipped: 0 });
+    assert.equal(status(f.mine, 2), 'Applied');
+    // Clear queue: every New and ReadyToApply job of the asker, nobody else's.
+    f.mine.prepare("UPDATE user_jobs SET status = 'ReadyToApply' WHERE user_id = ? AND url = ?").run(ADMIN, gh(3));
+    assert.deepEqual((await f.admin('/api/queue/clear', {})).data, { skipped: 2 }); // 1 New, 3 ReadyToApply
+    assert.deepEqual([status(f.mine, 1), status(f.mine, 2), status(f.mine, 3)], ['Skipped', 'Applied', 'Skipped']);
+    assert.equal(status(f.theirs, 3), 'New');
+    assert.equal((await f.admin('/api/summary')).data.queue, 0); // "My queue"; "Open jobs" counts every open posting
+    // The same jobs found again by a search stay Skipped; a new one comes in as New.
+    const again = recordCrawled(f.mine, [crawled(1), crawled(3), crawled(9)], { now: NOW, bigTech: [] });
+    assert.equal(again.added, 1);
+    assert.deepEqual([status(f.mine, 1), status(f.mine, 3), status(f.mine, 9)], ['Skipped', 'Skipped', 'New']);
+    // And one can be put back.
+    assert.equal((await f.admin('/api/status', { url: gh(1), status: 'New' })).data.status, 'New');
+  } finally {
+    f.close();
+  }
+});

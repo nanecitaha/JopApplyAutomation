@@ -7,7 +7,7 @@ import { addJobs } from './addJobs.js';
 import { loadBigTech } from './config.js';
 import { crawlerNames } from './crawlers/index.js';
 import { boardLabel, platformName } from './boards.js';
-import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, STATUSES, touchSearches } from './db.js';
+import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, skipJobs, STATUSES, touchSearches } from './db.js';
 import { importBoards } from './discover.js';
 import { askExtension, crawlAllowed, extensionRoutes, extensionStatus, followBoard, followedBoards, readFillerSettings, saveFillerSettings, unfollowBoard } from './extCrawl.js';
 import { moveJob, placeByDate } from './queue.js';
@@ -623,6 +623,13 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     'POST /api/answer': ({ my, body }) => editAnswer(my, body, now()),
     'POST /api/reapply': ({ my, body }) => reapply(my, body),
     'POST /api/queue/move': ({ my, body }) => moveJob(my, body),
+    // Take jobs off the list to apply to (they become Skipped): the ones ticked in the list, or the whole queue.
+    'POST /api/jobs/skip': ({ my, body }) => {
+      if (!Array.isArray(body.urls) || !body.urls.length) throw fail(400, 'Tick the jobs to remove first.');
+      if (body.urls.length > 1000) throw fail(400, 'At most 1000 jobs at a time.');
+      return { skipped: skipJobs(my, body.urls, now()) };
+    },
+    'POST /api/queue/clear': ({ my }) => ({ skipped: skipJobs(my, null, now()) }),
     // Saved queue orders: save the apply order, put it back, or reorder the queue by the list's filters and sort.
     'GET /api/queue/orders': ({ my }) => listQueueOrders(my),
     'POST /api/queue/orders/save': ({ my, body }) => saveQueueOrder(my, body, now()),

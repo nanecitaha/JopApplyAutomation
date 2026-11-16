@@ -366,6 +366,31 @@ export function setStatus(db, url, status) {
   return canonical;
 }
 
+// Takes jobs off this person's list of jobs to apply to: they become Skipped, so batches never pick them and a later
+// search or board poll doesn't add them again (a job is added only once per person). It can be set back to New any
+// time. urls: these jobs, whatever their status but Applying or Applied (a job being applied to, or one already applied
+// to, stays as it is); no urls: the whole queue (New and ReadyToApply). Returns how many changed.
+export function skipJobs(db, urls = null, now = new Date()) {
+  const me = uidOf(db);
+  const stamp = now.toISOString();
+  if (urls === null) {
+    const marks = QUEUE_STATUSES.map(() => '?').join(', ');
+    return Number(db.prepare(`UPDATE user_jobs SET status = 'Skipped', updated_at = ? WHERE user_id = ? AND status IN (${marks})`)
+      .run(stamp, me, ...QUEUE_STATUSES).changes);
+  }
+  const one = db.prepare("UPDATE user_jobs SET status = 'Skipped', updated_at = ? WHERE user_id = ? AND url = ? AND status NOT IN ('Applying', 'Applied', 'Skipped')");
+  let changed = 0;
+  db.exec('BEGIN');
+  try {
+    for (const url of new Set(urls.map((u) => canonicalUrl(String(u))))) changed += Number(one.run(stamp, me, url).changes);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return changed;
+}
+
 // `queue` = status New and not manual-only: the jobs waiting for this person.
 export function queryJobs(db, { queue = false, status, manual = false, region, limit = 50 } = {}) {
   const where = ['j.closed_at IS NULL'];
