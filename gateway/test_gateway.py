@@ -160,7 +160,14 @@ class Base(unittest.TestCase):
         self.assertEqual(status, 200, text)
         return a
 
+    def with_files(self, user_id):
+        """Their resume and cover letter are on file (the first step of Getting started)."""
+        for kind, name in (('template', 'Resume.docx'), ('cover_letter', 'Letter.docx')):
+            self.people.write("INSERT INTO user_files (user_id, kind, file_name, size, sha256, path, uploaded_at) VALUES (?, ?, ?, 1, 'x', 'x', 'x')",
+                              (user_id, kind, name))
+
     def finish_start(self, user_id):
+        self.with_files(user_id)
         self.people.write("INSERT INTO onboarding (user_id, started_at, completed_at) VALUES (?, 'x', 'x')", (user_id,))
 
     def first_sign_in(self, browser, email):
@@ -569,13 +576,13 @@ class SmartFillerCalls(Base):
                  b'Content-Length: ' + str(len(body)).encode() + b'\r\n\r\n' + body)
         second = b'GET /gateway/login HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'
         with socket.create_connection(('127.0.0.1', self.port), timeout=10) as s:
-            s.sendall(first + second)
+            s.sendall(first + second + b'GET /gateway/login HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
             data = b''
             while chunk := s.recv(65536):
                 data += chunk
-        self.assertTrue(data.startswith(b'HTTP/1.1 403'), data[:80])
-        self.assertIn(b'Connection: close', data.split(b'\r\n\r\n')[0])
-        self.assertNotIn(b'501', data)  # the unread body was never taken for a request
+        statuses = re.findall(rb'HTTP/1\.1 (\d{3}) ', data)
+        self.assertEqual(statuses, [b'403', b'200', b'200'])  # the body was read and dropped; the next requests are themselves
+        self.assertNotIn(b'501', data)
 
     def test_when_the_app_is_down_the_extension_gets_a_plain_answer(self):
         user, key = self.ready_person()
@@ -662,7 +669,7 @@ class KeysUploadsAndBilling(Base):
         self.assertEqual(status, 200, text)
         path = os.path.join(self.dir, 'users', user['id'], 'private', 'resume-backup.pdf')
         self.assertEqual(open(path, 'rb').read(), b'%PDF-1.4 test resume')
-        row = self.people.one('SELECT kind, file_name, size FROM user_files WHERE user_id = ?', (user['id'],))
+        row = self.people.one("SELECT kind, file_name, size FROM user_files WHERE user_id = ? AND kind = 'resume_pdf'", (user['id'],))
         self.assertEqual(tuple(row), ('resume_pdf', 'My Resume.pdf', 20))
         self.assertEqual(self.upload(b, 'resume_pdf', 'fake.pdf', b'not a pdf')[0], 400)
         self.assertEqual(self.upload(b, 'template', '../../evil.docx', b'PK\x03\x04 test')[0], 200)
@@ -774,6 +781,75 @@ class GettingStartedAndMessages(Base):
         # The admin is never held back.
         self.assertEqual(a.get('/api/jobs', accept='application/json')[0], 200)
 
+    def draft(self, user_id, question_id, question, kind, answer, options=(), evidence='from the resume'):
+        """What the server's resume reading leaves (onboarding.prefill_from_resume), made here: the stand-in server can't."""
+        self.people.write("""INSERT INTO onboarding_drafts (user_id, question_id, question, kind, options, answer, evidence, made_at)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, 'x')""", (user_id, question_id, question, kind, json.dumps(list(options)), answer, evidence))
+
+    def test_resume_first_then_check_what_it_found_then_only_the_rest(self):
+        self.people.load_standard_questions()
+        questions = self.people.questions()
+        q = {x['question']: x for x in questions}
+        b, user = self.newcomer()
+        self.people.write("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 2, 'x', ?)", (user['id'], self.admin_id))
+        self.assertIn('Your resume and cover letter', b.get('/gateway/start')[1])  # files first
+        # The server reads the resume when the files are in (here: its drafts, made as it would).
+        self.draft(user['id'], q['Your graduation year']['id'], 'Your graduation year', 'text', '2018', evidence='B.S. Computer Science, 2018')
+        self.draft(user['id'], q['Did you graduate?']['id'], 'Did you graduate?', 'yes_no', 'Yes')
+        self.draft(user['id'], q['City']['id'], 'City', 'text', 'Austin')
+        self.draft(user['id'], None, 'How many years of experience do you have with Python?', 'text', '6')
+        self.draft(user['id'], None, 'Have you used Kubernetes in production?', 'yes_no', 'Yes')
+        self.dashboard.onboarding = {'ok': True, 'answers': 3, 'extra': 2}
+        status, _, headers = self.finish_with(b, {'template': ('Resume.docx', b'PK\x03\x04 resume'), 'cover_letter': ('Letter.docx', b'PK\x03\x04 letter')})
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/start'))
+        self.assertIn('/onboarding/prefill', [s['path'] for s in self.dashboard.seen])
+        page_text = b.get('/gateway/start')[1]
+        self.assertIn('I answered these from your resume. Please check them.', page_text)
+        self.assertIn('B.S. Computer Science, 2018', page_text)
+        self.assertIn('2 more about your skills', page_text)
+        self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 403)  # still not done
+        # They fix the year, empty the city (asked later), keep one extra and drop the other.
+        drafts = {d['question']: d['id'] for d in self.people.drafts(user['id'])}
+        form = {'csrf': b.csrf('/gateway/start'), f'd{drafts["Your graduation year"]}': '2019', f'd{drafts["Did you graduate?"]}': 'Yes',
+                f'd{drafts["City"]}': '', f'd{drafts["How many years of experience do you have with Python?"]}': '6',
+                f'd{drafts["Have you used Kubernetes in production?"]}': ''}
+        bad = dict(form, **{f'd{drafts["Did you graduate?"]}': 'Maybe'})
+        self.assertEqual(b.post('/gateway/start/review', bad)[0], 400)  # nothing saved on a wrong choice
+        self.assertEqual(self.people.answers(user['id']), {})
+        status, text, _ = b.post('/gateway/start/review', form)
+        self.assertEqual(status, 200, text)
+        self.assertIn('Saved 3 answers from your resume', text)
+        given = self.people.answers(user['id'])
+        self.assertEqual((given[q['Your graduation year']['id']], given[q['Did you graduate?']['id']]), ('2019', 'Yes'))
+        self.assertNotIn(q['City']['id'], given)
+        bank = {r['id']: r['answer'] for r in self.people.all('SELECT id, answer FROM answer_bank WHERE user_id = ?', (user['id'],))}
+        self.assertEqual(bank['std_grad_year'], '2019')
+        self.assertIn('6', [v for k, v in bank.items() if k.startswith('resume_')])
+        self.assertEqual(len([k for k in bank if k.startswith('resume_')]), 1)
+        # Now only what's left: 48 of the 50, City among them (the first one open comes next).
+        self.assertEqual(self.people.start_state(self.people.by_id(user['id'])), 'questions')
+        self.assertIn('Your phone number', b.get('/gateway/start')[1])
+        self.assertEqual(sum(1 for x in questions if x['id'] not in self.people.answers(user['id'])), 48)
+
+    def test_someone_who_came_back_is_offered_to_have_the_resume_read_and_can_answer_by_hand(self):
+        b, user = self.newcomer()
+        self.finish_start(user['id'])
+        self.people.load_standard_questions()
+        self.assertIn('Let me read your resume first', b.get('/gateway/start')[1])
+        # The AI can't (no credit): they're told why and answer by hand.
+        self.dashboard.onboarding = {'ok': False, 'message': 'Your AI credit is used up.'}
+        text = b.post('/gateway/start/read-resume', {'csrf': b.csrf('/gateway/start')})[1]
+        self.assertIn('read your resume this time (Your AI credit is used up.)', text)
+        self.assertIn('Question 1 of 50', b.get('/gateway/start')[1])
+        # Or they choose to answer by hand.
+        other, other_user = self.ask_for_access('Other Person', 'other@example.test')
+        self.approve(other_user['id'])
+        self.finish_start(other_user['id'])
+        self.first_sign_in(other, 'other@example.test')
+        status, _, headers = other.post('/gateway/start/skip-resume', {'csrf': other.csrf('/gateway/start')})
+        self.assertEqual(headers.get('Location'), '/gateway/start')
+        self.assertIn('Question 1 of 50', other.get('/gateway/start')[1])
+
     def test_the_command_line_loads_the_same_50(self):
         self.assertEqual(self.people.load_standard_questions(), 50)
         self.assertEqual(self.people.load_standard_questions(), 50)  # again: replaced, not added
@@ -795,6 +871,8 @@ class GettingStartedAndMessages(Base):
                                   ('Anything the AI should know about how to answer for you?', 'long', [], []))
         self.people.write("INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required) VALUES (9, 'Draft only', 'text', '[]', '[]', 1)")
         b, user = self.newcomer()
+        self.assertIn('Your resume and cover letter', b.get('/gateway/start')[1])  # files come first
+        self.with_files(user['id'])
         text = b.get('/gateway/start')[1]
         self.assertIn('Question 1 of 3', text)
         self.assertNotIn('Draft only', text)
@@ -804,8 +882,8 @@ class GettingStartedAndMessages(Base):
         self.assertIn('Question 2 of 3', text)
         self.assertIn('Question 1 of 3', self.answer(b, q2, [], 0)[1])  # Back works without an answer
         self.answer(b, q2, ['Day', 'Night'], 2)
-        status, text, _ = self.answer(b, q3, ['Keep it short.'], 3)
-        self.assertIn('Your resume', text)                            # on to the files
+        status, _, headers = self.answer(b, q3, ['Keep it short.'], 3)
+        self.assertEqual(headers.get('Location'), '/gateway/extension?welcome=1')  # files were in: done, on to Smart Filler
         bank = {r['id']: (r['answer'], json.loads(r['data'])) for r in self.people.all('SELECT id, answer, data FROM answer_bank WHERE user_id = ?', (user['id'],))}
         self.assertEqual(bank['veteran'][0], "I don't wish to answer")
         self.assertEqual(bank['veteran'][1]['aliases'], ['veteran status'])  # matching hints from the admin's entry
@@ -891,7 +969,8 @@ class GettingStartedAndMessages(Base):
         a.post('/gateway/admin/questions/save', {'csrf': csrf(), 'id': str(first), 'question': 'First, reworded?', 'kind': 'yes_no'})
         self.assertIn('Draft: nobody is asked', a.get('/gateway/admin/questions')[1])
         b, user = self.newcomer()
-        self.assertIn('Your resume', b.get('/gateway/start')[1])  # drafts are not asked
+        self.with_files(user['id'])
+        self.assertIn('All done', b.get('/gateway/start')[1])  # drafts are not asked
         a.post('/gateway/admin/questions/publish', {'csrf': csrf()})
         self.assertIn('Question 1 of 2', b.get('/gateway/start')[1])
         a.post('/gateway/admin/questions/delete', {'csrf': csrf(), 'id': str(second)})

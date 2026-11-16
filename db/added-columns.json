@@ -7,6 +7,8 @@
     ["user_devices", "removed_at", "TEXT"],
     ["search_runs", "via", "TEXT"],
     ["search_runs", "device", "TEXT"],
-    ["search_runs", "crawl_id", "INTEGER"]
+    ["search_runs", "crawl_id", "INTEGER"],
+    ["onboarding_questions", "from_resume", "INTEGER NOT NULL DEFAULT 0"],
+    ["onboarding", "prefilled_at", "TEXT"]
   ]
 }

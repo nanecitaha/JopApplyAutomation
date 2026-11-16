@@ -1206,6 +1206,49 @@ class GettingStarted(Base):
         self.assertEqual(self.via_gateway('/onboarding/cover-letter', OTHER).status_code, 401)
 
 
+    def test_the_resume_is_read_into_drafts_for_the_person_to_check_and_nothing_else(self):
+        from docx import Document
+        private = os.path.join(TMP, 'users', OTHER, 'private')
+        os.makedirs(private, exist_ok=True)
+        resume = Document()
+        resume.add_paragraph('Other Person. B.S. Computer Science, State University, 2018. Python, Kubernetes.')
+        resume.save(os.path.join(private, 'Template.docx'))
+        add = lambda pos, text, kind, options, from_resume: self.conn.execute(
+            """INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required, published_at, from_resume)
+               VALUES (?, ?, ?, ?, '[]', 1, 'x', ?)""", (pos, text, kind, json.dumps(options), from_resume)).lastrowid
+        year = add(1, 'Your graduation year', 'text', [], 1)
+        degree = add(2, 'Your highest degree', 'choice', ["Bachelor's degree", "Master's degree"], 1)
+        graduated = add(3, 'Did you graduate?', 'yes_no', [], 1)
+        authorized = add(4, 'Are you legally authorized to work in the United States?', 'yes_no', [], 0)  # never from a resume
+        school = add(5, 'Your school or university', 'text', [], 1)
+        self.conn.execute("INSERT INTO onboarding_answers (user_id, question_id, answer, at) VALUES (?, ?, 'Typed myself', 'x')", (OTHER, school))
+        self.conn.execute("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 5, 'x', ?)", (OTHER, ADMIN))
+        self.conn.commit()
+        extra = [{'question': f'How many years of experience do you have with Tool{i}?', 'kind': 'text', 'answer': str(i), 'evidence': f'Tool{i}'} for i in range(22)]
+        extra[0]['question'] = 'Your graduation year'                                                  # already asked: dropped
+        extra[1] = {'question': 'Have you used Kubernetes?', 'kind': 'yes_no', 'answer': 'Maybe', 'evidence': ''}  # not Yes/No: dropped
+        reply_json = {'answers': [{'id': year, 'answer': '2018', 'evidence': 'State University, 2018'},
+                                  {'id': degree, 'answer': "bachelor's DEGREE", 'evidence': 'B.S. Computer Science'},
+                                  {'id': degree, 'answer': "Master's degree", 'evidence': 'twice'},               # one per question
+                                  {'id': graduated, 'answer': 'yes', 'evidence': '2018'},
+                                  {'id': authorized, 'answer': 'Yes', 'evidence': 'guess'},                       # not asked: dropped
+                                  {'id': 999, 'answer': 'x', 'evidence': ''}], 'extra': extra}
+        client = fake_client(reply(json.dumps(reply_json)))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = self.via_gateway('/onboarding/prefill', OTHER).get_json()
+        self.assertEqual(r, {'ok': True, 'answers': 3, 'extra': 20})
+        sent = client.messages.create.call_args.kwargs['messages'][0]['content']
+        self.assertIn('Python, Kubernetes', sent)
+        self.assertNotIn('legally authorized', sent)   # only what a resume can answer
+        self.assertNotIn('Your school', sent)          # already answered by them
+        drafts = self.conn.execute("SELECT question_id, answer, status FROM onboarding_drafts WHERE user_id = ? ORDER BY id", (OTHER,)).fetchall()
+        self.assertEqual([tuple(d) for d in drafts[:3]], [(year, '2018', 'draft'), (degree, "Bachelor's degree", 'draft'), (graduated, 'Yes', 'draft')])
+        self.assertEqual(sum(1 for d in drafts if d['question_id'] is None), 20)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM onboarding_answers WHERE user_id = ?', (OTHER,)).fetchone()[0], 1)  # nothing answered for them
+        self.assertIsNotNone(self.conn.execute('SELECT prefilled_at FROM onboarding WHERE user_id = ?', (OTHER,)).fetchone()[0])
+        charged = self.conn.execute("SELECT COUNT(*) FROM ai_usage WHERE user_id = ? AND purpose = 'onboarding_prefill'", (OTHER,)).fetchone()[0]
+        self.assertEqual(charged, 1)
+
     def test_smart_filler_through_the_gateway_needs_the_key_and_the_gateway_to_name_the_same_person(self):
         """docs/phase-2-extension.md, section 3: the gateway sends the key on, with its secret and the person's id."""
         def call(key, person, secret=None, forwarded='198.51.100.77'):

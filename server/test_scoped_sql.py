@@ -11,7 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PER_PERSON = ['saved_searches', 'settings', 'application_runs', 'applications', 'application_answers', 'answer_bank',
               'resumes', 'ai_usage', 'ai_answers', 'accounts', 'queue_orders', 'user_jobs', 'user_sign_ins',
               'user_activity', 'user_devices', 'user_files', 'search_runs', 'billing', 'filler_fields', 'ai_calls', 'wallet_credits', 'onboarding', 'onboarding_answers', 'messages',
-              'user_boards', 'extension_requests']
+              'user_boards', 'extension_requests', 'onboarding_drafts']
 USES = re.compile(r'\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+(' + '|'.join(PER_PERSON) + r')\b', re.I)
 NAMED = re.compile(r'\buser_id\b|/\*\s*every person\s*\*/', re.I)
 # Each person's own state for a posting moved from jobs to user_jobs: a command on jobs naming one of these columns

@@ -249,6 +249,24 @@ CREATE TABLE IF NOT EXISTS onboarding (
   completed_at TEXT
 );
 
+-- What the AI read from a person's resume in Getting started, waiting for them to check: answers to questions the
+-- resume can answer (question_id), and extra questions about their own skills (question_id null). Nothing reaches
+-- their answers or answer bank until they confirm it.
+CREATE TABLE IF NOT EXISTS onboarding_drafts (
+  id INTEGER PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users (id),
+  question_id INTEGER,                       -- an onboarding_questions id, or null for an extra question
+  question TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'text',         -- text | yes_no | choice
+  options TEXT NOT NULL DEFAULT '[]',
+  answer TEXT NOT NULL,
+  evidence TEXT,                             -- the words in the resume it came from
+  status TEXT NOT NULL DEFAULT 'draft',      -- draft | confirmed | dropped
+  made_at TEXT NOT NULL,
+  decided_at TEXT
+);
+CREATE INDEX IF NOT EXISTS onboarding_drafts_user ON onboarding_drafts (user_id, status);
+
 CREATE TABLE IF NOT EXISTS onboarding_answers (
   user_id TEXT NOT NULL REFERENCES users (id),
   question_id INTEGER NOT NULL,

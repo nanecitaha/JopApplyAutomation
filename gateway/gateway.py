@@ -374,22 +374,78 @@ class People:
         return bool(self.one('SELECT 1 FROM user_files WHERE user_id = ? AND kind = ? AND replaced_at IS NULL', (user_id, kind)))
 
     def start_state(self, user):
-        """Where a person is in Getting started: 'questions', 'files' or 'done'. The admin is always done."""
+        """Where a person is in Getting started. The admin is always 'done'. In order:
+        'files' (their resume and cover letter), 'resume' (read the resume with the AI, or answer by hand), 'review'
+        (check what the AI drafted from it), 'questions' (the ones still open), 'done'. Someone who finished before
+        new required questions were published goes through the steps they're missing before the dashboard again."""
         if user['role'] == 'admin':
             return 'done'
-        row = self.one('SELECT completed_at, questions_done_at FROM onboarding WHERE user_id = ?', (user['id'],))
+        row = self.one('SELECT completed_at, questions_done_at, prefilled_at FROM onboarding WHERE user_id = ?', (user['id'],))
+        if not self.has_file(user['id'], 'template') or not self.has_file(user['id'], 'cover_letter'):
+            return 'files'
         given = self.answers(user['id'])
         open_ = [q for q in self.questions() if not given.get(q['id'])]
-        # Required questions come first, for everyone: someone who finished before new ones were published answers those
-        # before reaching the dashboard again (the filler needs the answers to apply).
-        if any(q['required'] for q in open_):
+        if not (row and row['prefilled_at']) and any(q.get('from_resume') for q in open_):
+            return 'resume'
+        if self.one("SELECT 1 FROM onboarding_drafts WHERE user_id = ? AND status = 'draft'", (user['id'],)):
+            return 'review'
+        # Required ones must be answered; optional ones are still shown once, until they've been through the list.
+        if any(q['required'] for q in open_) or (open_ and not (row and row['questions_done_at'])):
             return 'questions'
-        if row and row['completed_at']:
-            return 'done'
-        # Optional ones are still shown once, until they've been through the list.
-        if open_ and not (row and row['questions_done_at']):
-            return 'questions'
-        return 'files'
+        return 'done'
+
+    def complete_if_ready(self, user):
+        """Marks Getting started done when nothing is left. True when it was finished just now (the first time)."""
+        if self.start_state(user) != 'done' or user['role'] == 'admin':
+            return False
+        self.begin(user['id'])
+        stamp = now_iso(self.clock())
+        cur = self.write('UPDATE onboarding SET completed_at = ?, questions_done_at = COALESCE(questions_done_at, ?) WHERE user_id = ? AND completed_at IS NULL',
+                         (stamp, stamp, user['id']))
+        if cur.rowcount:
+            self.activity(user['id'], 'getting_started.done')
+        return bool(cur.rowcount)
+
+    def skip_resume_reading(self, user_id):
+        """They'd rather answer the questions themselves."""
+        self.begin(user_id)
+        self.write('UPDATE onboarding SET prefilled_at = ? WHERE user_id = ? AND prefilled_at IS NULL', (now_iso(self.clock()), user_id))
+
+    def drafts(self, user_id):
+        return [dict(r, options=json.loads(r['options'] or '[]')) for r in
+                self.all("SELECT * FROM onboarding_drafts WHERE user_id = ? AND status = 'draft' ORDER BY question_id IS NULL, id", (user_id,))]
+
+    def save_review(self, user, form, ip=None):
+        """What they confirmed on the "from your resume" page. An answer to one of the questions is saved like any
+        answer (and fills its answer bank entries); an extra question's answer goes into their answer bank as its own
+        entry. An emptied answer isn't kept: that question is asked later, an extra one is dropped. Returns how many kept."""
+        drafts = self.drafts(user['id'])
+        for d in drafts:  # check everything first, so one wrong choice saves nothing
+            value = ' '.join(str(form.get(f'd{d["id"]}') or '').split())
+            if value and d['kind'] == 'yes_no' and value not in ('Yes', 'No'):
+                raise ValueError(f'{d["question"]}: choose Yes or No.')
+            if value and d['kind'] == 'choice' and value not in d['options']:
+                raise ValueError(f'{d["question"]}: choose one of the choices.')
+        kept = 0
+        stamp = now_iso(self.clock())
+        for d in drafts:
+            value = ' '.join(str(form.get(f'd{d["id"]}') or '').split())[:300]
+            if value and d['question_id']:
+                self.save_answer(user, d['question_id'], [value], ip)
+            elif value:
+                bank_id = f'resume_{d["id"]}'
+                data = {'id': bank_id, 'q': d['question'], 'answer': value, 'aliases': [d['question'].lower()], 'notAliases': [],
+                        'hints': [], 'options': ['Yes', 'No'] if d['kind'] == 'yes_no' else [], 'verify': False, 'uses': 0,
+                        'createdAt': stamp, 'updatedAt': stamp, 'source': 'resume'}
+                self.write("""INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+                              ON CONFLICT(user_id, id) DO UPDATE SET q = excluded.q, answer = excluded.answer, data = excluded.data,
+                                updated_at = excluded.updated_at""",
+                           (user['id'], bank_id, d['question'][:2000], value, json.dumps(data, ensure_ascii=False), stamp))
+            self.write('UPDATE onboarding_drafts SET status = ?, decided_at = ? WHERE user_id = ? AND id = ?',
+                       ('confirmed' if value else 'dropped', stamp, user['id'], d['id']))
+            kept += bool(value)
+        self.activity(user['id'], 'getting_started.resume_checked', detail={'kept': kept, 'of': len(drafts)}, ip=ip)
+        return kept
 
     def load_standard_questions(self, by=None, ip=None):
         """Replaces the question list with the standard 50 (gateway/standard-questions.json), published and required.
@@ -411,11 +467,12 @@ class People:
             if q.get('sensitive') and kind in ('choice', 'multi') and DECLINE not in options:
                 options.append(DECLINE)
             bank_ids = [b for b in q['bank_ids'] if b not in LOCKED_BANK]
-            rows.append((n, q['question'], kind, json.dumps(options if kind in ('choice', 'multi') else []), json.dumps(bank_ids), q.get('help') or None, stamp))
+            rows.append((n, q['question'], kind, json.dumps(options if kind in ('choice', 'multi') else []), json.dumps(bank_ids), q.get('help') or None,
+                         stamp, 1 if q.get('resume') else 0))
         with self.lock:
             self.conn.execute('DELETE FROM onboarding_questions')
-            self.conn.executemany("""INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required, help, published_at)
-                                     VALUES (?, ?, ?, ?, ?, 1, ?, ?)""", rows)
+            self.conn.executemany("""INSERT INTO onboarding_questions (position, question, kind, options, bank_ids, required, help, published_at, from_resume)
+                                     VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)""", rows)
             self.conn.commit()
         if by:
             self.activity(by, 'admin.questions.standard', detail={'count': len(rows)}, ip=ip)
@@ -475,16 +532,13 @@ class People:
         return q
 
     def finish_start(self, user):
+        """Their files are in (the first step). What's next comes from start_state."""
         if not self.has_file(user['id'], 'template'):
             raise ValueError('Upload your resume (.docx) first.')
         if not self.has_file(user['id'], 'cover_letter'):
             raise ValueError('Upload a cover letter, or have one written from your resume.')
-        if self.start_state(user) == 'questions':
-            raise ValueError('Some questions still need an answer.')
-        stamp = now_iso(self.clock())
         self.begin(user['id'])
-        self.write('UPDATE onboarding SET completed_at = ?, questions_done_at = COALESCE(questions_done_at, ?) WHERE user_id = ?', (stamp, stamp, user['id']))
-        self.activity(user['id'], 'getting_started.done')
+        self.activity(user['id'], 'getting_started.files')
 
     def note_generated_letter(self, user, ip=None):
         stamp = now_iso(self.clock())
@@ -1072,10 +1126,23 @@ def start_page(people, user, csrf, message='', ok=False, at=None, letter=None):
     intro = (f'<p class="err"><b>Please answer {missing} new question{"" if missing == 1 else "s"}.</b> Job applications ask these, and '
              'Smart Filler fills them from your answers. Your dashboard opens again when they are done; answers are saved as you go.</p>'
              if returning and missing else
-             '<p class="note">Before you start: the questions job applications ask most (Smart Filler fills forms from your answers), '
-             'then your resume and cover letter. Your answers are saved as you go.</p>')
+             '<p class="note">Getting started: your resume and cover letter, then I read your resume and answer what I can for you '
+             'to check, then the questions it doesn\'t answer. Smart Filler fills job applications from these answers. '
+             'Everything is saved as you go.</p>')
+    hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
     if state == 'done':
         return page('Getting started', '<p class="ok">All done.</p><p><a href="/">Open your dashboard</a></p>', nav)
+    if state == 'resume' and at is None:
+        wallet = people.wallet(user['id'])
+        body = f'''{message_html(message, ok)}{intro}<h2>Let me read your resume first</h2>
+<p>I can answer the questions your resume already answers (like your school, graduation year, current job, LinkedIn and
+address) and draft a few more about your own skills. You check every answer before it's saved, then answer the rest.
+It takes about half a minute and uses a little AI credit ({dollars(wallet["left"])} left).</p>
+<form method="post" action="/gateway/start/read-resume">{hidden}<button>Read my resume</button></form>
+<form method="post" action="/gateway/start/skip-resume">{hidden}<button>I'll answer them myself</button></form>'''
+        return page('Getting started', body, nav)
+    if state == 'review' and at is None:
+        return page('Getting started', review_html(people.drafts(user['id']), hidden, message, ok), nav)
     if questions and (at is not None or state == 'questions'):
         skipped = bool(people.one('SELECT 1 FROM onboarding WHERE user_id = ? AND questions_done_at IS NOT NULL', (user['id'],)))
         index = at if at is not None else next((i for i, q in enumerate(questions) if not given.get(q['id']) and (q['required'] or not skipped)), 0)
@@ -1100,12 +1167,39 @@ def start_page(people, user, csrf, message='', ok=False, at=None, letter=None):
                    f'<p class="note">No cover letter? Leave it empty and the app writes one from your resume (AI, charged to your wallet: {dollars(wallet["left"])} left).'
                    + (" Your wallet is empty, so upload your own, or <a href='/gateway/messages'>ask the admin</a> for credit." if wallet["left"] <= 0 else '') + '</p>')
     letter_html = (f'<h3>Your cover letter</h3><div style="white-space:pre-wrap;border:1px solid #888;padding:.8em;max-width:40em">{esc(letter)}</div>' if letter else '')
-    back = f'<form method="get" action="/gateway/start"><input type="hidden" name="q" value="0"><button>Back to the questions</button></form>' if questions else ''
     body = f'''{message_html(message, ok)}{intro}<h2>Your resume and cover letter</h2>
 <form method="post" action="/gateway/start/finish" enctype="multipart/form-data" style="max-width:36em"><input type="hidden" name="csrf" value="{esc(csrf)}">
 {field("template", " (required; the app tailors it for each job)", True)}{field("resume_pdf", " (optional)")}{field("cover_letter", " (optional)")}{letter_note}
-<p><button>Save and open my dashboard</button></p></form>{letter_html}{back}'''
+<p><button>Save and continue</button></p><p class="note">Next, I read your resume (about half a minute).</p></form>{letter_html}'''
     return page('Getting started', body, nav)
+
+
+def review_html(drafts, hidden, message='', ok=False):
+    """The "I answered these from your resume, please check" page: every draft, editable, saved together."""
+    def field(d):
+        name = f'd{d["id"]}'
+        if d['kind'] in ('choice', 'yes_no'):
+            options = d['options'] if d['kind'] == 'choice' else ['Yes', 'No']
+            choices = ''.join(f'<option{" selected" if o == d["answer"] else ""}>{esc(o)}</option>' for o in options)
+            return f'<select name="{name}"><option value="">(leave empty: ask me later)</option>{choices}</select>'
+        return f'<input name="{name}" value="{esc(d["answer"])}">'
+
+    def row(d):
+        source = f'<span class="note">From your resume: “{esc(d["evidence"])}”</span>' if d['evidence'] else ''
+        return f'<label style="max-width:40em">{esc(d["question"])}{field(d)}{source}</label>'
+    found = [d for d in drafts if d['question_id']]
+    extra = [d for d in drafts if not d['question_id']]
+    parts = [message_html(message, ok), '<h2>I answered these from your resume. Please check them.</h2>',
+             '<p class="note">Fix anything that\'s wrong. Empty an answer if you\'d rather answer it yourself: then it\'s asked '
+             'next. Nothing is saved until you press the button.</p>',
+             f'<form method="post" action="/gateway/start/review">{hidden}']
+    if found:
+        parts.append(f'<h3>{len(found)} of the usual questions</h3>' + ''.join(row(d) for d in found))
+    if extra:
+        parts.append(f'<h3>{len(extra)} more about your skills</h3><p class="note">Applications often ask these. Your answers are '
+                     'kept for when they do; empty any you don\'t want.</p>' + ''.join(row(d) for d in extra))
+    parts.append('<p><button>These are right, continue</button></p></form>')
+    return ''.join(parts)
 
 
 def messages_page(people, user, csrf, message='', ok=False):
@@ -1411,9 +1505,14 @@ class Gateway:
 
             def reply(self, status, body, content_type='text/html; charset=utf-8', headers=None):
                 data = body.encode() if isinstance(body, str) else body
-                # Answered before the request's body was read (a refusal): close this connection, or IIS, which reuses
-                # it, would send the unread bytes on as the start of the next request.
-                unread = not self.body_read and int(self.headers.get('Content-Length') or 0) > 0
+                # Answered before the request's body was read (a refusal): read it now and throw it away, or IIS, which
+                # reuses the connection, would send the unread bytes on as the start of the next request. (Closing instead
+                # can reset the connection on Windows and lose this answer.) Only a body too large to read closes it.
+                length = int(self.headers.get('Content-Length') or 0) if not self.body_read else 0
+                unread = length > MAX_BODY
+                if 0 < length <= MAX_BODY:
+                    self.rfile.read(length)
+                    self.body_read = True
                 if unread:
                     self.close_connection = True
                 self.send_response(status)
@@ -1758,7 +1857,20 @@ class Gateway:
                             index = None  # past the last question: through the list
                             people.write('UPDATE onboarding SET questions_done_at = COALESCE(questions_done_at, ?) WHERE user_id = ?',
                                          (now_iso(gw.clock()), user['id']))
+                        if people.complete_if_ready(user):
+                            return self.go('/gateway/extension?welcome=1')
                         return self.reply(200, start_page(people, user, csrf, at=index))
+                    if path == '/gateway/start/read-resume':
+                        return self.read_resume(user, csrf)
+                    if path == '/gateway/start/skip-resume':
+                        people.skip_resume_reading(user['id'])
+                        return self.go('/gateway/start')
+                    if path == '/gateway/start/review':
+                        kept = people.save_review(user, form, ip)
+                        if people.complete_if_ready(user):
+                            return self.go('/gateway/extension?welcome=1')
+                        return self.reply(200, start_page(people, user, csrf, f'Saved {kept} answer{"" if kept == 1 else "s"} from your resume. '
+                                                                        'Now the questions your resume doesn\'t answer.', ok=True))
                     if path == '/gateway/start/upload':
                         if form.get('kind') not in ('template', 'resume_pdf', 'cover_letter'):
                             raise ValueError('Choose what the file is.')
@@ -1781,19 +1893,36 @@ class Gateway:
                                     people.write("UPDATE onboarding SET cover_letter_source = 'uploaded' WHERE user_id = ?", (user['id'],))
                         if not people.has_file(user['id'], 'template'):
                             raise ValueError('Choose your resume (.docx).')
-                        if people.start_state(user) == 'questions':
-                            raise ValueError('Some questions still need an answer.')
                         if not people.has_file(user['id'], 'cover_letter'):
                             reply = gw.ask_server('/onboarding/cover-letter', user)
                             if not reply.get('ok'):
                                 raise ValueError((reply.get('message') or 'The cover letter could not be written.') + ' You can upload your own instead.')
                             people.note_generated_letter(user, ip)
                         people.finish_start(user)
-                        # Next: Smart Filler, which runs their searches and fills applications (nothing runs without it).
-                        return self.go('/gateway/extension?welcome=1')
+                        # Next: the AI reads the resume and answers what it can, for them to check.
+                        if people.start_state(user) == 'resume':
+                            return self.read_resume(user, csrf)
+                        if people.complete_if_ready(user):
+                            # Then Smart Filler, which runs their searches and fills applications (nothing runs without it).
+                            return self.go('/gateway/extension?welcome=1')
+                        return self.go('/gateway/start')
                 except ValueError as e:
                     return self.reply(400, start_page(people, user, csrf, str(e)))
                 return self.reply(404, page('Not found', ''))
+
+            def read_resume(self, user, csrf):
+                """The AI reads their resume and drafts answers for them to check. When it can't (no AI credit, an
+                unreadable resume), they answer the questions themselves, and are told why."""
+                people = gw.people
+                reply = gw.ask_server('/onboarding/prefill', user)
+                if reply.get('ok'):
+                    people.skip_resume_reading(user['id'])  # read (the server records it too): never asked to again
+                    if not (reply.get('answers') or reply.get('extra')):
+                        return self.reply(200, start_page(people, user, csrf, 'Your resume didn\'t answer any of these questions, so please answer them here.'))
+                    return self.go('/gateway/start')
+                people.skip_resume_reading(user['id'])
+                return self.reply(200, start_page(people, user, csrf, f'I couldn\'t read your resume this time ({reply.get("message") or "no answer"}). '
+                                                                     'Please answer the questions here.'))
 
             def admin_extra(self, path, user, session, form, ip):
                 people, csrf = gw.people, session['csrf']
