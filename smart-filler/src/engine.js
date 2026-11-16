@@ -747,7 +747,7 @@ const RESUME_BOX = /resume|résumé|\bcv\b/i;
 // is done), never because the file box holds the selection. An error in the box, or no listing after waiting, is a
 // failed upload. what: 'resume' or 'cover letter'.
 async function attach(page, upload, file, what) {
-  const name = file.split('/').pop();
+  const name = file.split(/[\\/]/).pop(); // a Windows path has backslashes
   let state = 'selected';
   for (let attempt = 0; attempt < 2 && state !== 'accepted' && !state.startsWith('rejected'); attempt++) {
     await at(page, upload.id).setInputFiles(file).catch(() => {});
