@@ -53,6 +53,15 @@
     </div>
     <div id="crawlLine" class="muted" hidden></div>
     <div id="status" class="muted">Open a job application and press Fill.</div>
+    <!-- A question from the Workday filler: a code the site emailed, "Done" after opening a link, or a password to save. -->
+    <div id="askBox" class="blocker warn" hidden>
+      <div id="askText"></div>
+      <div class="row" style="margin:6px 0 0">
+        <input id="askInput" autocomplete="off" hidden>
+        <button id="askOk" class="primary">Done</button>
+        <button id="askSkip">Skip</button>
+      </div>
+    </div>
     <div id="blockers"></div>
     <div id="resume"></div>
     <div id="summary"></div>

@@ -182,6 +182,13 @@
       <label><input type="checkbox" id="f-useAi"> Ask the AI about questions the answer bank can't answer</label>
       <label><input type="checkbox" id="f-autoRun"> Fill automatically when the panel opens</label>
       <label><input type="checkbox" id="f-displayResumePath"> Copy the tailored resume's file path to the clipboard</label>
+      <label><input type="checkbox" id="f-siteAccounts"> Let Smart Filler create and sign in to job-site accounts for me (Workday)</label>
+      <label>Email for job-site accounts <input type="email" id="f-accountEmail" placeholder="Empty: the email you sign in here with" size="34"></label>
+      <p class="muted">On, Smart Filler makes an account on a company's Workday site when an application needs one: with this email,
+        your name and phone, and a new strong password for that site, and it accepts the site's terms and privacy notice for you
+        (never marketing or job alerts). The password is kept encrypted on this website and given only to your own Smart Filler,
+        for that site. If the site emails a code or a link, Smart Filler asks you for it. Off, you sign in or make the
+        account yourself.</p>
       <div class="row"><button class="btn" type="submit">Save</button></div>
     </form>
   </details>
@@ -651,8 +658,8 @@ const start = (task, { after, ...body } = {}) => attempt(async () => {
 });
 
 // Smart Filler's settings (it reads them from here).
-const FILLER_FIELDS = ['resumeMode', 'threshold', 'tailorTimeout', 'autoDelay'];
-const FILLER_CHECKS = ['useAi', 'autoRun', 'displayResumePath'];
+const FILLER_FIELDS = ['resumeMode', 'threshold', 'tailorTimeout', 'autoDelay', 'accountEmail'];
+const FILLER_CHECKS = ['useAi', 'autoRun', 'displayResumePath', 'siteAccounts'];
 async function loadFillerSettings() {
   const s = await api('/api/filler-settings').catch(() => null);
   if (!s) return;

@@ -5,6 +5,7 @@ import { boardId, boardOf, boardsFromUrls, postingIdOf } from './boards.js';
 import { finishSearchRun, isManualOnly, listSearches, markApplyChecked, markClosed, recordCrawled, saveDescribeError, saveDescription, setApplyUrl } from './db.js';
 import { findCrawler } from './crawlers/index.js';
 import { isListing } from './crawlers/hiringcafe.js';
+import { saveSiteAccount, siteAccount } from './siteAccounts.js';
 import { classifyLocation } from './location.js';
 import { placeByDate, postingDateChanged } from './queue.js';
 import { canonicalUrl } from './shared/capture.js';
@@ -211,7 +212,9 @@ export function extensionStatus(my) {
 
 // The same names and defaults as the panel's own (filler/panel/panel.js DEFAULTS). The fixed resume file stays in the
 // person's Chrome: it is a file on their computer.
-export const FILLER_DEFAULTS = { resumeMode: 'tailor', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: false, useAi: true, autoDelay: 15 };
+// siteAccounts / accountEmail: job-site accounts made and signed in to by Smart Filler (docs/site-accounts.md).
+export const FILLER_DEFAULTS = { resumeMode: 'tailor', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: false, useAi: true, autoDelay: 15,
+  siteAccounts: false, accountEmail: '' };
 
 export function readFillerSettings(my) {
   const row = my.prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'smart_filler'").get(uidOf(my));
@@ -234,7 +237,12 @@ export function saveFillerSettings(my, body) {
   if ('tailorTimeout' in body) s.tailorTimeout = Math.round(number(body.tailorTimeout, 10, 600, 'Tailor timeout'));
   if ('threshold' in body) s.threshold = number(body.threshold, 0.4, 0.95, 'Match threshold');
   if ('autoDelay' in body) s.autoDelay = Math.round(number(body.autoDelay, 1, 600, 'Pause between Auto jobs'));
-  for (const k of ['autoRun', 'displayResumePath', 'useAi']) if (k in body) s[k] = Boolean(body[k]);
+  for (const k of ['autoRun', 'displayResumePath', 'useAi', 'siteAccounts']) if (k in body) s[k] = Boolean(body[k]);
+  if ('accountEmail' in body) {
+    const email = String(body.accountEmail ?? '').trim();
+    if (email && !/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(email)) throw fail(400, 'The email for job-site accounts doesn\'t look like an email address.');
+    s.accountEmail = email;
+  }
   my.prepare("INSERT INTO settings (user_id, key, value) VALUES (?, 'smart_filler', ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value")
     .run(uidOf(my), JSON.stringify(s));
   return s;
@@ -250,9 +258,17 @@ const list = (value, name) => {
 };
 const mineOnly = (my, url) => my.prepare('SELECT 1 FROM user_jobs WHERE user_id = ? AND url = ?').get(uidOf(my), url);
 
-export function extensionRoutes({ bigTech, now = () => new Date() }) {
+export function extensionRoutes({ bigTech, now = () => new Date(), accountsKey = null }) {
   const bt = () => (typeof bigTech === 'function' ? bigTech() : bigTech);
+  const key = () => {
+    const k = typeof accountsKey === 'function' ? accountsKey() : accountsKey;
+    if (!k) throw fail(503, 'Job-site accounts aren\'t set up on this server.');
+    return k;
+  };
   return {
+    // Job-site accounts (docs/site-accounts.md): this person's account on one site, for their own Smart Filler only.
+    'GET /ext/accounts/site': ({ my, query }) => siteAccount(my, key(), readFillerSettings(my), query.get('site')),
+    'POST /ext/accounts/save': ({ my, body }) => saveSiteAccount(my, key(), readFillerSettings(my), body, now()),
     // What this person's Smart Filler should know before it runs: their searches and boards, and whether it may.
     'GET /ext/crawl/plan': ({ my, me }) => ({
       admin: isAdmin(me),

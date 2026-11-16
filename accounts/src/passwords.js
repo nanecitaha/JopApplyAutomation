@@ -1,4 +1,13 @@
-import { randomInt } from 'node:crypto';
+// The Web Crypto random source: the same in Node and in Chrome, where Smart Filler runs a copy of the account creator
+// (filler/workday/accounts/, docs/site-accounts.md). A whole number from 0 to n - 1, without bias.
+function randomInt(n) {
+  const limit = Math.floor(0x100000000 / n) * n;
+  const box = new Uint32Array(1);
+  for (;;) {
+    globalThis.crypto.getRandomValues(box);
+    if (box[0] < limit) return box[0] % n;
+  }
+}
 
 // A new random password for each site. The default passes the usual rules everywhere (Workday: 8+ characters with
 // upper, lower, number and special): 16 characters, at least 2 of each kind, only specials sites accept.

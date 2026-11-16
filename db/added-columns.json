@@ -10,6 +10,7 @@
     ["search_runs", "crawl_id", "INTEGER"],
     ["onboarding_questions", "from_resume", "INTEGER NOT NULL DEFAULT 0"],
     ["onboarding", "prefilled_at", "TEXT"],
-    ["onboarding", "setup_at", "TEXT"]
+    ["onboarding", "setup_at", "TEXT"],
+    ["accounts", "secret", "TEXT"]
   ]
 }

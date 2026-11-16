@@ -1,9 +1,12 @@
 // Fills one Workday application in the person's own tab with the page-by-page filler's engine (docs/phase-3-workday.md).
-// Runs in Smart Filler's side panel. The person's account is their own: on a sign-in or Create Account page it waits
-// for them to sign in, and never types or keeps a password. It stops at Review unless an Auto batch may submit.
+// Runs in Smart Filler's side panel. On a sign-in or Create Account page: when the person turned job-site accounts on
+// (docs/site-accounts.md), it signs in with their saved account or makes one with the account creator, asking them
+// for a code or link the site emails; otherwise, or when that can't work, it waits for them to sign in themselves.
+// It stops at Review unless an Auto batch may submit.
 import { attachTab, createCdpPage } from './cdp-page.js';
-import { MAX_AI_CALLS, fillApplication } from './engine/engine.js';
+import { MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInWith } from './engine/engine.js';
 import { serverApi } from './engine/answers.js';
+import { createAccount } from './accounts/signup.js';
 
 export const WORKDAY = /\.(myworkdayjobs|myworkdaysite)\.com$/i;
 export const isWorkday = (url) => { try { return WORKDAY.test(new URL(url).hostname); } catch { return false; } };
@@ -20,9 +23,11 @@ const cleanName = (s) => String(s || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '')
 // getCoverLetter() -> file or null. fallbackResume: a file to upload when no tailored one could be made.
 // transport: a CDP transport (tests); otherwise Chrome's debugger is attached to tabId.
 // stop: an object whose .stopped turns true when the person presses Stop or Skip.
+// ask({ kind: 'code' | 'done' | 'password', text }): a question in the panel; resolves to { code } | { done: true } |
+// { password } | null (skipped, or no answer in time). Without it, job-site accounts aren't used.
 export async function fillWorkday({ tabId, transport = null, url, base, headers, bank = {}, getResume = null, getCoverLetter = null,
   fallbackResume = null, submit = false, applicationId = null, jobRegion = '', useAi = true, say = () => {}, stop = { stopped: false },
-  signInWait = SIGN_IN_WAIT_MS }) {
+  signInWait = SIGN_IN_WAIT_MS, ask = null, company = '' }) {
   const api = async (path, body, { raw = false, timeout = 60000 } = {}) => {
     const res = await fetch(base + path, body === undefined
       ? { headers: await headers(), signal: AbortSignal.timeout(timeout) }
@@ -75,9 +80,12 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       return { resume: register(made, named(made)), techStack };
     };
 
-    // A sign-in or Create Account page: the person signs in themselves, in this tab.
-    const signIn = async () => {
-      say('Sign in or create your account on this site in this tab. Smart Filler goes on by itself once you\'re in.');
+    const ai = useAi ? serverApi(base, { budget: { calls: MAX_AI_CALLS }, headers, onUsage: (e) => events.push({ at: new Date().toISOString(), ...e }) }) : null;
+    const audit = (e) => events.push({ at: new Date().toISOString(), ...e });
+
+    // The person signs in themselves, in this tab: Smart Filler goes on once the password boxes are gone.
+    const waitForPerson = async (text) => {
+      say(text);
       const end = Date.now() + signInWait;
       while (Date.now() < end) {
         if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for you to sign in.' };
@@ -88,8 +96,78 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       }
       return { ok: false, status: 'needs_human', reason: 'Sign in to this site, then press Fill again.' };
     };
+    const BY_HAND = 'Sign in or create your account on this site in this tab. Smart Filler goes on by itself once you\'re in.';
 
-    const ai = useAi ? serverApi(base, { budget: { calls: MAX_AI_CALLS }, headers, onUsage: (e) => events.push({ at: new Date().toISOString(), ...e }) }) : null;
+    // Job-site accounts (docs/site-accounts.md): this person's account on one site, from the website.
+    const siteOf = () => { try { return new URL(page.url()).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; } };
+    const accountOf = (site) => api(`/accounts/site?site=${encodeURIComponent(site)}`, undefined, { timeout: 20000 }).catch(() => null);
+    // Saved as it happens. The password goes only to the website's own server, never to the record or the panel.
+    const saveAccount = (site, data) => api('/accounts/save', { site, company: company || undefined, ...data }, { timeout: 20000 }).catch(() => null);
+    // After a sign-in they did themselves: an optional box in the panel to save that site's password for next time.
+    const offerSave = (site) => {
+      if (!ask) return;
+      ask({ kind: 'password', text: `Save the password you use on ${site}, so Smart Filler signs in by itself next time? (Optional)` })
+        .then((a) => a?.password && saveAccount(site, { password: a.password, status: 'verified', reason: 'Password saved by you.' }))
+        .catch(() => {});
+    };
+    const triedVerify = new Set();
+    const triedCreate = new Set();
+    const profile = { firstName: String(bank.first_name?.answer || ''), lastName: String(bank.last_name?.answer || ''), phone: String(bank.phone?.answer || '') };
+
+    const signIn = async (_page, state) => {
+      const site = siteOf();
+      const account = ask && site ? await accountOf(site) : null;
+      if (!account?.enabled || !account.email) return waitForPerson(BY_HAND);
+      const byHand = async (text) => {
+        const r = await waitForPerson(text);
+        if (r.ok) offerSave(site);
+        return r;
+      };
+
+      if (account.password) {
+        say(`Signing in to ${site} as ${account.email}…`);
+        const r = await signInWith(page, state, account.email, account.password, audit).catch((e) => ({ ok: false, reason: e.message }));
+        if (r.ok) { await saveAccount(site, { status: 'verified', reason: 'Signed in.' }); return { ok: true }; }
+        // Not confirmed yet: they open the link in the site's email, then it signs in again.
+        if ((r.verify || VERIFY_FIRST.test(r.reason || '') || ['created', 'verification_pending'].includes(account.status)) && !triedVerify.has(site)) {
+          triedVerify.add(site);
+          const a = await ask({ kind: 'done', text: `${site} wants the account confirmed first. Open the link in the email it sent to ${account.email}, then press Done.` });
+          if (!a?.done) return { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${site} emailed to ${account.email}, then press Fill again.` };
+          await page.goto(url).catch(() => {});
+          return { ok: true }; // the job opens again, and its sign-in page comes back here with the account confirmed
+        }
+        await saveAccount(site, { status: 'needs_human', reason: String(r.reason || 'Sign-in was refused.').slice(0, 300) });
+        return byHand(`The saved password for ${site} didn't work (${r.reason || 'refused'}). Sign in yourself in this tab; Smart Filler goes on once you're in.`);
+      }
+
+      if (account.status === 'exists' || triedCreate.has(site)) {
+        return byHand(`${account.email} already has an account on ${site}. Sign in yourself in this tab; Smart Filler goes on once you're in.`);
+      }
+      triedCreate.add(site);
+      say(`No account on ${site} yet: making one with ${account.email}…`);
+      let confirmed = false;
+      // The site emailed a code or a link: the person reads their own email.
+      const readEmail = async ({ want }) => {
+        const a = await ask(want === 'code'
+          ? { kind: 'code', text: `${site} emailed a code to ${account.email}. Type it here.` }
+          : { kind: 'done', text: `${site} emailed a link to ${account.email}. Open it, then press Done.` });
+        if (a?.code) return { code: String(a.code).trim(), subject: 'the email you read' };
+        confirmed = !!a?.done;
+        return null;
+      };
+      const r = await createAccount(page, { url: page.url(), stay: true, email: account.email, profile, acceptTerms: true,
+        repair: ai ? (field) => ai.repair(field) : null, readEmail, log: say }).catch((e) => ({ status: 'failed', reason: e.message, password: null }));
+      await saveAccount(site, { password: r.password || undefined, status: r.status, reason: String(r.reason || '').slice(0, 300), signupUrl: page.url() });
+      say(`Account: ${r.status}. ${r.reason || ''}`);
+      if (r.status === 'closed') return { ok: false, status: 'closed', reason: r.reason };
+      if (r.status === 'exists') return byHand(`${site} says ${account.email} already has an account. Sign in yourself in this tab; Smart Filler goes on once you're in.`);
+      // The form was sent with the saved password: the page goes on, or comes back here to sign in with it.
+      if (r.password || ['verified', 'created', 'not_needed'].includes(r.status)) {
+        if (confirmed) await page.goto(url).catch(() => {});
+        return { ok: true };
+      }
+      return byHand(`Smart Filler couldn't make the account (${r.reason || r.status}). Sign in or create it yourself in this tab; Smart Filler goes on once you're in.`);
+    };
     const beforeSubmit = submit && Number.isInteger(applicationId) ? async () => {
       const r = await api(`/applications/${applicationId}/submitting`, {}, { timeout: 10000 }).catch(() => null);
       return !!(r && r.ok === true);

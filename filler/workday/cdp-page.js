@@ -199,6 +199,16 @@ export function createCdpPage(transport, { files = {} } = {}) {
         if ((await loc.isChecked({ timeout: ms })) === on) return;
         await loc.click({ force, timeout: ms });
       },
+      // Playwright's isVisible doesn't wait: an element that isn't there is simply not visible.
+      async isVisible() {
+        return (await run(`(() => { const el = document.querySelector(${sel}); if (!el) return false; const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; })()`, 2000).catch(() => false)) === true;
+      },
+      async isEnabled({ timeout: ms = timeout } = {}) {
+        return withEl((el) => !el.disabled && el.getAttribute('aria-disabled') !== 'true', undefined, ms);
+      },
+      check: (opts = {}) => loc.setChecked(true, opts),
+      uncheck: (opts = {}) => loc.setChecked(false, opts),
       async selectOption({ label, value } = {}) {
         const ok = await withEl((el, want) => {
           if (el.tagName !== 'SELECT') return false;

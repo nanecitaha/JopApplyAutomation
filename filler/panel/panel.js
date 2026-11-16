@@ -677,6 +677,43 @@ async function waitForSubmit(tabId) {
   }
 }
 
+// A question from the Workday filler (job-site accounts, docs/site-accounts.md): kind 'code' (a code the site emailed),
+// 'done' (they opened the link the site emailed) or 'password' (save the one they use there, optional). Resolves to
+// { code } | { done: true } | { password } | null (Skip, a newer question, or 10 minutes without an answer).
+// What is typed goes only to the filler, never into the page's history or the panel's own storage.
+let askOpen = null;
+function askInPanel({ kind, text }) {
+  if (askOpen) askOpen(null);
+  return new Promise(resolve => {
+    const box = $('askBox'), input = $('askInput');
+    const done = value => {
+      if (askOpen !== finish) return;
+      askOpen = null;
+      clearTimeout(timer);
+      box.hidden = true;
+      input.value = '';
+      resolve(value);
+    };
+    const finish = done;
+    askOpen = finish;
+    const timer = setTimeout(() => done(null), 10 * 60 * 1000);
+    $('askText').textContent = text;
+    input.hidden = kind === 'done';
+    input.type = kind === 'password' ? 'password' : 'text';
+    input.placeholder = kind === 'code' ? 'Code from the email' : kind === 'password' ? 'Your password on this site' : '';
+    $('askOk').textContent = kind === 'done' ? 'Done' : kind === 'password' ? 'Save it' : 'Use this code';
+    $('askOk').onclick = () => {
+      const value = input.value.trim();
+      if (kind === 'done') return done({ done: true });
+      if (!value) return;
+      done(kind === 'code' ? { code: value } : { password: input.value });
+    };
+    $('askSkip').onclick = () => done(null);
+    box.hidden = false;
+    if (kind !== 'done') input.focus();
+  });
+}
+
 // Fills one Workday job in this Chrome's tab. Returns { outcome, reason, submitted } like applyWithSmartFiller.
 async function applyWorkdayHere(job) {
   const say = t => (batch ? batchMsg : status)(`${job.company ? job.company + ': ' : ''}${t}`);
@@ -698,7 +735,7 @@ async function applyWorkdayHere(job) {
         getResume: settings.resumeMode === 'tailor' ? (jd, techStack, page, stackError) => getResume(jd, techStack, page, stackError) : null,
         getCoverLetter: coverLetterFile, fallbackResume: settings.resumeMode === 'off' ? null : fixedResume || null,
         submit: !!(batch && currentMode() === 'auto' && job.applicationId), applicationId: Number.isInteger(job.applicationId) ? job.applicationId : null,
-        jobRegion: job.region === 'us' ? 'us' : '', useAi: !!settings.useAi, say, stop });
+        jobRegion: job.region === 'us' ? 'us' : '', useAi: !!settings.useAi, say, stop, ask: askInPanel, company: job.company || '' });
     } catch (e) {
       return { outcome: 'needs_human', reason: `Smart Filler couldn't fill this tab: ${e.message}` };
     }

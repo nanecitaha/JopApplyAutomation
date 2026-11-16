@@ -5,7 +5,6 @@
 // Outcomes: verified (signed in or email confirmed), created (form accepted, nothing to confirm), exists (the site says
 // the email already has an account), not_needed (the site lets you apply as a guest), closed (the job is gone),
 // needs_human (CAPTCHA, terms not allowed, a question it can't answer), failed.
-import { signupRecorder } from './diagnose.js';
 import { PASSWORD_ERROR, generatePassword, readRules } from './passwords.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -186,7 +185,8 @@ export async function createAccount(page, { url, email, password: given = null, 
   let password = given || generatePassword(rules);
   let sent = false;
   // recordDir: save what the site showed and answered around the Create Account click (see diagnose.js).
-  const rec = recordDir ? signupRecorder(page, { dir: recordDir, password: () => password }) : null;
+  // The recorder writes files, so it is loaded only when asked for (never in Smart Filler's copy of this file).
+  const rec = recordDir ? (await import('./diagnose.js')).signupRecorder(page, { dir: recordDir, password: () => password }) : null;
   for (let attempt = 1; ; attempt++) {
     const problem = await fillSignup(page, state, { email, password, profile, acceptTerms, repair, log });
     if (problem) rec?.save();

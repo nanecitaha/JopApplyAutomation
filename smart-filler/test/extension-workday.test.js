@@ -15,7 +15,7 @@ globalThis.SFExtension = true;
 createRequire(import.meta.url)('../../filler/lib/match.js');
 const M = globalThis.JAFMatch;
 const { fillWorkday, isWorkday } = await import('../../filler/workday/run.js');
-const { ENGINE, FROM, TO } = await import('../../filler/workday/sync-engine.mjs');
+const { ENGINE, FROM, TO, ACCOUNTS, ACCOUNTS_FROM, ACCOUNTS_TO } = await import('../../filler/workday/sync-engine.mjs');
 
 function testBank() {
   const bank = M.seedBank().entries;
@@ -31,8 +31,9 @@ function testBank() {
 }
 
 // The website's server, as Smart Filler sees it through /ext/.
-function startSite() {
-  const seen = { paths: [], keys: [], records: [] };
+// account: this person's job-site account as the website keeps it (docs/site-accounts.md); null = turned off.
+function startSite(account = null) {
+  const seen = { paths: [], keys: [], records: [], saves: [] };
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (d) => { body += d; });
@@ -43,6 +44,12 @@ function startSite() {
       const json = (v) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(v)); };
       const data = body ? JSON.parse(body) : {};
       if (path === '/experience') return json({ experience: null });
+      if (path === '/accounts/site') return json(account ? { site: new URL(req.url, 'http://x').searchParams.get('site'), ...account } : { enabled: false, email: '', password: null, status: null });
+      if (path === '/accounts/save') {
+        seen.saves.push(data);
+        if (account) Object.assign(account, { status: data.status, ...(data.password ? { password: data.password } : {}) });
+        return json({ saved: true });
+      }
       if (path === '/tech-stack') return json({ ok: true, tools: ['C#', '.NET'] });
       if (path === '/ai/answer') {
         const answers = {};
@@ -83,9 +90,9 @@ async function transportFor(page) {
   return { send: (m, p) => session.send(m, p), onEvent: (fn) => handlers.push(fn), onClose: (fn) => closers.push(fn) };
 }
 
-async function run(path, opts = {}, during = null) {
+async function run(path, { account = null, ...opts } = {}, during = null) {
   const mock = await startMock();
-  const site = await startSite();
+  const site = await startSite(account);
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   try {
@@ -94,7 +101,7 @@ async function run(path, opts = {}, during = null) {
       getResume: async () => pdf, say: (t) => said.push(t), ...opts });
     if (during) during(page, mock);
     const r = await filling;
-    return { r, log: mock.log, site: site.seen, said };
+    return { r, log: mock.log, site: site.seen, said, account };
   } finally {
     await ctx.close();
     mock.server.close();
@@ -170,4 +177,37 @@ test('Workday addresses are told apart from others', () => {
 
 test('the extension\'s copy of the engine matches smart-filler/src', () => {
   for (const file of ENGINE) assert.equal(readFileSync(join(TO, file), 'utf8'), readFileSync(join(FROM, file), 'utf8'), `${file}: run node filler/workday/sync-engine.mjs`);
+});
+
+// Job-site accounts (docs/site-accounts.md): the account creator in the person's tab, with the website's account.
+test('with job-site accounts on, a Workday Create Account page gets an account with the person\'s email, and the password is saved', async () => {
+  const asked = [];
+  const { r, log, site, account } = await run('/job-wdaccount', { account: { enabled: true, email: 'person@example.test', password: null, status: null },
+    ask: async (q) => { asked.push(q.kind); return null; } });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.signups?.length, 1, 'one account was made');
+  assert.equal(log.signups[0].e, 'person@example.test');
+  assert.match(log.signups[0].p, /^.{16}$/, 'a new strong password');
+  assert.equal(site.saves[0].password, log.signups[0].p, 'the password the site got is the one saved');
+  assert.equal(account.password, log.signups[0].p);
+  assert.ok(!JSON.stringify(site.records).includes(log.signups[0].p), 'the password is never in the run record');
+  assert.deepEqual(asked, [], 'nothing was asked: the site wanted no code or link');
+  assert.equal(log.submitted, 0);
+});
+
+test('with a saved password it signs in by itself', async () => {
+  const { r, log, said } = await run('/job-account', { account: { enabled: true, email: 'person@example.test', password: 'Saved-Pass1!', status: 'verified' },
+    ask: async () => null });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.deepEqual(log.signins, [{ e: 'person@example.test', p: 'Saved-Pass1!' }]);
+  assert.ok(!said.some((t) => /Sign in or create your account/.test(t)), 'the person was not asked to sign in');
+  assert.equal(log.submitted, 0);
+});
+
+test('with job-site accounts off it never makes an account: the person signs in', async () => {
+  const { r, log } = await run('/job-wdaccount', { account: { enabled: false, email: 'person@example.test', password: null, status: null },
+    ask: async () => null, signInWait: 3000 });
+  assert.equal(r.status, 'needs_human');
+  assert.equal(log.signups, undefined);
+  assert.equal(log.signins.length, 0);
 });

@@ -9,6 +9,7 @@ import { crawlerNames } from './crawlers/index.js';
 import { boardLabel, platformName } from './boards.js';
 import { deleteSearch, listBoards, listSearches, openDb, removeBoard, saveSearch, setStatus, skipJobs, STATUSES, touchSearches } from './db.js';
 import { importBoards } from './discover.js';
+import { loadAccountsKey } from './siteAccounts.js';
 import { askExtension, crawlAllowed, extensionRoutes, extensionStatus, followBoard, followedBoards, readFillerSettings, saveFillerSettings, unfollowBoard } from './extCrawl.js';
 import { moveJob, placeByDate } from './queue.js';
 import { applySortToQueue, deleteQueueOrder, listQueueOrders, restoreQueueOrder, saveQueueOrder } from './queueOrders.js';
@@ -489,8 +490,12 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
 // Every request is one person's, and everything it reads or changes is theirs (forUser). Postings, boards and the
 // app's own controls are shared; changing boards, the schedule or closing the app is for the admin only.
 export function createApp({ db, config, runner, schedule, readPage = () => readFileSync(PAGE, 'utf8'), now = () => new Date(), fetchImpl = fetch,
-  resumeDirs = [join(dirname(config.dbPath ?? '.'), 'resumes'), join(dirname(config.root ?? '.'), 'private')], accessKey, gatewaySecret = null }) {
+  resumeDirs = [join(dirname(config.dbPath ?? '.'), 'resumes'), join(dirname(config.root ?? '.'), 'private')], accessKey, gatewaySecret = null,
+  // Job-site accounts' key (private/site-accounts.key in the project folder), read the first time it's needed.
+  accountsKey = null }) {
   if (!accessKey) throw new Error('The dashboard needs an access key.');
+  let siteKeyCache = accountsKey;
+  const siteAccountsKey = () => (siteKeyCache ??= loadAccountsKey(dirname(config.root ?? '.')));
   const usedLinks = new Map(); // signature -> time, so each one-time link works once
   const cookieName = (req) => `ja_dash_${req.socket.localPort}`; // cookies ignore the port, and several copies can share a browser
   const person = (where, ...values) => db.prepare(`SELECT id, name, role, folder FROM users WHERE (${where}) AND status = 'approved'`).get(...values) ?? null;
@@ -603,7 +608,7 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     // Smart Filler's settings live here; the extension reads them (GET /ext/crawl/settings).
     'GET /api/filler-settings': ({ my }) => readFillerSettings(my),
     'POST /api/filler-settings': ({ my, body }) => saveFillerSettings(my, body),
-    ...extensionRoutes({ bigTech: () => loadBigTech(config), now }),
+    ...extensionRoutes({ bigTech: () => loadBigTech(config), now, accountsKey: siteAccountsKey }),
     'POST /api/run/stop': ({ me }) => runner.stop(me.id),
     // The app's processes, setup checks and Close app are the admin's alone.
     'GET /api/app': ({ me }) => {
