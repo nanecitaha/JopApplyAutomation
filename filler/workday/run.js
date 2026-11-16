@@ -117,6 +117,11 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
     const signIn = async (_page, state) => {
       const site = siteOf();
       const account = ask && site ? await accountOf(site) : null;
+      // Switched off: say where to switch it on, so the person knows Smart Filler can make the account.
+      if (account && account.enabled === false) {
+        return waitForPerson(`${BY_HAND} Or let Smart Filler make and sign in to accounts for you: on the website's dashboard, `
+          + 'Smart Filler section, tick "Let Smart Filler create and sign in to job-site accounts for me", press Save, then press Fill again.');
+      }
       if (!account?.enabled || !account.email) return waitForPerson(BY_HAND);
       const byHand = async (text) => {
         const r = await waitForPerson(text);
