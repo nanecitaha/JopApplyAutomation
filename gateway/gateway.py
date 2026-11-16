@@ -156,6 +156,37 @@ def filler_manifest():
         return json.load(f)
 
 
+JOB_DETAILS_MARKER = '{{JOB_DETAILS}}'  # where the job's tech stack goes in a resume template (server/server.py PLACEHOLDER)
+
+
+def template_has_marker(path, marker=JOB_DETAILS_MARKER):
+    """Whether a .docx resume has the marker, even when Word split it across several runs (the XML tags are dropped
+    before looking). Standard library only."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            xml = z.read('word/document.xml').decode('utf-8', 'replace')
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return False
+    return marker in re.sub(r'<[^>]+>', '', xml)
+
+
+TEMPLATE_HELP = '''<details open style="max-width:44em;margin:.8em 0"><summary><b>What's a resume template?</b></summary>
+<p>Your normal Word resume (.docx) with two markers typed in, so each job gets its own version:</p>
+<ul><li><code>{{JOB_DETAILS}}</code> where the job's skills should go, like in your Skills section. For each job it becomes the
+tools that job asks for that you have, like "Python, AWS, React".</li>
+<li><code>{{LOCATION}}</code> (optional) where your city is, in your contact line. It becomes your city, or the job's city.</li></ul>
+<p>Type them exactly like that, with the two curly brackets on each side. Everything else in your resume stays as it is.</p>
+<div style="display:flex;gap:1em;flex-wrap:wrap">
+<figure style="flex:1;min-width:16em;margin:0"><img src="/gateway/extension/img/template-example.png" alt="A resume template with the two markers highlighted"
+ style="width:100%;aspect-ratio:816/520;object-fit:cover;object-position:top;border:1px solid #ccc;border-radius:6px">
+<figcaption class="note">Your template, with the markers (highlighted here)</figcaption></figure>
+<figure style="flex:1;min-width:16em;margin:0"><img src="/gateway/extension/img/template-tailored.png" alt="The same resume as a company gets it for one job"
+ style="width:100%;aspect-ratio:816/520;object-fit:cover;object-position:top;border:1px solid #ccc;border-radius:6px">
+<figcaption class="note">What a company gets for a job asking for Python, AWS, PostgreSQL, React and Docker</figcaption></figure></div>
+<p><a href="/gateway/extension/sample-template.docx">Download this sample template</a> to see where the markers go.</p></details>'''
+
+
 def extension_id_of(public_key_b64):
     """Chrome's id for an extension with this manifest key: the first 32 hex digits of the key's SHA-256, as a-p."""
     digest = hashlib.sha256(base64.b64decode(public_key_b64)).hexdigest()[:32]
@@ -1236,11 +1267,26 @@ your work history, for you to check. It takes about half a minute and uses a lit
                    f'<p class="note">No cover letter? Leave it empty and the app writes one from your resume (AI, charged to your wallet: {dollars(wallet["left"])} left).'
                    + (" Your wallet is empty, so upload your own, or <a href='/gateway/messages'>ask the admin</a> for credit." if wallet["left"] <= 0 else '') + '</p>')
     letter_html = (f'<h3>Your cover letter</h3><div style="white-space:pre-wrap;border:1px solid #888;padding:.8em;max-width:40em">{esc(letter)}</div>' if letter else '')
-    body = f'''{message_html(message, ok)}{intro}<h2>Your resume and cover letter</h2>
+    body = f'''{message_html(message, ok)}{intro}<h2>Your resume and cover letter</h2>{TEMPLATE_HELP}
 <form method="post" action="/gateway/start/finish" enctype="multipart/form-data" style="max-width:36em"><input type="hidden" name="csrf" value="{esc(csrf)}">
 {field("template", " (required; the app tailors it for each job)", True)}{field("resume_pdf", " (optional)")}{field("cover_letter", " (optional)")}{letter_note}
 <p><button>Save and continue</button></p><p class="note">Next, I read your resume (about half a minute).</p></form>{letter_html}'''
     return page('Getting started', body, nav)
+
+
+def missing_marker_html(csrf, message=''):
+    """The resume they uploaded has no {{JOB_DETAILS}}: upload one that has it, or go on with an untailored resume."""
+    hidden = f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+    return f'''{message_html(message)}<h2>Your resume has no <code>{{{{JOB_DETAILS}}}}</code> yet</h2>
+<p class="err">Without it, every company gets the same resume: it can't be tailored to each job.</p>
+<p>Open your resume in Word, type <code>{{{{JOB_DETAILS}}}}</code> where the job's skills should go (and <code>{{{{LOCATION}}}}</code>
+where your city is, if you like), save it, and upload it here.</p>
+<form method="post" action="/gateway/start/upload" enctype="multipart/form-data" style="max-width:36em">{hidden}
+<input type="hidden" name="kind" value="template"><label>Resume template (.docx)<input name="file" type="file" accept=".docx" required></label>
+<button>Upload it</button></form>
+{TEMPLATE_HELP}
+<form method="post" action="/gateway/start/finish">{hidden}<input type="hidden" name="untailored" value="1">
+<button>Continue without tailoring</button></form>'''
 
 
 def setup_html(draft, current, has_experience, hidden, message='', ok=False):
@@ -1336,10 +1382,17 @@ def admin_messages_page(people, me, csrf, person=None, kind='', status='', messa
                + ''.join(f'<option value="{k}"{" selected" if k == kind else ""}>{esc(v)}</option>' for k, v in MESSAGE_TYPES.items())
                + f'</select></label><label>Status<select name="status"><option value="">All</option><option value="open"{" selected" if status == "open" else ""}>Open</option>'
                f'<option value="done"{" selected" if status == "done" else ""}>Done</option></select></label><button>Show</button></form>')
-    rows = ''.join(f'''<tr><td><a href="/gateway/admin/messages?person={esc(c["id"])}">{esc(c["name"])}</a><br><span class="note">{esc(c["email"])}</span></td>
+    conversations = people.conversations(kind, status)
+    # Nobody chosen: the newest unread conversation opens by itself (else the newest open one), so the reply box is
+    # right there. (The list alone hid it: you had to know to click a name.)
+    if not person and conversations:
+        chosen = next((c for c in conversations if c['unread']), None) or next((c for c in conversations if c['status'] == 'open'), None)
+        person = chosen['id'] if chosen else None
+    rows = ''.join(f'''<tr{' style="background:rgba(37,99,235,.08)"' if c["id"] == person else ""}><td><a href="/gateway/admin/messages?person={esc(c["id"])}#reply">{esc(c["name"])}</a><br><span class="note">{esc(c["email"])}</span></td>
 <td>{"<b>" + str(c["unread"]) + " new</b>" if c["unread"] else ""}</td><td>{esc(", ".join(MESSAGE_TYPES.get(t, t) for t in (c["types"] or "").split(",")))}</td>
-<td>{esc(c["status"])}</td><td>{when(c["last_at"])}</td><td>{"You: " if c["last_from_admin"] else ""}{esc((c["last"] or "")[:120])}</td></tr>'''
-                   for c in people.conversations(kind, status)) or '<tr><td colspan="6">No messages.</td></tr>'
+<td>{esc(c["status"])}</td><td>{when(c["last_at"])}</td><td>{"You: " if c["last_from_admin"] else ""}{esc((c["last"] or "")[:120])}</td>
+<td><a class="button" href="/gateway/admin/messages?person={esc(c["id"])}#reply" style="padding:.3em .7em;font-size:14px">Open and reply</a></td></tr>'''
+                   for c in conversations) or '<tr><td colspan="7">No messages.</td></tr>'
     detail = ''
     if person:
         who = people.by_id(person)
@@ -1349,12 +1402,12 @@ def admin_messages_page(people, me, csrf, person=None, kind='', status='', messa
 <div class="note">{esc(m["sender_name"]) if not m["from_admin"] else "You"} &middot; {esc(MESSAGE_TYPES.get(m["type"], m["type"]))} &middot; {when(m["at"])} UTC</div>
 <div style="white-space:pre-wrap">{esc(m["body"])}</div></div>''' for m in people.conversation(person, seen_by_admin=True))
         is_open = bool(people.one("SELECT 1 FROM messages WHERE user_id = ? AND status = 'open'", (person,)))
-        detail = f'''<h2>{esc(who["name"])}</h2>{thread or '<p class="note">No messages yet.</p>'}
-<form method="post" action="/gateway/admin/messages/reply" style="max-width:40em">{hidden}<input type="hidden" name="id" value="{esc(person)}">
-<label>Reply<textarea name="body" rows="4" style="width:100%;font-size:16px" required></textarea></label><button>Send reply</button></form>
+        detail = f'''<h2>Conversation with {esc(who["name"])}</h2>{thread or '<p class="note">No messages yet.</p>'}
+<form method="post" action="/gateway/admin/messages/reply" style="max-width:40em" id="reply">{hidden}<input type="hidden" name="id" value="{esc(person)}">
+<label>Your reply to {esc(who["name"])}<textarea name="body" rows="4" style="width:100%;font-size:16px" required></textarea></label><button>Send reply</button></form>
 <form method="post" action="/gateway/admin/messages/status">{hidden}<input type="hidden" name="id" value="{esc(person)}">
 <button name="status" value="{"done" if is_open else "open"}">{"Mark done" if is_open else "Open again"}</button></form>'''
-    body = f'''{message_html(message, ok)}{filters}<table><tr><th>Person</th><th>Unread</th><th>Types</th><th>Status</th><th>Last (UTC)</th><th>Last message</th></tr>{rows}</table>{detail}'''
+    body = f'''{message_html(message, ok)}{filters}<table><tr><th>Person</th><th>Unread</th><th>Types</th><th>Status</th><th>Last (UTC)</th><th>Last message</th><th></th></tr>{rows}</table>{detail}'''
     return page('Messages', body, nav_html(me, csrf, people))
 
 
@@ -1632,7 +1685,7 @@ class Gateway:
                     self.close_connection = True
                 self.send_response(status)
                 for k, v in {**SECURITY_HEADERS, 'Content-Type': content_type, 'Cache-Control': 'no-store',
-                             'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+                             'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; frame-ancestors 'none'",
                              'Content-Length': str(len(data)), **({'Connection': 'close'} if unread else {}), **(headers or {})}.items():
                     for item in (v if isinstance(v, list) else [v]):
                         self.send_header(k, item)
@@ -1926,6 +1979,10 @@ class Gateway:
                         return self.reply(404, page('Not found', ''))
                     with open(file_path, 'rb') as f:
                         return self.reply(200, f.read(), 'image/png', headers={'Cache-Control': 'private, max-age=3600'})
+                if path == '/gateway/extension/sample-template.docx' and not unsafe_method(self):
+                    with open(os.path.join(STATIC_DIR, 'sample-resume-template.docx'), 'rb') as f:
+                        return self.reply(200, f.read(), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                                          headers={'Content-Disposition': 'attachment; filename="sample-resume-template.docx"'})
                 if path == '/gateway/extension/download' and not unsafe_method(self):
                     key = people.key_of(user, gw.secret)
                     if not ready or not key:
@@ -2008,7 +2065,10 @@ class Gateway:
                         note = people.save_upload(user, form.get('kind'), *(upload or ('', b'')), ip=ip)
                         if form.get('kind') == 'cover_letter':
                             people.write("UPDATE onboarding SET cover_letter_source = 'uploaded' WHERE user_id = ?", (user['id'],))
-                        return self.reply(200, start_page(people, user, csrf, note, ok=True))
+                        if form.get('kind') == 'template' and not template_has_marker(os.path.join(people.folder(user), 'private', 'Template.docx')):
+                            return self.reply(200, page('Getting started', missing_marker_html(csrf, 'That one has no {{JOB_DETAILS}} either.'),
+                                                        nav_html(user, csrf, people)))
+                        return self.reply(200, start_page(people, user, csrf, note + ' Now press Save and continue.', ok=True))
                     if path == '/gateway/start/cover-letter':
                         reply = gw.ask_server('/onboarding/cover-letter', user)
                         if not reply.get('ok'):
@@ -2024,6 +2084,9 @@ class Gateway:
                                     people.write("UPDATE onboarding SET cover_letter_source = 'uploaded' WHERE user_id = ?", (user['id'],))
                         if not people.has_file(user['id'], 'template'):
                             raise ValueError('Choose your resume (.docx).')
+                        # Without {{JOB_DETAILS}} nothing breaks, but every job gets the same, untailored resume: say so.
+                        if not form.get('untailored') and not template_has_marker(os.path.join(people.folder(user), 'private', 'Template.docx')):
+                            return self.reply(200, page('Getting started', missing_marker_html(csrf), nav_html(user, csrf, people)))
                         if not people.has_file(user['id'], 'cover_letter'):
                             reply = gw.ask_server('/onboarding/cover-letter', user)
                             if not reply.get('ok'):

@@ -20,6 +20,22 @@ try:
 except ImportError:
     import gateway as gw  # run from gateway/
 
+def docx_bytes(*runs):
+    """A tiny real .docx whose text is these runs, in one paragraph (Word often splits a marker across runs)."""
+    import io
+    import zipfile
+    body = ''.join(f'<w:r><w:t>{r}</w:t></w:r>' for r in runs)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        z.writestr('[Content_Types].xml', '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        z.writestr('word/document.xml', '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                                        f'<w:body><w:p>{body}</w:p></w:body></w:document>')
+    return buf.getvalue()
+
+
+MARKED_DOCX = docx_bytes('Skills for this role: {{JOB_', 'DETAILS}}')
+PLAIN_DOCX = docx_bytes('Sam Example. Python, AWS.')
+
 ORIGIN = 'https://jobs.test'
 ADMIN_EMAIL = 'admin@example.test'
 ADMIN_PASSWORD = 'admin-test-password-1'
@@ -800,7 +816,7 @@ class GettingStartedAndMessages(Base):
         self.draft(user['id'], None, 'How many years of experience do you have with Python?', 'text', '6')
         self.draft(user['id'], None, 'Have you used Kubernetes in production?', 'yes_no', 'Yes')
         self.dashboard.onboarding = {'ok': True, 'answers': 3, 'extra': 2}
-        status, _, headers = self.finish_with(b, {'template': ('Resume.docx', b'PK\x03\x04 resume'), 'cover_letter': ('Letter.docx', b'PK\x03\x04 letter')})
+        status, _, headers = self.finish_with(b, {'template': ('Resume.docx', MARKED_DOCX), 'cover_letter': ('Letter.docx', b'PK\x03\x04 letter')})
         self.assertEqual((status, headers.get('Location')), (303, '/gateway/start'))
         self.assertIn('/onboarding/prefill', [s['path'] for s in self.dashboard.seen])
         page_text = b.get('/gateway/start')[1]
@@ -968,7 +984,7 @@ class GettingStartedAndMessages(Base):
         self.assertIn('Choose your resume', self.finish_with(b, {})[1])
         # Resume chosen, no cover letter, empty wallet: the resume is kept, the page says why it stopped.
         self.dashboard.onboarding = {'ok': False, 'message': 'Your AI credit is used up. Ask the admin to add credit.'}
-        status, text, _ = self.finish_with(b, {'template': ('Resume.docx', b'PK\x03\x04 resume')})
+        status, text, _ = self.finish_with(b, {'template': ('Resume.docx', MARKED_DOCX)})
         self.assertEqual(status, 400)
         self.assertIn('AI credit is used up', text)
         self.assertIn('You can upload your own instead', text)
@@ -994,7 +1010,7 @@ class GettingStartedAndMessages(Base):
 
     def test_all_files_in_one_save_and_no_ai_when_a_letter_is_given(self):
         b, user = self.newcomer()
-        status, _, headers = self.finish_with(b, {'template': ('Resume.docx', b'PK\x03\x04 resume'), 'resume_pdf': ('Resume.pdf', b'%PDF-1.4 x'),
+        status, _, headers = self.finish_with(b, {'template': ('Resume.docx', MARKED_DOCX), 'resume_pdf': ('Resume.pdf', b'%PDF-1.4 x'),
                                                   'cover_letter': ('Letter.docx', b'PK\x03\x04 letter')})
         self.assertEqual((status, headers.get('Location')), (303, '/gateway/start'))
         self.assertTrue(all(self.people.has_file(user['id'], k) for k in ('template', 'resume_pdf', 'cover_letter')))
@@ -1037,6 +1053,49 @@ class GettingStartedAndMessages(Base):
         self.assertIn('Question 1 of 1', b.get('/gateway/start')[1])
         self.assertEqual(b.get('/gateway/admin/questions')[0], 404)
         self.assertEqual(b.post('/gateway/admin/questions/build', {'csrf': b.csrf('/gateway/start')})[0], 404)
+
+    def test_the_upload_page_shows_how_to_mark_a_template_and_a_resume_without_marker_is_caught(self):
+        b, user = self.newcomer()
+        text = b.get('/gateway/start')[1]
+        self.assertIn("What's a resume template?", text)
+        self.assertIn('/gateway/extension/img/template-example.png', text)
+        self.assertIn('/gateway/extension/sample-template.docx', text)
+        self.assertEqual(b.get('/gateway/extension/img/template-example.png')[0], 200)
+        status, _, headers = b.get('/gateway/extension/sample-template.docx')
+        self.assertEqual((status, headers.get('Content-Disposition')), (200, 'attachment; filename="sample-resume-template.docx"'))
+        self.assertTrue(gw.template_has_marker(os.path.join(gw.STATIC_DIR, 'sample-resume-template.docx')))
+        # A plain resume: they're told it won't be tailored, and can upload a marked one...
+        status, text, _ = self.finish_with(b, {'template': ('Resume.docx', PLAIN_DOCX), 'cover_letter': ('Letter.docx', MARKED_DOCX)})
+        self.assertEqual(status, 200)
+        self.assertIn('Your resume has no <code>{{JOB_DETAILS}}</code> yet', text)
+        self.assertNotIn('/onboarding/prefill', [s['path'] for s in self.dashboard.seen])  # stopped here
+        text = self.upload(b, 'template', 'Resume.docx', PLAIN_DOCX, path='/gateway/start/upload')[1]
+        self.assertIn('That one has no {{JOB_DETAILS}} either.', text)
+        text = self.upload(b, 'template', 'Resume.docx', MARKED_DOCX, path='/gateway/start/upload')[1]
+        self.assertIn('Now press Save and continue.', text)
+        # ...or go on without tailoring.
+        other, other_user = self.ask_for_access('Other Person', 'other@example.test')
+        self.approve(other_user['id'])
+        self.first_sign_in(other, 'other@example.test')
+        self.finish_with(other, {'template': ('Resume.docx', PLAIN_DOCX), 'cover_letter': ('Letter.docx', MARKED_DOCX)})
+        status, _, headers = other.post('/gateway/start/finish', {'csrf': other.csrf('/gateway/start'), 'untailored': '1'})
+        self.assertEqual(status, 303)
+        self.assertNotEqual(self.people.start_state(self.people.by_id(other_user['id'])), 'files')
+
+    def test_the_admin_messages_page_opens_the_newest_unread_conversation_with_its_reply_box(self):
+        b, user = self.newcomer()
+        self.finish_start(user['id'])
+        b.post('/gateway/messages/send', {'csrf': b.csrf('/gateway/messages'), 'type': 'question', 'body': 'How do I start?'})
+        a = self.admin()
+        text = a.get('/gateway/admin/messages')[1]  # nothing clicked
+        self.assertIn('Conversation with New Person', text)
+        self.assertIn('How do I start?', text)
+        self.assertIn('action="/gateway/admin/messages/reply"', text)
+        self.assertIn('Open and reply', text)
+        status, text, _ = a.post('/gateway/admin/messages/reply', {'csrf': a.csrf('/gateway/admin/messages'), 'id': user['id'], 'body': 'Upload your resume first.'})
+        self.assertEqual(status, 200, text)
+        self.assertIn('Reply sent.', text)
+        self.assertIn('Upload your resume first.', b.get('/gateway/messages')[1])
 
     def test_messages_each_person_sees_their_own_and_the_admin_sees_and_answers_all(self):
         b, user = self.newcomer()
