@@ -105,10 +105,13 @@ test('the side panel fills a Workday job in the person\'s tab through chrome.deb
   }
   await panel.exposeFunction('__cdp', (method, params) => session.send(method, params));
   await panel.exposeFunction('__exec', (src) => tab.evaluate(`(${src})()`));
+  await panel.exposeFunction('__goto', (url) => tab.goto(url).then(() => null));
   await panel.addInitScript(({ jobUrl, siteBase, bank }) => {
     const store = { settings: { tailorUrl: siteBase, resumeMode: 'tailor', useAi: true, workdayWhere: 'chrome' }, bank: { entries: bank } };
     const ev = () => { const list = []; return { list, addListener: (f) => list.push(f), removeListener: (f) => { const i = list.indexOf(f); if (i >= 0) list.splice(i, 1); } }; };
     const onEvent = ev();
+    const tabsUpdated = ev();
+    window.__tabUrl = 'chrome://newtab/';
     window.__debugger = { attached: 0, detached: 0, targets: [] };
     window.__cdpEvent = (m, p) => onEvent.list.slice().forEach((f) => f({ tabId: 2 }, m, p));
     window.chrome = {
@@ -117,12 +120,24 @@ test('the side panel fills a Workday job in the person\'s tab through chrome.deb
         get: async (keys) => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter((k) => k in store).map((k) => [k, store[k]])),
         set: async (v) => { Object.assign(store, v); }, remove: async (k) => { delete store[k]; },
       }, onChanged: ev() },
-      tabs: { query: async () => [{ id: 2, url: jobUrl }], get: async (id) => ({ id, url: jobUrl }), update: async () => ({}), create: async () => ({ id: 3 }),
-        sendMessage: async () => null, onUpdated: ev(), onRemoved: ev() },
+      // The tab starts on Chrome's new tab page, as a batch's tab can: nothing may attach to it until the job is open.
+      tabs: { query: async () => [{ id: 2, url: window.__tabUrl }], get: async (id) => ({ id, url: window.__tabUrl }), create: async () => ({ id: 3 }),
+        update: async (id, { url }) => {
+          window.__opened = (window.__opened || []).concat(url);
+          await window.__goto(url);
+          window.__tabUrl = url;
+          tabsUpdated.list.slice().forEach((f) => f(id, { status: 'complete' }));
+          return { id, url };
+        },
+        sendMessage: async () => null, onUpdated: tabsUpdated, onRemoved: ev() },
       webNavigation: { getAllFrames: async () => [{ frameId: 0 }] },
       scripting: { executeScript: async ({ func }) => [{ result: await window.__exec(func.toString()) }] },
       debugger: {
-        attach: async (target) => { window.__debugger.attached++; window.__debugger.targets.push(target.tabId); },
+        // Like Chrome: a chrome:// page can't be attached to.
+        attach: async (target) => {
+          if (/^chrome:/.test(window.__tabUrl)) throw new Error('Cannot access a chrome:// URL');
+          window.__debugger.attached++; window.__debugger.targets.push(target.tabId);
+        },
         detach: async () => { window.__debugger.detached++; },
         sendCommand: (target, method, params) => window.__cdp(method, params || {}),
         onEvent, onDetach: ev(),
@@ -142,6 +157,7 @@ test('the side panel fills a Workday job in the person\'s tab through chrome.deb
   assert.equal(outcome.where, 'chrome');
   assert.deepEqual(outcome.result, { outcome: 'ready', reason: 'Filled to Review. Check it and press Submit on the page.' });
   assert.equal(mock.log.submitted, 0, 'nothing was submitted');
+  assert.deepEqual(await panel.evaluate(() => window.__opened), [jobUrl], 'the job was opened in the tab, which was on a chrome:// page, before attaching');
   const [info, exp, qs] = mock.log.steps;
   assert.deepEqual([info.firstName, info.lastName, info.countryRegion, info.source], ['Testy', 'Tester', 'California', 'Indeed']);
   assert.equal(exp.resume, 'Testy_Tester_Resume.pdf', 'the resume the website tailored was uploaded');

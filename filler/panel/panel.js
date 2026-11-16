@@ -719,6 +719,11 @@ async function applyWorkdayHere(job) {
   const say = t => (batch ? batchMsg : status)(`${job.company ? job.company + ': ' : ''}${t}`);
   const tabId = batch ? batch.tabId : ((await chrome.tabs.query({ active: true, currentWindow: true }))[0] || {}).id;
   if (!tabId) return { outcome: 'needs_human', reason: 'No tab to fill in.' };
+  // Chrome lets no extension work on its own pages (a new tab, chrome://extensions). A batch's tab can be one of those
+  // when the batch starts, so the job is opened in it first, the way a batch opens every other job.
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) return { outcome: 'needs_human', reason: 'The tab to fill in was closed.' };
+  if (batch || !/^https?:/i.test(tab.url || '')) await openAndWait(tabId, job.applyUrl);
   try { await bg({ type: 'syncBank' }); } catch (e) { /* the copy in Chrome is used */ }
   const { bank, fixedResume } = await chrome.storage.local.get(['bank', 'fixedResume']);
   const stop = { stopped: false };
