@@ -639,7 +639,14 @@ async function loadExtStatus() {
   line.hidden = false;
   const last = s.runs[0];
   const parts = [];
-  if (!s.devices) parts.push('Smart Filler isn\'t signed in on any Chrome yet: get it from the Smart Filler page (top menu on the website).');
+  line.classList.toggle('attention', !s.devices);
+  if (!s.devices) {
+    // Nothing runs without it: say so plainly, with the way to get it.
+    fill(line, el('b', {}, 'Smart Filler isn\'t in your Chrome yet, so your searches can\'t run. '),
+      el('a', { href: '/gateway/extension' }, 'Get Smart Filler'), ', add it to Chrome and sign in once.',
+      s.waiting ? ` Your last search (asked ${ago(s.waiting.askedAt)}) starts by itself once it's signed in.` : '');
+    return;
+  }
   if (s.waiting) parts.push(`Waiting for Smart Filler to start (asked ${ago(s.waiting.askedAt)}). Keep Chrome open.`);
   if (last && !last.endedAt) parts.push(`Smart Filler is searching ${last.sites}: ${last.found} found, ${last.added} new so far.`);
   else if (last) parts.push(`Last search ${ago(last.endedAt)}: ${last.sites}, ${last.added} new${last.status !== 'ok' ? ` (${last.status}${last.error ? `: ${last.error}` : ''})` : ''}.`);

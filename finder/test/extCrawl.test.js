@@ -49,9 +49,15 @@ const listOf = (db, id) => db.raw.prepare('SELECT url FROM user_jobs WHERE user_
 test('the website sends searches to the person\'s Smart Filler, never to the server, and one Chrome takes each', async () => {
   const f = await setUp();
   try {
+    // No Chrome has Smart Filler yet: the search is kept, and the answer says plainly that nothing can run it yet.
     const asked = await f.other('/api/run', { task: 'crawl', searchId: f.search });
     assert.equal(asked.status, 200);
-    assert.equal(asked.data.queued, true);
+    assert.deepEqual([asked.data.queued, asked.data.setup], [true, true]);
+    assert.match(asked.data.message, /isn't in your Chrome yet/);
+    f.mine.raw.prepare("INSERT INTO user_devices (user_id, device, first_seen_at, last_seen_at, signed_in_at) VALUES (?, 'chrome-a', 'x', 'x', 'x')").run(OTHER);
+    const again = await f.other('/api/run', { task: 'crawl', searchId: f.search });
+    assert.equal(again.data.setup, undefined);
+    assert.match(again.data.message, /^Sent to Smart Filler/);
     assert.equal(f.started.length, 0); // nothing started on the server
     const waiting = (await f.other('/ext/crawl/requests')).data;
     assert.deepEqual(waiting.map((r) => [r.kind, r.detail.url]), [['crawl', SEARCH]]);
@@ -65,7 +71,7 @@ test('the website sends searches to the person\'s Smart Filler, never to the ser
     assert.equal(f.started.length, 0);
     const status = (await f.other('/api/ext/status')).data;
     assert.equal(status.admin, false);
-    assert.equal(status.devices, 0);
+    assert.equal(status.devices, 1);
   } finally {
     f.close();
   }

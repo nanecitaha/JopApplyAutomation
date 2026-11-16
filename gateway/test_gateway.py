@@ -797,10 +797,14 @@ class GettingStartedAndMessages(Base):
         self.assertIn('You can upload your own instead', text)
         self.assertTrue(self.people.has_file(user['id'], 'template'))
         self.assertFalse(self.people.has_file(user['id'], 'cover_letter'))
-        # With credit, Save writes the letter from the resume and opens the dashboard.
+        # With credit, Save writes the letter from the resume and opens the Smart Filler page: the last step.
         self.dashboard.onboarding = {'ok': True, 'text': 'Dear Hiring Manager, hi'}
         status, _, headers = self.finish_with(b, {})
-        self.assertEqual((status, headers.get('Location')), (303, '/'))
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/extension?welcome=1'))
+        page_text = b.get('/gateway/extension?welcome=1')[1]
+        self.assertIn('Getting started is done', page_text)
+        self.assertIn('Download Smart Filler', page_text)
+        self.assertIn("Smart Filler isn't in your Chrome yet", b.get('/gateway/extension')[1])
         asked = [s for s in self.dashboard.seen if s['path'] == '/onboarding/cover-letter'][-1]
         self.assertEqual((asked['headers'].get(gw.GATEWAY_HEADER), asked['headers'].get(gw.USER_HEADER)), (SECRET, user['id']))
         self.assertEqual(self.people.one('SELECT cover_letter_source FROM onboarding WHERE user_id = ?', (user['id'],))[0], 'generated')
@@ -813,7 +817,7 @@ class GettingStartedAndMessages(Base):
         b, user = self.newcomer()
         status, _, headers = self.finish_with(b, {'template': ('Resume.docx', b'PK\x03\x04 resume'), 'resume_pdf': ('Resume.pdf', b'%PDF-1.4 x'),
                                                   'cover_letter': ('Letter.docx', b'PK\x03\x04 letter')})
-        self.assertEqual((status, headers.get('Location')), (303, '/'))
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/extension?welcome=1'))
         self.assertTrue(all(self.people.has_file(user['id'], k) for k in ('template', 'resume_pdf', 'cover_letter')))
         self.assertEqual(self.people.one('SELECT cover_letter_source FROM onboarding WHERE user_id = ?', (user['id'],))[0], 'uploaded')
         self.assertEqual([s for s in self.dashboard.seen if s['path'] == '/onboarding/cover-letter'], [])

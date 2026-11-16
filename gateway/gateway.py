@@ -911,8 +911,17 @@ EXTENSION_FAQ = (
 )
 
 
-def extension_help_page(people, user, csrf, version, ready, has_key):
+def extension_help_page(people, user, csrf, version, ready, has_key, welcome=False):
     """The Download Smart Filler page: the button, the steps with their pictures, and the usual questions."""
+    chromes = len(people.devices(user['id']))
+    if welcome:
+        status = ('<p class="ok"><b>Getting started is done.</b> One last step: add Smart Filler to Chrome. It runs your job '
+                  'searches and fills applications; nothing runs until it is in your Chrome.</p>')
+    elif chromes:
+        status = f'<p class="ok">Smart Filler is signed in on {chromes} Chrome{"" if chromes == 1 else "s"}. You\'re set.</p>'
+    else:
+        status = ('<p class="err"><b>Smart Filler isn\'t in your Chrome yet.</b> Your searches wait until it is: download it, '
+                  'add it to Chrome (steps below) and sign in once.</p>') if ready else ''
     if not ready:
         button = '<p>Finish <a href="/gateway/start">Getting started</a> first, then come back here.</p>'
     elif not has_key:
@@ -927,7 +936,7 @@ def extension_help_page(people, user, csrf, version, ready, has_key):
                    if os.path.isfile(os.path.join(STATIC_DIR, name + '.png')) else '')
         steps.append(f'<h3>{i}. {esc(title)}</h3><p>{text}</p>{picture}')
     faq = ''.join(f'<h3>{esc(q)}</h3><p>{a}</p>' for q, a in EXTENSION_FAQ)
-    body = (f'<p>Smart Filler is the Chrome extension that finds jobs for you and fills applications, in your own Chrome, '
+    body = (f'{status}<p>Smart Filler is the Chrome extension that finds jobs for you and fills applications, in your own Chrome, '
             f'signed in to your own accounts. This website keeps your jobs, resumes and answers.</p>{button}'
             f'<h2>Add it to Chrome</h2>{"".join(steps)}<h2>Questions</h2>{faq}')
     return page('Smart Filler', body, nav_html(user, csrf, people))
@@ -1670,8 +1679,9 @@ class Gateway:
                     people.activity(user['id'], 'extension.download', gw.extension_version, ip=self.client_ip())
                     return self.reply(200, data, 'application/zip', headers={'Content-Disposition': 'attachment; filename="smart-filler.zip"'})
                 if path == '/gateway/extension':
+                    welcome = 'welcome=1' in (urlsplit(self.path).query or '')
                     return self.reply(200, extension_help_page(people, user, session['csrf'], gw.extension_version, ready,
-                                                               bool(people.key_of(user, gw.secret))),
+                                                               bool(people.key_of(user, gw.secret)), welcome=welcome),
                                       headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
                                                                           "form-action 'self'; frame-ancestors 'none'"})
                 return self.reply(404, page('Not found', ''))
@@ -1733,7 +1743,8 @@ class Gateway:
                                 raise ValueError((reply.get('message') or 'The cover letter could not be written.') + ' You can upload your own instead.')
                             people.note_generated_letter(user, ip)
                         people.finish_start(user)
-                        return self.go('/')
+                        # Next: Smart Filler, which runs their searches and fills applications (nothing runs without it).
+                        return self.go('/gateway/extension?welcome=1')
                 except ValueError as e:
                     return self.reply(400, start_page(people, user, csrf, str(e)))
                 return self.reply(404, page('Not found', ''))

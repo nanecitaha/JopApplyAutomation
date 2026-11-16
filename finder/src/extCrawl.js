@@ -186,8 +186,15 @@ export function askExtension(my, me, task, body = {}, now = new Date()) {
   my.prepare('DELETE FROM extension_requests WHERE user_id = ? AND taken_at IS NULL').run(uidOf(my));
   const id = Number(my.prepare('INSERT INTO extension_requests (user_id, kind, detail, asked_at) VALUES (?, ?, ?, ?)')
     .run(uidOf(my), task, JSON.stringify(detail), now.toISOString()).lastInsertRowid);
+  // Nothing runs it until Smart Filler is in their Chrome and signed in: say so instead of "sent".
+  if (!signedInChromes(my)) {
+    return { queued: true, id, setup: true,
+      message: 'Saved, but Smart Filler isn\'t in your Chrome yet, so nothing can run it. Get it from the Smart Filler page (top menu), add it to Chrome and sign in once: then this search starts by itself.' };
+  }
   return { queued: true, id, message: 'Sent to Smart Filler in your Chrome. Keep Chrome open: the jobs show up here as it finds them.' };
 }
+
+const signedInChromes = (my) => my.prepare('SELECT COUNT(*) AS n FROM user_devices WHERE user_id = ? AND signed_in_at IS NOT NULL AND removed_at IS NULL').get(uidOf(my)).n;
 
 // For the website: what Smart Filler was asked and what its recent runs did.
 export function extensionStatus(my) {
