@@ -184,6 +184,25 @@ class JobLimits(Base):
         store.set_setting(self.conn, 'skip_clearance_required', True)
         self.assertEqual(ready(), {plain})
 
+    def test_an_empty_queue_says_which_setting_holds_the_jobs_back(self):
+        # Jobs found by a broad search whose titles don't match: not "run the scraper".
+        add_job(self.conn, 1, title='Quality Assurance Clerk')
+        add_job(self.conn, 2, title='QA Inspector')
+        msg = self.web.get('/next-job').get_json()['message']
+        self.assertIn("2 don't match your Job titles to apply to", msg)
+        self.assertNotIn('scraper', msg)
+        # A matching job ruled out by a skip box is named too.
+        add_job(self.conn, 3, description='Great job. You must be a U.S. citizen.')
+        store.set_setting(self.conn, 'skip_citizen_required', True)
+        msg = self.web.get('/next-job').get_json()['message']
+        self.assertIn("2 don't match your Job titles to apply to and 1 are ruled out by the skip boxes", msg)
+        r = self.web.post('/batch/start', json={'count': 1, 'mode': 'manual'}).get_json()
+        self.assertFalse(r['ok'])
+        self.assertIn('ruled out by the skip boxes', r['message'])
+
+    def test_an_empty_list_still_says_to_run_the_scraper(self):
+        self.assertEqual(self.web.get('/next-job').get_json()['message'], 'No new unapplied jobs in the database. Run the scraper first.')
+
     def test_the_form_check_follows_the_settings(self):
         question = 'This position requires U.S. citizenship. Are you a citizen?'
         self.assertIsNone(self.web.post('/job-check', json={'questions': [question]}).get_json()['skipReason'])

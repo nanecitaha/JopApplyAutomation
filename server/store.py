@@ -324,7 +324,10 @@ def queue_stats(conn):
     # position (only by something outside the app) goes last.
     ready.sort(key=lambda r: (r['status'] != 'ReadyToApply', r['queue_position'] is None, r['queue_position'] or 0, r['first_seen']))
     waiting = [r for r in matching if not r['description']]
-    return {'ready': ready, 'waiting_description': len(waiting), 'settings': settings}
+    # Why the rest are held back, so an empty queue can say so (empty_queue_message).
+    ruled_out = [r for r in matching if r['description'] and skip_reason(settings, r['description'])]
+    return {'ready': ready, 'waiting_description': len(waiting), 'settings': settings,
+            'title_mismatch': len(rows) - len(matching), 'ruled_out': len(ruled_out)}
 
 
 def next_eligible(conn):
@@ -357,6 +360,15 @@ def empty_queue_message(stats):
         return 'The remaining jobs are held back by the per-company limit for now. Try again tomorrow or run the scraper.'
     if stats['waiting_description']:
         return f"No jobs are ready: {stats['waiting_description']} matching job(s) still need a description. Run Describe on the dashboard."
+    # Jobs are there, but the dashboard's own boxes hold them back: say which, not "run the scraper".
+    held = []
+    if stats.get('title_mismatch'):
+        held.append(f"{stats['title_mismatch']} don't match your Job titles to apply to")
+    if stats.get('ruled_out'):
+        held.append(f"{stats['ruled_out']} are ruled out by the skip boxes (citizenship, clearance and the like)")
+    if held:
+        return (f"No jobs are ready: of your open U.S. jobs, {' and '.join(held)}. Change those settings on the dashboard, "
+                'or run searches for the titles you want.')
     return 'No new unapplied jobs in the database. Run the scraper first.'
 
 
