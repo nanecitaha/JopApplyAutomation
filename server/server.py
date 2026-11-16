@@ -16,6 +16,7 @@ import access_key
 import ai
 import filler_record
 import onboarding
+import resume_builder
 import store
 from platform_tools import find_libreoffice
 from resume_location import job_location, residency_conflict
@@ -136,7 +137,8 @@ def claim_admin_key(conn):
 OPEN_PATHS = {'/test'}
 # The sign-in gateway asks for these for the person signed in there (docs/onboarding-and-messages.md), proving itself with
 # its secret (private/gateway-secret) the way it does to the dashboard. Nothing else is reachable that way.
-GATEWAY_PATHS = {'/onboarding/build-questions', '/onboarding/cover-letter', '/onboarding/prefill', '/onboarding/setup'}
+GATEWAY_PATHS = {'/onboarding/build-questions', '/onboarding/cover-letter', '/onboarding/prefill', '/onboarding/setup',
+                 '/onboarding/resume-read', '/onboarding/resume-build'}
 GATEWAY_SECRET_PATH = os.path.join(os.path.dirname(CONFIG_PATH), 'gateway-secret')
 _gateway_secret = {'value': None, 'read': 0}
 
@@ -464,6 +466,43 @@ def onboarding_prefill():
     except ai.AiUnavailable as e:
         return jsonify({"ok": False, "message": str(e)})
     return jsonify({"ok": True, "answers": answers, "extra": extra})
+
+
+@app.route('/onboarding/resume-read', methods=['POST'])
+def onboarding_resume_read():
+    """Their resume (the PDF they uploaded, or a .docx without the markers) read into fields for them to edit."""
+    private = os.path.dirname(files().template)
+    source = 'pdf' if (request.json or {}).get('source') == 'pdf' else 'docx'
+    path = files().backup_resume if source == 'pdf' else os.path.join(private, 'resume-source.docx')
+    try:
+        fields = resume_builder.read_fields(db(), path)
+    except ai.AiUnavailable as e:
+        return jsonify({"ok": False, "message": str(e)})
+    except ValueError:
+        return jsonify({"ok": False, "message": "The AI returned something that could not be read."})
+    conn = db()
+    conn.execute("""INSERT INTO onboarding_resume (user_id, data, source, status, made_at) VALUES (?, ?, ?, 'draft', ?)
+                    ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, source = excluded.source, status = 'draft',
+                      made_at = excluded.made_at, built_at = NULL""", (store.uid(conn), json.dumps(fields, ensure_ascii=False), source, store.now()))
+    conn.commit()
+    return jsonify({"ok": True, "jobs": len(fields['jobs'])})
+
+
+@app.route('/onboarding/resume-build', methods=['POST'])
+def onboarding_resume_build():
+    """Their template built from their (edited) fields in the admin's template's style, and its first page as a picture:
+    template-built.docx and .png next to their files. It becomes their template only when they choose to use it."""
+    fields = resume_builder.clean_fields(request.json or {})
+    private = os.path.dirname(files().template)
+    os.makedirs(private, exist_ok=True)
+    out = os.path.join(private, 'template-built.docx')
+    kind = resume_builder.build(TEMPLATE_PATH, fields, out)
+    shown = resume_builder.preview(out, os.path.join(private, 'template-built.png'))
+    conn = db()
+    conn.execute("""UPDATE onboarding_resume SET data = ?, status = 'built', built_at = ? WHERE user_id = ?""",
+                 (json.dumps(fields, ensure_ascii=False), store.now(), store.uid(conn)))
+    conn.commit()
+    return jsonify({"ok": True, "layout": kind, "preview": shown})
 
 
 @app.route('/onboarding/setup', methods=['POST'])

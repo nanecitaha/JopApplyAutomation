@@ -1291,6 +1291,83 @@ class GettingStarted(Base):
         self.assertEqual(data['experience']['skills'], ['python', 'aws'])
         self.assertIn('Target salary: 120,000', data['standard_answers'])
 
+    def test_a_resume_is_read_into_fields_and_built_into_a_template_in_the_admins_style(self):
+        import resume_builder
+        from docx import Document
+        from docx.shared import Pt
+        private = os.path.join(TMP, 'users', OTHER, 'private')
+        os.makedirs(private, exist_ok=True)
+        # Their resume, a .docx without the markers.
+        mine = Document()
+        mine.add_paragraph('Other Person, (555) 010-0100, other@example.com. Engineer at Acme since 2020: built APIs. B.S. CS 2018.')
+        mine.save(os.path.join(private, 'resume-source.docx'))
+        self.conn.execute("INSERT INTO wallet_credits (user_id, amount_usd, at, by_user) VALUES (?, 5, 'x', ?)", (OTHER, ADMIN))
+        self.conn.commit()
+        fields = {'name': 'Other Person', 'phone': '(555) 010-0100', 'email': 'other@example.com', 'location': 'Austin, TX', 'linkedin': '',
+                  'website': '', 'github': '', 'summary': 'Engineer.', 'jobs': [{'company': 'Acme', 'title': 'Engineer', 'location': 'Austin, TX',
+                  'dates': '2020 to present', 'tools': 'Python', 'points': ['Built APIs.', '  ']}], 'skills': [{'category': 'Languages', 'items': 'Python'}],
+                  'education': ['B.S. CS, 2018'], 'sections': []}
+        client = fake_client(reply(json.dumps(fields)))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = self.web.post('/onboarding/resume-read', json={'source': 'docx'}, environ_base={'HTTP_X_JOB_APPLY_KEY': ''},
+                              headers={'X-Job-Apply-Gateway': self.GATEWAY, 'X-Job-Apply-User': OTHER}).get_json()
+        self.assertEqual(r, {'ok': True, 'jobs': 1})
+        self.assertIn('built APIs', client.messages.create.call_args.kwargs['messages'][0]['content'])
+        row = self.conn.execute('SELECT data, source, status FROM onboarding_resume WHERE user_id = ?', (OTHER,)).fetchone()
+        self.assertEqual((json.loads(row['data'])['jobs'][0]['points'], row['source'], row['status']), (['Built APIs.'], 'docx', 'draft'))
+        # Built from their edited fields, in the admin's style (here: no admin template, so the plain layout).
+        fields['summary'] = 'Engineer who builds APIs.'
+        r = self.web.post('/onboarding/resume-build', json=fields, environ_base={'HTTP_X_JOB_APPLY_KEY': ''},
+                          headers={'X-Job-Apply-Gateway': self.GATEWAY, 'X-Job-Apply-User': OTHER}).get_json()
+        self.assertEqual((r['ok'], r['layout']), (True, 'plain'))
+        built = Document(os.path.join(private, 'template-built.docx'))
+        text = '\n'.join(p.text for p in built.paragraphs)
+        for piece in ('Other Person', '{{LOCATION}}', '{{JOB_DETAILS}}', 'Engineer who builds APIs.', 'Built APIs.', 'Languages: Python'):
+            self.assertIn(piece, text)
+        self.assertEqual(self.conn.execute('SELECT status FROM onboarding_resume WHERE user_id = ?', (OTHER,)).fetchone()[0], 'built')
+        # In a styled template, each part copies the admin's paragraph: style, sizes, tabs; and nothing of the admin's is left.
+        style = Document()
+        style.add_heading('ADMIN PERSON', 1)
+        contact = style.add_paragraph('(555) 999-9999 | admin@example.com | {{LOCATION}}')
+        contact.runs[0].font.size = Pt(9)
+        for heading, line in (('Summary', 'Admin summary.'), ('Experience', None), ('Skills', None), ('Education', 'Admin U, 2010')):
+            style.add_heading(heading, 2)
+            if line:
+                style.add_paragraph(line)
+            if heading == 'Experience':
+                style.add_paragraph('AdminCorp\tJan 2020 to present').runs[0].bold = True
+                style.add_paragraph('Admin Title\tChicago, IL').runs[0].bold = True
+                tools = style.add_paragraph('C#, .NET')
+                tools.runs[0].italic, tools.runs[0].font.size = True, Pt(7)
+                style.add_paragraph('Admin achievement.', style='List Bullet')
+            if heading == 'Skills':
+                skill = style.add_paragraph()
+                skill.add_run('Admin: ').bold = True
+                skill.add_run('Secret stack')
+        hidden = style.add_paragraph('{{JOB_DETAILS}}')
+        hidden.runs[0].font.size = Pt(1)
+        style.core_properties.author = 'Admin Person'
+        style_path = os.path.join(TMP, 'admin-style.docx')
+        style.save(style_path)
+        out = os.path.join(TMP, 'styled.docx')
+        self.assertEqual(resume_builder.build(style_path, fields, out), 'styled')
+        made = Document(out)
+        ps = [p for p in made.paragraphs if p.text.strip()]
+        texts = [p.text for p in ps]
+        self.assertEqual(texts[0], 'OTHER PERSON')  # the admin's name is in capitals: theirs too
+        self.assertIn('Acme\t2020 to present', texts)
+        self.assertIn('Engineer\tAustin, TX', texts)
+        tools_p = next(p for p in ps if p.text == 'Python' and p.runs[0].italic)
+        self.assertEqual(tools_p.runs[0].font.size, Pt(7))
+        self.assertEqual(next(p for p in ps if p.text == 'Built APIs.').style.name, 'List Bullet')
+        skill_p = next(p for p in ps if p.text == 'Languages: Python')
+        self.assertEqual([(r.text, bool(r.bold)) for r in skill_p.runs], [('Languages: ', True), ('Python', False)])
+        self.assertEqual(ps[-1].text, '{{JOB_DETAILS}}')
+        self.assertEqual(ps[-1].runs[0].font.size, Pt(1))
+        blob = '\n'.join(texts) + made.core_properties.author
+        for admin_piece in ('ADMIN PERSON', 'admin@example.com', 'AdminCorp', 'Secret stack', 'Admin achievement', 'Admin Person'):
+            self.assertNotIn(admin_piece, blob)
+
     def test_smart_filler_through_the_gateway_needs_the_key_and_the_gateway_to_name_the_same_person(self):
         """docs/phase-2-extension.md, section 3: the gateway sends the key on, with its secret and the person's id."""
         def call(key, person, secret=None, forwarded='198.51.100.77'):

@@ -279,6 +279,17 @@ CREATE TABLE IF NOT EXISTS onboarding_setup (
   decided_at TEXT
 );
 
+-- A person's resume read into fields (server/resume_builder.py) while they check and edit them, before their resume
+-- template is built from them in the admin's template's style. data is JSON.
+CREATE TABLE IF NOT EXISTS onboarding_resume (
+  user_id TEXT PRIMARY KEY REFERENCES users (id),
+  data TEXT NOT NULL,
+  source TEXT,                               -- pdf | docx: what it was read from
+  status TEXT NOT NULL DEFAULT 'draft',      -- draft (editing) | built (preview shown) | used (it is their template)
+  made_at TEXT NOT NULL,
+  built_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS onboarding_answers (
   user_id TEXT NOT NULL REFERENCES users (id),
   question_id INTEGER NOT NULL,

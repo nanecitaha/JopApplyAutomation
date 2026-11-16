@@ -160,11 +160,12 @@ JOB_DETAILS_MARKER = '{{JOB_DETAILS}}'  # where the job's tech stack goes in a r
 
 
 def template_has_marker(path, marker=JOB_DETAILS_MARKER):
-    """Whether a .docx resume has the marker, even when Word split it across several runs (the XML tags are dropped
-    before looking). Standard library only."""
+    """Whether a .docx resume (a path, or its bytes) has the marker, even when Word split it across several runs (the
+    XML tags are dropped before looking). Standard library only."""
+    import io
     import zipfile
     try:
-        with zipfile.ZipFile(path) as z:
+        with zipfile.ZipFile(io.BytesIO(path) if isinstance(path, bytes) else path) as z:
             xml = z.read('word/document.xml').decode('utf-8', 'replace')
     except (OSError, KeyError, zipfile.BadZipFile):
         return False
@@ -477,6 +478,48 @@ class People:
         self.write('UPDATE onboarding SET setup_at = ? WHERE user_id = ?', (stamp, uid))
         self.activity(uid, 'getting_started.setup', detail={'saved': done}, ip=ip)
         return done
+
+    # ----- their resume template made from the resume they have (server/resume_builder.py) -----
+
+    def resume_draft(self, user_id):
+        """Their resume's fields while they edit them: {'data', 'status' (draft | built | used), 'source', 'built_at'}."""
+        row = self.one("SELECT data, status, source, built_at FROM onboarding_resume WHERE user_id = ? AND status != 'used'", (user_id,))
+        return {**dict(row), 'data': json.loads(row['data'])} if row else None
+
+    def private_path(self, user, name):
+        return os.path.join(self.folder(user), 'private', name)
+
+    def save_resume_source(self, user, file_name, data, ip=None):
+        """The resume they have: a PDF becomes their backup resume (and is read from), a .docx that already has the
+        markers becomes their template, any other .docx is kept to be read from. Returns 'pdf', 'template' or 'docx'."""
+        lower = (file_name or '').lower()
+        if lower.endswith('.pdf'):
+            self.save_upload(user, 'resume_pdf', file_name, data, ip=ip)
+            return 'pdf'
+        if not lower.endswith('.docx') or data[:2] != b'PK':
+            raise ValueError('Your resume must be a PDF or a Word (.docx) file.')
+        if template_has_marker(data):
+            self.save_upload(user, 'template', file_name, data, ip=ip)
+            return 'template'
+        path = self.private_path(user, 'resume-source.docx')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + '.part', 'wb') as f:
+            f.write(data)
+        os.replace(path + '.part', path)
+        self.activity(user['id'], 'file.upload', 'resume_source', {'size': len(data)}, ip=ip)
+        return 'docx'
+
+    def use_built_resume(self, user, ip=None):
+        """The template built from their fields becomes their template."""
+        path = self.private_path(user, 'template-built.docx')
+        if not os.path.isfile(path):
+            raise ValueError('There is no built resume to use. Build it again.')
+        with open(path, 'rb') as f:
+            self.save_upload(user, 'template', 'Template.docx', f.read(), ip=ip)
+        self.write("UPDATE onboarding_resume SET status = 'used' WHERE user_id = ?", (user['id'],))
+
+    def edit_resume_again(self, user_id):
+        self.write("UPDATE onboarding_resume SET status = 'draft' WHERE user_id = ? AND status = 'built'", (user_id,))
 
     def skip_setup(self, user_id):
         self.begin(user_id)
@@ -1267,11 +1310,99 @@ your work history, for you to check. It takes about half a minute and uses a lit
                    f'<p class="note">No cover letter? Leave it empty and the app writes one from your resume (AI, charged to your wallet: {dollars(wallet["left"])} left).'
                    + (" Your wallet is empty, so upload your own, or <a href='/gateway/messages'>ask the admin</a> for credit." if wallet["left"] <= 0 else '') + '</p>')
     letter_html = (f'<h3>Your cover letter</h3><div style="white-space:pre-wrap;border:1px solid #888;padding:.8em;max-width:40em">{esc(letter)}</div>' if letter else '')
-    body = f'''{message_html(message, ok)}{intro}<h2>Your resume and cover letter</h2>{TEMPLATE_HELP}
+    # Their resume being turned into a template: check the fields, then see it.
+    draft = people.resume_draft(user['id']) if not has('template') and at is None else None
+    if draft and draft['status'] == 'draft':
+        return page('Getting started', resume_edit_html(draft['data'], hidden, message), nav)
+    if draft and draft['status'] == 'built':
+        return page('Getting started', message_html(message, ok) + resume_preview_html(draft, hidden), nav)
+    source = (' <span class="ok">(uploaded: choose a file only to replace it)</span>'
+              if has('resume_pdf') or os.path.isfile(people.private_path(user, 'resume-source.docx')) else '')
+    body = f'''{message_html(message, ok)}{intro}<h2>Your resume and cover letter</h2>
 <form method="post" action="/gateway/start/finish" enctype="multipart/form-data" style="max-width:36em"><input type="hidden" name="csrf" value="{esc(csrf)}">
-{field("template", " (required; the app tailors it for each job)", True)}{field("resume_pdf", " (optional)")}{field("cover_letter", " (optional)")}{letter_note}
+<label>Your resume (PDF or Word){source}<input name="source" type="file" accept=".pdf,.docx"{"" if has("template") or source else " required"}></label>
+<p class="note">I read it and put it in our standard design, with your words, ready to be tailored for each job. You check
+every part and see it before it's used.</p>
+{field("cover_letter", " (optional)")}{letter_note}
+<details style="margin:.6em 0"><summary>Already have a resume template with the markers? Upload it instead</summary>
+{field("template", " (optional)")}{TEMPLATE_HELP}</details>
 <p><button>Save and continue</button></p><p class="note">Next, I read your resume (about half a minute).</p></form>{letter_html}'''
     return page('Getting started', body, nav)
+
+
+MAX_JOBS_SHOWN = 15
+
+
+def resume_fields_from_form(form):
+    """The edit page's fields, back into the shape server/resume_builder.py builds from (it cleans them again)."""
+    get = lambda k: str(form.get(k) or '').strip()
+    lines = lambda k: [l.strip() for l in get(k).splitlines() if l.strip()]
+    jobs = []
+    for n in range(MAX_JOBS_SHOWN + 1):
+        job = {k: get(f'j{n}_{k}') for k in ('company', 'title', 'location', 'dates', 'tools')}
+        job['points'] = [p.lstrip('•-* ').strip() for p in lines(f'j{n}_points')]
+        if job['company'] or job['title']:
+            jobs.append(job)
+    skills = []
+    for line in lines('skills'):
+        category, sep, items = line.partition(':')
+        skills.append({'category': category.strip(), 'items': items.strip()} if sep else {'category': 'Skills', 'items': line})
+    sections = []
+    for block in re.split(r'\n\s*\n', get('sections')):
+        block_lines = [l.strip() for l in block.splitlines() if l.strip()]
+        if len(block_lines) >= 2:
+            sections.append({'heading': block_lines[0], 'lines': [l.lstrip('•-* ').strip() for l in block_lines[1:]]})
+    return {**{k: get(k) for k in ('name', 'phone', 'email', 'location', 'linkedin', 'website', 'github', 'summary')},
+            'jobs': jobs, 'skills': skills, 'education': lines('education'), 'sections': sections}
+
+
+def resume_edit_html(fields, hidden, message=''):
+    """Their resume read into fields: every one editable. Jobs one block each, with an empty one to add a job."""
+    field = lambda name, label, value, wide=False: f'<label>{label}<input name="{name}" value="{esc(value)}"></label>'
+    area = lambda name, label, value, rows=4, note='': (f'<label>{label}{f" <span class=note>{note}</span>" if note else ""}'
+                                                         f'<textarea name="{name}" rows="{rows}" style="width:100%;font-size:15px">{esc(value)}</textarea></label>')
+    jobs = list(fields.get('jobs') or [])[:MAX_JOBS_SHOWN] + [{}]
+    blocks = []
+    for n, j in enumerate(jobs):
+        title = f'Job {n + 1}' if j else 'Add a job (leave empty if not)'
+        blocks.append(f'''<fieldset style="border:1px solid #888;border-radius:6px;margin:.6em 0;padding:.4em .9em"><legend>{title}</legend>
+{field(f"j{n}_company", "Company", j.get("company", ""))}{field(f"j{n}_title", "Job title", j.get("title", ""))}
+{field(f"j{n}_location", "Location", j.get("location", ""))}{field(f"j{n}_dates", "Dates (like Jul 2023 to present)", j.get("dates", ""))}
+{field(f"j{n}_tools", "Tools used (optional, one line)", j.get("tools", ""))}
+{area(f"j{n}_points", "What you did", chr(10).join(j.get("points") or []), 5, "one point per line")}
+<p class="note">Empty the company and title to remove this job.</p></fieldset>''')
+    skills = '\n'.join(f'{s["category"]}: {s["items"]}' if s.get('category') and s['category'].lower() != 'skills' else s.get('items', '')
+                       for s in fields.get('skills') or [])
+    sections = '\n\n'.join('\n'.join([s['heading'], *s['lines']]) for s in fields.get('sections') or [])
+    return f'''{message_html(message)}<h2>I read your resume. Please check it.</h2>
+<p class="note">Your words, sorted into the parts of the resume design every company will get. Fix anything that's wrong, then
+press the button to see it.</p>
+<form method="post" action="/gateway/start/resume-build" style="max-width:44em">{hidden}
+<h3>You</h3>{field("name", "Full name", fields.get("name", ""))}{field("phone", "Phone", fields.get("phone", ""))}
+{field("email", "Email", fields.get("email", ""))}{field("location", "City, State", fields.get("location", ""))}
+{field("linkedin", "LinkedIn", fields.get("linkedin", ""))}{field("website", "Website (optional)", fields.get("website", ""))}
+{field("github", "GitHub (optional)", fields.get("github", ""))}
+<h3>Summary</h3>{area("summary", "", fields.get("summary", ""), 4)}
+<h3>Experience</h3>{"".join(blocks)}
+<h3>Skills</h3>{area("skills", "", skills, 5, "one group per line, like Languages: Python, SQL")}
+<h3>Education</h3>{area("education", "", chr(10).join(fields.get("education") or []), 3, "one degree per line")}
+<h3>Other sections (optional)</h3>{area("sections", "", sections, 4, "the heading on the first line, then one item per line; a blank line between sections")}
+<p><button>See my resume</button></p></form>'''
+
+
+def resume_preview_html(draft, hidden):
+    """The resume built from their fields, before it becomes their template."""
+    stamp = esc((draft.get('built_at') or '').replace(':', ''))
+    return f'''<h2>This is your resume as companies will get it</h2>
+<p class="note">In our standard design, with your words. For each job, the skills that job asks for are added
+automatically, and your city goes in your contact line.</p>
+<img src="/gateway/start/preview.png?v={stamp}" alt="Your resume, first page" style="width:100%;max-width:44em;border:1px solid #ccc;border-radius:6px">
+<form method="post" action="/gateway/start/resume-use">{hidden}<button>Use it</button></form>
+<form method="post" action="/gateway/start/resume-again">{hidden}<button>Change something</button></form>
+<details style="max-width:44em;margin-top:1em"><summary>Or use your own Word template</summary>
+<form method="post" action="/gateway/start/upload" enctype="multipart/form-data">{hidden}<input type="hidden" name="kind" value="template">
+<label>Your template with the markers (.docx)<input name="file" type="file" accept=".docx" required></label><button>Upload it</button></form>
+{TEMPLATE_HELP}</details>'''
 
 
 def missing_marker_html(csrf, message=''):
@@ -1627,12 +1758,12 @@ class Gateway:
             self.people.session_active(s['row'], user['id'], ip)
         return user, s
 
-    def ask_server(self, path, user, timeout=300):
+    def ask_server(self, path, user, timeout=300, body=None):
         """The app's server does the AI work of Getting started for the signed-in person (docs/onboarding-and-messages.md).
         Returns its JSON reply, or {'ok': False, 'message': ...} when it can't be reached."""
         conn = http.client.HTTPConnection(self.backend_host, self.server_port, timeout=timeout)
         try:
-            conn.request('POST', path, body=b'{}', headers={'Content-Type': 'application/json', 'Host': f'127.0.0.1:{self.server_port}',
+            conn.request('POST', path, body=json.dumps(body or {}).encode(), headers={'Content-Type': 'application/json', 'Host': f'127.0.0.1:{self.server_port}',
                                                             GATEWAY_HEADER: self.secret, USER_HEADER: user['id']})
             res = conn.getresponse()
             data = res.read()
@@ -2008,6 +2139,12 @@ class Gateway:
                 if people.start_state(user) == 'done' and path != '/gateway/start':
                     return self.go('/')
                 people.begin(user['id'])
+                if path == '/gateway/start/preview.png' and not unsafe_method(self):
+                    png = people.private_path(user, 'template-built.png')
+                    if not os.path.isfile(png):
+                        return self.reply(404, page('Not found', ''))
+                    with open(png, 'rb') as f:
+                        return self.reply(200, f.read(), 'image/png')
                 if not unsafe_method(self):
                     query = parse_qs(urlsplit(self.path).query)
                     at = query.get('q', [None])[0]
@@ -2076,35 +2213,67 @@ class Gateway:
                         people.note_generated_letter(user, ip)
                         return self.reply(200, start_page(people, user, csrf, 'Your cover letter is written.', ok=True, letter=reply.get('text')))
                     if path == '/gateway/start/finish':
+                        chosen_files = form.get('_files') or {}
+                        made = people.save_resume_source(user, *chosen_files['source'], ip=ip) if chosen_files.get('source') else None
                         for kind in ('template', 'resume_pdf', 'cover_letter'):
-                            chosen = (form.get('_files') or {}).get(kind)
+                            chosen = chosen_files.get(kind)
                             if chosen:
                                 people.save_upload(user, kind, *chosen, ip=ip)
                                 if kind == 'cover_letter':
                                     people.write("UPDATE onboarding SET cover_letter_source = 'uploaded' WHERE user_id = ?", (user['id'],))
                         if not people.has_file(user['id'], 'template'):
-                            raise ValueError('Choose your resume (.docx).')
-                        # Without {{JOB_DETAILS}} nothing breaks, but every job gets the same, untailored resume: say so.
-                        if not form.get('untailored') and not template_has_marker(os.path.join(people.folder(user), 'private', 'Template.docx')):
-                            return self.reply(200, page('Getting started', missing_marker_html(csrf), nav_html(user, csrf, people)))
-                        if not people.has_file(user['id'], 'cover_letter'):
-                            reply = gw.ask_server('/onboarding/cover-letter', user)
-                            if not reply.get('ok'):
-                                raise ValueError((reply.get('message') or 'The cover letter could not be written.') + ' You can upload your own instead.')
-                            people.note_generated_letter(user, ip)
-                        people.finish_start(user)
-                        # Next: the AI reads the resume and answers what it can, for them to check.
-                        if people.start_state(user) == 'resume':
-                            return self.read_resume(user, csrf)
-                        if people.start_state(user) == 'setup':
-                            return self.run_setup(user, csrf)
-                        if people.complete_if_ready(user):
-                            # Then Smart Filler, which runs their searches and fills applications (nothing runs without it).
-                            return self.go('/gateway/extension?welcome=1')
+                            # No template yet: their resume is read into fields to check, then built in the standard design.
+                            source = made if made in ('pdf', 'docx') else ('pdf' if people.has_file(user['id'], 'resume_pdf') else
+                                                                         'docx' if os.path.isfile(people.private_path(user, 'resume-source.docx')) else None)
+                            if not source:
+                                raise ValueError('Choose your resume (a PDF or a Word file).')
+                            return self.read_resume_fields(user, csrf, source)
+                        return self.after_files(user, csrf, form, ip)
+                    if path == '/gateway/start/resume-build':
+                        reply = gw.ask_server('/onboarding/resume-build', user, body=resume_fields_from_form(form))
+                        if not reply.get('ok'):
+                            raise ValueError(f'Your resume could not be built ({reply.get("message") or "no answer"}).')
                         return self.go('/gateway/start')
+                    if path == '/gateway/start/resume-again':
+                        people.edit_resume_again(user['id'])
+                        return self.go('/gateway/start')
+                    if path == '/gateway/start/resume-use':
+                        people.use_built_resume(user, ip)
+                        return self.after_files(user, csrf, {'untailored': '1'}, ip)
                 except ValueError as e:
                     return self.reply(400, start_page(people, user, csrf, str(e)))
                 return self.reply(404, page('Not found', ''))
+
+            def after_files(self, user, csrf, form, ip):
+                """Their template and cover letter are in: check the template can be tailored, write the cover letter
+                if they gave none, then on to reading their resume, the questions, the setup."""
+                people = gw.people
+                # Without {{JOB_DETAILS}} nothing breaks, but every job gets the same, untailored resume: say so.
+                if not form.get('untailored') and not template_has_marker(people.private_path(user, 'Template.docx')):
+                    return self.reply(200, page('Getting started', missing_marker_html(csrf), nav_html(user, csrf, people)))
+                if not people.has_file(user['id'], 'cover_letter'):
+                    reply = gw.ask_server('/onboarding/cover-letter', user)
+                    if not reply.get('ok'):
+                        raise ValueError((reply.get('message') or 'The cover letter could not be written.') + ' You can upload your own instead.')
+                    people.note_generated_letter(user, ip)
+                people.finish_start(user)
+                # Next: the AI reads the resume and answers what it can, for them to check.
+                if people.start_state(user) == 'resume':
+                    return self.read_resume(user, csrf)
+                if people.start_state(user) == 'setup':
+                    return self.run_setup(user, csrf)
+                if people.complete_if_ready(user):
+                    # Then Smart Filler, which runs their searches and fills applications (nothing runs without it).
+                    return self.go('/gateway/extension?welcome=1')
+                return self.go('/gateway/start')
+
+            def read_resume_fields(self, user, csrf, source):
+                """The AI reads the resume they have into fields, for them to check and edit (the next page)."""
+                reply = gw.ask_server('/onboarding/resume-read', user, body={'source': source})
+                if reply.get('ok'):
+                    return self.go('/gateway/start')
+                return self.reply(200, start_page(gw.people, user, csrf, f'I couldn\'t read your resume ({reply.get("message") or "no answer"}). '
+                                                                         'Try again, or upload your own template with the markers instead.'))
 
             def run_setup(self, user, csrf):
                 """The server sets up their job search from resume and answers (onboarding.setup_from_resume); they check it

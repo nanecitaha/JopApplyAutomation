@@ -971,7 +971,7 @@ class GettingStartedAndMessages(Base):
         """The one Getting started form: the chosen files (field name -> (file name, bytes)) and Save."""
         boundary = 'testboundary123'
         body = f'--{boundary}\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n{b.csrf("/gateway/start")}\r\n'.encode()
-        for field in ('template', 'resume_pdf', 'cover_letter'):
+        for field in ('source', 'template', 'resume_pdf', 'cover_letter'):
             name, data = files.get(field, ('', b''))  # a file input left empty still sends an empty part
             body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n'
                      'Content-Type: application/octet-stream\r\n\r\n').encode() + data + b'\r\n'
@@ -1081,6 +1081,76 @@ class GettingStartedAndMessages(Base):
         status, _, headers = other.post('/gateway/start/finish', {'csrf': other.csrf('/gateway/start'), 'untailored': '1'})
         self.assertEqual(status, 303)
         self.assertNotEqual(self.people.start_state(self.people.by_id(other_user['id'])), 'files')
+
+    def test_a_pdf_resume_is_read_checked_edited_shown_and_becomes_their_template(self):
+        b, user = self.newcomer()
+        self.assertIn('Your resume (PDF or Word)', b.get('/gateway/start')[1])
+        status, _, headers = self.finish_with(b, {'source': ('My Resume.pdf', b'%PDF-1.4 resume'), 'cover_letter': ('Letter.docx', MARKED_DOCX)})
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/start'))
+        self.assertTrue(self.people.has_file(user['id'], 'resume_pdf'))  # the PDF is their backup resume too
+        asked = [s for s in self.dashboard.seen if s['path'] == '/onboarding/resume-read'][-1]
+        self.assertEqual(json.loads(asked['body']), {'source': 'pdf'})
+        # The server read it into fields (made here as it would).
+        fields = {'name': 'New Person', 'phone': '(555) 010-0100', 'email': 'new@example.test', 'location': 'Austin, TX', 'linkedin': '', 'website': '',
+                  'github': '', 'summary': 'Engineer.', 'jobs': [{'company': 'Acme', 'title': 'Engineer', 'location': 'Austin, TX', 'dates': '2020 to present',
+                  'tools': 'Python', 'points': ['Built APIs.', 'Ran things.']}], 'skills': [{'category': 'Languages', 'items': 'Python, SQL'}],
+                  'education': ['B.S. CS, 2018'], 'sections': [{'heading': 'Certifications', 'lines': ['AWS, 2022']}]}
+        self.people.write("INSERT INTO onboarding_resume (user_id, data, source, made_at) VALUES (?, ?, 'pdf', 'x')", (user['id'], json.dumps(fields)))
+        text = b.get('/gateway/start')[1]
+        self.assertIn('I read your resume. Please check it.', text)
+        self.assertIn('value="Acme"', text)
+        self.assertIn('Languages: Python, SQL', text)
+        self.assertIn('Add a job', text)
+        # They edit: fix a point, add a job, drop nothing else.
+        form = {'csrf': b.csrf('/gateway/start'), 'name': 'New Person', 'phone': '(555) 010-0100', 'email': 'new@example.test', 'location': 'Austin, TX',
+                'summary': 'Engineer who builds APIs.', 'j0_company': 'Acme', 'j0_title': 'Engineer', 'j0_location': 'Austin, TX', 'j0_dates': '2020 to present',
+                'j0_tools': 'Python', 'j0_points': '• Built APIs.\n- Ran the on-call rota.\n', 'j1_company': 'Beta', 'j1_title': 'Intern', 'j1_dates': '2019',
+                'skills': 'Languages: Python, SQL\nDocker', 'education': 'B.S. CS, 2018', 'sections': 'Certifications\nAWS, 2022'}
+        status, _, headers = b.post('/gateway/start/resume-build', form)
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/start'))
+        sent = json.loads([s for s in self.dashboard.seen if s['path'] == '/onboarding/resume-build'][-1]['body'])
+        self.assertEqual([j['company'] for j in sent['jobs']], ['Acme', 'Beta'])
+        self.assertEqual(sent['jobs'][0]['points'], ['Built APIs.', 'Ran the on-call rota.'])
+        self.assertEqual(sent['skills'], [{'category': 'Languages', 'items': 'Python, SQL'}, {'category': 'Skills', 'items': 'Docker'}])
+        self.assertEqual(sent['sections'], [{'heading': 'Certifications', 'lines': ['AWS, 2022']}])
+        # The server built it and its picture (made here as it would): the preview, then Use it.
+        private = os.path.join(self.dir, 'users', user['id'], 'private')
+        with open(os.path.join(private, 'template-built.docx'), 'wb') as f:
+            f.write(MARKED_DOCX)
+        with open(os.path.join(private, 'template-built.png'), 'wb') as f:
+            f.write(b'\x89PNG preview')
+        self.people.write("UPDATE onboarding_resume SET status = 'built', built_at = '2026-11-16T10:00' WHERE user_id = ?", (user['id'],))
+        text = b.get('/gateway/start')[1]
+        self.assertIn('This is your resume as companies will get it', text)
+        self.assertEqual(b.get('/gateway/start/preview.png')[0], 200)
+        self.assertIn('I read your resume. Please check it.', (b.post('/gateway/start/resume-again', {'csrf': b.csrf('/gateway/start')}), b.get('/gateway/start')[1])[1])
+        self.people.write("UPDATE onboarding_resume SET status = 'built' WHERE user_id = ?", (user['id'],))
+        status, _, headers = b.post('/gateway/start/resume-use', {'csrf': b.csrf('/gateway/start')})
+        self.assertEqual(status, 303)
+        self.assertTrue(self.people.has_file(user['id'], 'template'))
+        self.assertTrue(gw.template_has_marker(os.path.join(private, 'Template.docx')))
+        self.assertIsNone(self.people.resume_draft(user['id']))  # used
+        self.assertNotEqual(self.people.start_state(self.people.by_id(user['id'])), 'files')
+
+    def test_a_word_resume_with_the_markers_is_the_template_and_one_without_is_read(self):
+        b, user = self.newcomer()
+        self.finish_with(b, {'source': ('Resume.docx', MARKED_DOCX), 'cover_letter': ('Letter.docx', MARKED_DOCX)})
+        self.assertTrue(self.people.has_file(user['id'], 'template'))
+        self.assertNotIn('/onboarding/resume-read', [s['path'] for s in self.dashboard.seen])
+        other, other_user = self.ask_for_access('Other Person', 'other@example.test')
+        self.approve(other_user['id'])
+        self.first_sign_in(other, 'other@example.test')
+        self.finish_with(other, {'source': ('Resume.docx', PLAIN_DOCX), 'cover_letter': ('Letter.docx', MARKED_DOCX)})
+        self.assertFalse(self.people.has_file(other_user['id'], 'template'))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, 'users', other_user['id'], 'private', 'resume-source.docx')))
+        self.assertEqual(json.loads([s for s in self.dashboard.seen if s['path'] == '/onboarding/resume-read'][-1]['body']), {'source': 'docx'})
+        # Something that is neither.
+        text = self.finish_with(other, {'source': ('Resume.txt', b'plain text')})[1]
+        self.assertIn('Your resume must be a PDF or a Word (.docx) file.', text)
+        # When the server can't read it, they're told and can upload a template instead.
+        self.dashboard.onboarding = {'ok': False, 'message': 'Your AI credit is used up.'}
+        text = self.finish_with(other, {'source': ('Resume.pdf', b'%PDF-1.4 x')})[1]
+        self.assertIn('read your resume (Your AI credit is used up.)', text)
 
     def test_the_admin_messages_page_opens_the_newest_unread_conversation_with_its_reply_box(self):
         b, user = self.newcomer()
