@@ -288,6 +288,25 @@ class SignIn(Base):
         self.assertNotIn('name="code"', Browser(self.port).get('/gateway/login')[1])
         self.assertEqual(Browser(self.port).get('/gateway/setup')[2].get('Location'), '/gateway/login')
 
+    def test_the_update_link_comes_back_to_smart_filler_after_sign_in(self):
+        # Smart Filler's "Download it" link opens /gateway/extension, often signed out (a restart signs everyone out).
+        b = Browser(self.port)
+        where = b.get('/gateway/extension')[2].get('Location')
+        self.assertEqual(where, '/gateway/login?next=%2Fgateway%2Fextension')
+        csrf = re.search(r'name="csrf" value="([^"]+)"', b.get(where)[1]).group(1)
+        status, _, headers = b.post('/gateway/login', {'csrf': csrf, 'email': ADMIN_EMAIL, 'password': ADMIN_PASSWORD,
+                                                       'next': '/gateway/extension'})
+        self.assertEqual((status, headers.get('Location')), (303, '/gateway/extension'))
+        # Anywhere else, or another site, still lands on the dashboard.
+        for bad in ('https://evil.example/', '//evil.example', '/gateway/admin'):
+            b = Browser(self.port)
+            status, _, headers = self.sign_in_to(b, bad)
+            self.assertEqual(headers.get('Location'), '/', bad)
+
+    def sign_in_to(self, browser, next_path):
+        csrf = browser.csrf('/gateway/login')
+        return browser.post('/gateway/login', {'csrf': csrf, 'email': ADMIN_EMAIL, 'password': ADMIN_PASSWORD, 'next': next_path})
+
     def test_sessions_end_when_idle_or_on_sign_out_and_the_end_is_recorded(self):
         a = self.admin()
         self.assertEqual(a.get('/gateway/account')[0], 200)
@@ -660,7 +679,7 @@ class DownloadSmartFiller(Base):
         self.assertEqual(b.get('/gateway/extension/img/no-such-step.png')[0], 404)
 
     def test_someone_signed_out_or_waiting_gets_no_download(self):
-        self.assertEqual(Browser(self.port).get('/gateway/extension/download')[2].get('Location'), '/gateway/login')
+        self.assertEqual(Browser(self.port).get('/gateway/extension/download')[2].get('Location'), '/gateway/login?next=%2Fgateway%2Fextension%2Fdownload')
         b, user = self.ask_for_access()
         self.first_sign_in(b, 'new@example.test')
         self.assertEqual(b.get('/gateway/extension/download')[0], 404)  # pending: not approved yet

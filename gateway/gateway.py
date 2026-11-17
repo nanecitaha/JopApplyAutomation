@@ -34,7 +34,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATEWAY_HEADER = 'X-Job-Apply-Gateway'
@@ -1006,9 +1006,16 @@ def message_html(message, ok=False):
     return f'<p class="{"ok" if ok else "err"}">{esc(message)}</p>' if message else ''
 
 
-def login_page(csrf, message=''):
+def return_to(where):
+    """Where sign-in may send someone back to: only the Smart Filler page (its update link opens it signed out)."""
+    where = where or ''
+    return where if re.fullmatch(r'/gateway/extension(/download)?(\?[A-Za-z0-9=&_-]{0,40})?', where) else ''
+
+
+def login_page(csrf, message='', next_path=''):
+    back = f'<input type="hidden" name="next" value="{esc(next_path)}">' if return_to(next_path) else ''
     return page('Sign in to Job Apply', f'''{message_html(message)}<form class="narrow" method="post" action="/gateway/login">
-<input type="hidden" name="csrf" value="{esc(csrf)}">
+<input type="hidden" name="csrf" value="{esc(csrf)}">{back}
 <label>Email<input name="email" type="email" autocomplete="username" autocapitalize="none" required></label>
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 <button>Sign in</button></form><p class="narrow">New here? <a href="/gateway/request">Ask for access</a>.</p>''')
@@ -1998,7 +2005,9 @@ class Gateway:
                     user, session = gw.user_for(token, self.client_ip())
                     if not user:
                         if self.command == 'GET' and 'text/html' in (self.headers.get('Accept') or ''):
-                            return self.go('/gateway/login')
+                            query = urlsplit(self.path).query
+                            back = return_to(path + ('?' + query if query else ''))
+                            return self.go('/gateway/login' + ('?next=' + quote(back, safe='') if back else ''))
                         return self.reply(401, json.dumps({'error': 'Signed out. Reload the page to sign in.'}), 'application/json')
                     self.who = user['email']
                     if path.startswith('/gateway/'):
@@ -2019,15 +2028,17 @@ class Gateway:
                 ip = self.client_ip()
                 if path == '/gateway/login':
                     if not unsafe_method(self):
-                        return self.anonymous_form(login_page)
+                        back = return_to((parse_qs(urlsplit(self.path).query).get('next') or [''])[0])
+                        return self.anonymous_form(lambda c: login_page(c, next_path=back))
                     form = self.form()
+                    back = return_to(form.get('next'))
                     if not self.anonymous_csrf_ok(form):
-                        return self.anonymous_form(lambda c: login_page(c, 'The sign-in page expired. Try again.'), 403)
+                        return self.anonymous_form(lambda c: login_page(c, 'The sign-in page expired. Try again.', back), 403)
                     token, outcome = gw.sign_in(form.get('email'), form.get('password'), ip, self.headers.get('User-Agent'))
                     if not token:
-                        return self.anonymous_form(lambda c: login_page(c, outcome), 401)
+                        return self.anonymous_form(lambda c: login_page(c, outcome, back), 401)
                     self.who = (form.get('email') or '').strip()
-                    return self.go('/', self.session_cookie(token))
+                    return self.go(back or '/', self.session_cookie(token))
                 # /gateway/request
                 if not unsafe_method(self):
                     return self.anonymous_form(request_page)
