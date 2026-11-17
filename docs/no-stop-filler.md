@@ -164,6 +164,18 @@ Each application logs its calls and time. The caps get set from real numbers aft
 6. Limits and timers.
 7. Go-live: backup, migration, restart (after the running-work check).
 
+## Built
+
+### Step 1: answer ladder on the server (`server/ai.py`), not live
+- Prompt: experience questions are "Yes"; years = the posting's minimum, else the applicant's longest span (`longest_span_years`, school lines skipped, sent as an applicant fact); willingness/consent/checks/signatures accept; a broadly acceptable answer when nothing says; "unknown" only for `must_be_stated`.
+- `LEGAL_TOPICS` keeps only criminal, citizenship, clearance and non-compete. Consent/terms/certify/signature, biometrics, background/drug/credit checks and on-site/relocation are now answered (rule 4). Work authorization/sponsorship/18+ (`WORK_TOPIC`) and pay stay as before.
+- Date pieces outside Education go to the AI, with the month/year default as the fallback.
+- Option repair (`repair_option`): yes/no prefixes, numbers into ranges ("seven years" → "6+"), containment, word overlap. Multi-select drops parts that aren't listed.
+- Ladder: first call → a **second try** (`SECOND_TRY`) only for normal questions still blank → **fixed defaults** (`default_answer`). Each answer carries `source`: `ai`, `ai_generic` or `default`. A bad reply (cut short, empty, malformed: `AiReplyBad`) falls back. A missing key, the spend limit or a connection error still fail the call, as before.
+- Tests: `test_server.Answers`, `SavedAiAnswers`, `JobLocationRoute` (44) and `test_repair` (6) pass.
+
+Still as before until later steps: EEO questions with no decline option (`restricted`, step 2), `suspicious`/`human_check` leave the field blank (step 2 makes them the hard stop), Workday check boxes only from an exact bank answer and optional fields left empty (filler side, step 4), and no per-application AI call cap yet (step 6). At most one extra AI call per batch of questions.
+
 ## Open
 
 - Which of the 15 protected questions to keep (all 15 until the owner picks).
