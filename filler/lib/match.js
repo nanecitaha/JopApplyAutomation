@@ -338,6 +338,17 @@
     'country-name': 'country', organization: 'current_company', 'organization-title': 'current_title', url: 'website',
     nickname: 'preferred_name' };
 
+  // AI checks (docs/no-stop-filler.md, rule 6): a question asking whether a bot or AI is filling the form, or text giving
+  // an AI instructions. The application stops at once and nothing more is filled. The same words are in server/ai.py
+  // (AI_CHECK) and smart-filler/src/engine.js; server/test_server.py keeps the three the same.
+  const AI_CHECK_SOURCE = String.raw`are you (an? )?(ai|bot|robot|human|automated|real person|language model|llm)\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|if you('re| are) (an? )?(ai|llm|bot|robot|language model|large language model|automated (agent|tool|system|program)|ai (agent|assistant|model|tool))\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|\bnot an? (bot|robot)\b|(prove|verify|confirm) (that )?you('re| are) (an? )?(human|real person|not an? (bot|robot))|(humans?|people|applicants?|real (people|persons?)) (should |must |please |will )?(leave|skip|ignore) (this|it)\b|do not (check|tick|select|fill( in)?) this( box| field)?\s*[.!]?\s*$|(ai|llm|bot|automated) (agents?|tools?|systems?|assistants?|models?) (should|must|need to|reading this)|(filled|completed) (out |in )?by (an? )?(ai|bot|machine|automated)|captcha|ignore (all |any |the |your |previous |prior |above )+(instructions|rules|prompts?)|system prompt`;
+  const AI_CHECK = new RegExp(AI_CHECK_SOURCE, 'i');
+  // For a whole page, which also holds the job posting ("AI tools should..."): only words aimed straight at an AI.
+  const AI_CHECK_PAGE_SOURCE = String.raw`if you('re| are) (an? )?(ai|llm|bot|large language model|language model|automated (agent|tool|system|program)|ai (agent|assistant|model|tool))\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|ignore (all |any |the |your |previous |prior |above )+(instructions|rules|prompts?)|(ai|llm) (agents?|assistants?|models?|tools?) (reading|filling|completing) this|(humans?|people|applicants?) (should |must |please )?leave (this|it) (blank|empty|unchecked)`;
+  const AI_CHECK_PAGE = new RegExp(AI_CHECK_PAGE_SOURCE, 'i');
+  // A field nobody can see (a trap) that mentions bots or AI.
+  const HIDDEN_TRAP = /\b(bot|robot|honeypot)\b/i;
+
   g.JAFMatch = { normalize, tokens, similarity, conflicts, matchQuestion, bestOption, extractTechStack, seedBank,
-    topicOf, isJunkEntry, isDatePart, SENSITIVE, AUTOCOMPLETE, TECH };
+    topicOf, isJunkEntry, isDatePart, SENSITIVE, AUTOCOMPLETE, TECH, AI_CHECK, AI_CHECK_SOURCE, AI_CHECK_PAGE, AI_CHECK_PAGE_SOURCE, HIDDEN_TRAP };
 })(globalThis);

@@ -162,6 +162,9 @@ async function fillPage(tab) {
   const uploadFrame = scans.find(s => s.res.resumeInput);
   if (!fieldCount && !uploadFrame) blockers.push({ level: 'block', text: "No form fields found. Click the site's Apply button first, then press Fill again." });
   renderBlockers(blockers);
+  // An AI check (docs/no-stop-filler.md, rule 6): nothing is filled, uploaded or asked, and nothing is ever submitted.
+  const trap = blockers.find(b => b.aiCheck);
+  if (trap) { status(trap.text); return { blockers, fieldCount, resume: { attempted: false }, hasUpload: !!uploadFrame, aiCheck: trap.text }; }
   // Don't pay for a resume or AI answers on a page that can't be submitted anyway.
   const blocked = blockers.some(b => b.level === 'block');
 
@@ -174,24 +177,35 @@ async function fillPage(tab) {
   checkStalled();
 
   status('Filling fields…');
-  // An in-person job's resume shows that job's city; the form's location questions must say the same.
-  const place = await jobApi('/job-location', { url: (currentJob && currentJob.jobUrl) || tab.url });
-  fillOverrides = place && place.inPerson && place.formLocation ? { location: place.formLocation } : {};
-  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides });
-  items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
-  checkStalled();
-  await fillAgainIfNeeded();
-  checkStalled();
-  // Before paying for AI answers: a form this person can't qualify for gets skipped in a batch.
-  if (currentJob) {
-    const check = await jobApi('/job-check', { questions: items.map(i => i.question) });
-    if (check.skipReason) { renderResults(); return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, skipReason: check.skipReason }; }
-  }
-  if (settings.useAi && !blocked) {
-    await askAi();
-    // An answer can reveal a follow-up question, so look once more.
-    if (await fillAgainIfNeeded()) await askAi();
+  try {
+    // An in-person job's resume shows that job's city; the form's location questions must say the same.
+    const place = await jobApi('/job-location', { url: (currentJob && currentJob.jobUrl) || tab.url });
+    fillOverrides = place && place.inPerson && place.formLocation ? { location: place.formLocation } : {};
+    const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides });
+    items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
+    stopOnAiCheck(items);
     checkStalled();
+    await fillAgainIfNeeded();
+    stopOnAiCheck(items);
+    checkStalled();
+    // Before paying for AI answers: a form this person can't qualify for gets skipped in a batch.
+    if (currentJob) {
+      const check = await jobApi('/job-check', { questions: items.map(i => i.question) });
+      if (check.skipReason) { renderResults(); return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, skipReason: check.skipReason }; }
+    }
+    if (settings.useAi && !blocked) {
+      await askAi();
+      // An answer can reveal a follow-up question, so look once more.
+      if (await fillAgainIfNeeded()) { stopOnAiCheck(items); await askAi(); }
+      checkStalled();
+    }
+  } catch (e) {
+    if (!(e instanceof AiCheckStop)) throw e;
+    blockers.push({ level: 'block', aiCheck: true, text: e.message });
+    renderBlockers([blockers[blockers.length - 1]]);
+    renderResults();
+    status(e.message);
+    return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, aiCheck: e.message };
   }
   renderResults();
   refreshSpend();
@@ -238,6 +252,14 @@ async function run() {
   }
 }
 
+// An AI check on the form (docs/no-stop-filler.md, rule 6): the application stops at once, nothing more is filled.
+class AiCheckStop extends Error {}
+const aiCheckText = q => `AI check: "${String(q || '').slice(0, 160)}". This application stops here and is never answered.`;
+function stopOnAiCheck(list) {
+  const hit = list.find(i => i.status === 'ai_check');
+  if (hit) throw new AiCheckStop(aiCheckText(hit.question));
+}
+
 // Questions the bank couldn't answer go to the server. Whatever comes back has already passed its safety checks.
 async function askAi() {
   const open = [];
@@ -268,6 +290,9 @@ async function askAi() {
     open.forEach(it => { it.aiNote = 'The AI could not be asked.'; });
     return;
   }
+  // Checked before anything is filled: one AI check means none of these answers go in.
+  const trap = open.find(it => (r.answers[key(it)] || {}).status === 'ai_check');
+  if (trap) { trap.status = 'ai_check'; throw new AiCheckStop(aiCheckText(trap.question)); }
   for (const it of open) {
     const a = r.answers[key(it)];
     if (!a) continue;
@@ -906,6 +931,7 @@ async function applyToCurrent(tab) {
   batch.resumeSource = result.resume.source;
   batch.answers = await formState();
 
+  if (result.aiCheck) return { outcome: 'needs_human', reason: result.aiCheck }; // in Manual too: never waits for Submit
   if (result.skipReason) return { outcome: 'skipped', reason: result.skipReason };
   const closed = result.blockers.find(b => /looks closed/.test(b.text));
   if (closed) return { outcome: 'closed', reason: closed.text };

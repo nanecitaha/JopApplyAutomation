@@ -460,6 +460,9 @@ class People:
         self.set_setting(uid, 'skip_citizen_required', bool(form.get('skip_citizen_required')))
         self.set_setting(uid, 'skip_clearance_required', bool(form.get('skip_clearance_required')))
         self.set_setting(uid, 'home_location', ' '.join(str(form.get('home_location') or '').split())[:120])
+        # Used only when a form has no "decline" option (docs/no-stop-filler.md, rule 3). Only the listed choices are kept.
+        fallbacks = {k: str(form.get(f'eeo_{k}') or '') for k in EEO_FALLBACK_CHOICES}
+        self.set_setting(uid, 'eeo_fallbacks', {k: v for k, v in fallbacks.items() if v in EEO_FALLBACK_CHOICES[k]})
         file_name = re.sub(r'[^A-Za-z0-9_.-]+', '_', str(form.get('file_name') or '').strip())[:80]
         if file_name:
             self.set_setting(uid, 'file_name', file_name if file_name.lower().endswith('.docx') else file_name + '.docx')
@@ -1429,6 +1432,30 @@ where your city is, if you like), save it, and upload it here.</p>
 <button>Continue without tailoring</button></form>'''
 
 
+EEO_FALLBACK_CHOICES = {
+    'gender': ['Woman', 'Man', 'Non-binary'],
+    'race': ['White', 'Black or African American', 'Asian', 'Hispanic or Latino', 'American Indian or Alaska Native',
+             'Native Hawaiian or Other Pacific Islander', 'Two or More Races'],
+    'hispanic': ['No', 'Yes'],
+    'veteran': ['No', 'Yes'],
+    'disability': ['No', 'Yes'],
+}
+EEO_LABELS = {'gender': 'Gender', 'race': 'Race / ethnicity', 'hispanic': 'Hispanic or Latino', 'veteran': 'Protected veteran', 'disability': 'Disability'}
+EEO_PRESET = {'veteran': 'No', 'disability': 'No'}
+
+
+def eeo_html(saved):
+    saved = saved if isinstance(saved, dict) else {}
+    rows = []
+    for key, choices in EEO_FALLBACK_CHOICES.items():
+        chosen = saved.get(key, EEO_PRESET.get(key, ''))
+        opts = ''.join(f'<option{" selected" if c == chosen else ""}>{esc(c)}</option>' for c in choices)
+        rows.append(f'<label>{EEO_LABELS[key]}<select name="eeo_{key}"><option value="">(none: leave it for me)</option>{opts}</select></label>')
+    return ('<h3>If a form won\'t let you decline</h3><p class="note">Equal-opportunity questions are always answered '
+            '"Decline to self-identify" when the form allows it. Some forms make you pick one: this is what to pick then. '
+            'With none chosen, that application waits for you.</p>' + ''.join(rows))
+
+
 def setup_html(draft, current, has_experience, hidden, message='', ok=False):
     """The "I set these up for you" page: everything editable, each part with its own keep box. What they already set
     themselves is shown instead of the suggestion, so saving never overwrites it."""
@@ -1469,6 +1496,7 @@ questions: the AI uses them for similar questions on applications.</p>
 <h3>Your resume</h3>
 <label>Where you live (goes on your tailored resume){mine("home_location")}<input name="home_location" value="{esc(pick("home_location") or "")}"></label>
 <label>Resume file name companies see{mine("file_name")}<input name="file_name" value="{esc(pick("file_name") or "")}"></label>
+{eeo_html(current.get('eeo_fallbacks'))}
 <h3>Saved searches</h3><p class="note">Smart Filler runs these when you press Find jobs. Nothing runs now.</p>{searches}
 <h3>Your work history</h3>{work}
 <p><button>Save and continue</button></p></form>

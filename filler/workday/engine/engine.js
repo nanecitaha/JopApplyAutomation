@@ -720,6 +720,9 @@ async function fillPage(page, state, ctx) {
     } catch (e) {
       ctx.log(`AI: ${e.message}`);
     }
+    // An AI check (docs/no-stop-filler.md, rule 6): none of these answers go in, and the run stops (see run()).
+    const trap = forAi.find((field) => answers[field.id]?.status === 'ai_check');
+    if (trap) { ctx.aiCheck = aiCheckReason(trap.question); return done; }
     for (const field of forAi) {
       const a = answers[field.id];
       if (!a || a.status !== 'answered') { done.push({ question: field.question, status: 'unknown', reason: a ? a.reason : 'No AI answer.', required: field.required, kind: field.kind, options: field.options || [] }); continue; }
@@ -1383,6 +1386,21 @@ function protectedChoice(field, bank) {
 }
 const M_SENSITIVE = q => /social security|passport|national id|password|credit card/i.test(q);
 
+// AI checks (docs/no-stop-filler.md, rule 6): a question asking whether a bot or AI is filling the form, or text giving
+// an AI instructions. The run stops at once. The same words are in server/ai.py (AI_CHECK) and filler/lib/match.js;
+// server/test_server.py keeps the three the same. A whole page (it can hold the posting) only stops on the narrow list.
+export const AI_CHECK_SOURCE = String.raw`are you (an? )?(ai|bot|robot|human|automated|real person|language model|llm)\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|if you('re| are) (an? )?(ai|llm|bot|robot|language model|large language model|automated (agent|tool|system|program)|ai (agent|assistant|model|tool))\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|\bnot an? (bot|robot)\b|(prove|verify|confirm) (that )?you('re| are) (an? )?(human|real person|not an? (bot|robot))|(humans?|people|applicants?|real (people|persons?)) (should |must |please |will )?(leave|skip|ignore) (this|it)\b|do not (check|tick|select|fill( in)?) this( box| field)?\s*[.!]?\s*$|(ai|llm|bot|automated) (agents?|tools?|systems?|assistants?|models?) (should|must|need to|reading this)|(filled|completed) (out |in )?by (an? )?(ai|bot|machine|automated)|captcha|ignore (all |any |the |your |previous |prior |above )+(instructions|rules|prompts?)|system prompt`;
+export const AI_CHECK_PAGE_SOURCE = String.raw`if you('re| are) (an? )?(ai|llm|bot|large language model|language model|automated (agent|tool|system|program)|ai (agent|assistant|model|tool))\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|ignore (all |any |the |your |previous |prior |above )+(instructions|rules|prompts?)|(ai|llm) (agents?|assistants?|models?|tools?) (reading|filling|completing) this|(humans?|people|applicants?) (should |must |please )?leave (this|it) (blank|empty|unchecked)`;
+const AI_CHECK = new RegExp(AI_CHECK_SOURCE, 'i');
+const AI_CHECK_PAGE = new RegExp(AI_CHECK_PAGE_SOURCE, 'i');
+export function aiCheckOn(state) {
+  const f = (state.fields || []).find((x) => AI_CHECK.test([x.question, ...(x.options || [])].join(' ')));
+  if (f) return f.question || (f.options || []).join(' ');
+  const m = String(state.body || '').match(AI_CHECK_PAGE);
+  return m ? m[0] : null;
+}
+const aiCheckReason = (q) => `AI check: "${String(q || '').slice(0, 160)}". This application stops here and is never answered.`;
+
 // The only way the filler clicks Next, first try or retry after a repair: the blocker list is read right before it.
 // Everything but a page error stops it; a page error is kept as context. Returns { blocked: reason, list } or
 // { clicked: true/false, list }.
@@ -1670,6 +1688,8 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     const next = lastStep ? null : state.buttons.find((b) => !SUBMIT.test(b.label) && (NEXT.test(b.label) || /pageFooterNextButton|bottom-navigation-next-button/.test(b.auto)));
 
     await page.evaluate(guardSubmission);
+    // An AI check anywhere on this page stops the run before anything on it is filled (rule 6).
+    { const trap = aiCheckOn(state); if (trap) return result('needs_human', aiCheckReason(trap)); }
     log(`${label}: filling`);
     // Answers can make new questions appear ("If yes, explain"): fill again until nothing new shows up.
     const filled = [];
@@ -1686,8 +1706,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     for (let round = 0; round < 4; round++) {
       const got = await fillPage(page, state, ctx);
       filled.push(...got);
+      if (ctx.aiCheck) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', ctx.aiCheck); }
       await sleep(500);
       state = await look(page);
+      { const trap = aiCheckOn(state); if (trap) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', aiCheckReason(trap)); } }
       if (!untried(state)) { await sleep(1500); state = await look(page); if (!untried(state)) break; }
     }
     pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled);

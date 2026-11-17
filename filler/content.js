@@ -25,6 +25,17 @@
     return el.getClientRects().length > 0;
   }
 
+  // There for the code but not for a person (docs/no-stop-filler.md, rule 6): see-through, tiny or off the page. Such
+  // a text box is never filled; one that mentions bots or AI stops the application (aiCheck).
+  function concealed(el) {
+    if (!el || !el.isConnected) return true;
+    for (let n = el, i = 0; n && n.nodeType === 1 && i < 6; n = n.parentElement, i++) if (getComputedStyle(n).opacity === '0') return true;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return true;
+    const w = Math.max(document.documentElement.scrollWidth, innerWidth), ht = Math.max(document.documentElement.scrollHeight, innerHeight);
+    return r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || r.left + scrollX >= w || r.top + scrollY >= ht;
+  }
+
   function labelEl(el) {
     if (el.id) {
       const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
@@ -188,10 +199,10 @@
         if (!visible(el) && !visible(comboContainer(el))) continue;
         kind = 'combo';
       } else if (tag === 'TEXTAREA') {
-        if (!visible(el) || el.readOnly) continue;
+        if (!visible(el) || el.readOnly || concealed(el)) continue;
         kind = 'textarea';
       } else if (tag === 'INPUT' && ['text', 'email', 'tel', 'url', 'number', 'search', 'date', ''].includes(type)) {
-        if (!visible(el) || el.readOnly) continue;
+        if (!visible(el) || el.readOnly || concealed(el)) continue;
         kind = type === 'date' ? 'date' : 'text';
       } else continue;
 
@@ -516,9 +527,34 @@
     document.querySelectorAll('[data-jaf-hl]').forEach(t => { t.style.outline = ''; t.style.outlineOffset = ''; delete t.dataset.jafHl; });
   }
 
+  // ---------- AI checks (rule 6) ----------
+  const isAiCheck = f => M.AI_CHECK.test([f.question, ...(f.options || [])].join(' '));
+  // The words that make this form an AI check, or null. Fields and their hints use the full list; a hidden field also
+  // stops on "bot" or "honeypot"; the page as a whole (it holds the job posting) only on words aimed straight at an AI.
+  function aiCheck() {
+    for (const f of collect()) {
+      if (isAiCheck(f)) return f.question || (f.options || []).join(' ');
+      const hint = ['placeholder', 'aria-label', 'title'].map(a => f.el.getAttribute(a)).filter(Boolean).join(' ');
+      if (hint && M.AI_CHECK.test(hint)) return hint;
+    }
+    for (const el of document.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="file"]), textarea, select')) {
+      if (visible(el) && !concealed(el)) continue;
+      const lab = labelEl(el);
+      if (lab && visible(lab) && !concealed(lab)) continue; // a styled box or circle whose label shows
+      const own = [el.name, el.id, el.className && String(el.className)].join(' ');
+      if (/recaptcha|hcaptcha|turnstile|cf-chl/i.test(own)) continue; // a CAPTCHA's own parts: blockers() handles those
+      const words = [el.name, el.id, el.getAttribute('placeholder'), el.getAttribute('aria-label'), lab && txt(lab)].filter(Boolean).join(' ');
+      if (words && (M.AI_CHECK.test(words) || M.HIDDEN_TRAP.test(words.replace(/[_-]+/g, ' ')))) return `a hidden field (${words.slice(0, 120)})`;
+    }
+    const m = (document.body ? document.body.innerText : '').slice(0, 60000).match(M.AI_CHECK_PAGE);
+    return m ? m[0] : null;
+  }
+
   // ---------- blockers ----------
   function blockers() {
     const b = [];
+    const trap = aiCheck();
+    if (trap) b.push({ level: 'block', aiCheck: true, text: `AI check: "${String(trap).slice(0, 160)}". This application stops here and is never answered.` });
     const widgets = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]')];
     // Invisible reCAPTCHA still renders an anchor iframe (size=invisible) inside the corner badge.
     const invisible = w => /invisible/.test((w.getAttribute('data-size') || '') + (w.getAttribute('src') || '')) || !!w.closest('.grecaptcha-badge');
@@ -635,6 +671,7 @@
         out.push(before.item);
         continue;
       }
+      if (isAiCheck(f)) { out.push({ ...base, status: 'ai_check' }); highlight(f, 'unknown'); continue; } // never answered (rule 6)
       if (SENSITIVE.test(q)) { out.push({ ...base, status: 'sensitive' }); highlight(f, 'unknown'); continue; }
 
       // "Start date year" means something different on every form, so a saved answer can't be trusted for it.

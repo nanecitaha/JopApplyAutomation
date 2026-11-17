@@ -909,6 +909,22 @@ class GettingStartedAndMessages(Base):
         path = os.path.join(self.dir, 'users', user['id'], 'private', 'experience.json')
         self.assertEqual(json.load(open(path, encoding='utf-8'))['jobs'][0]['company'], 'Acme')
         self.assertEqual(b.get('/api/jobs', accept='application/json')[0], 200)  # done
+        self.assertEqual(s['eeo_fallbacks'], {})  # the form sent no choices
+
+    def test_setup_saves_the_eeo_fallbacks_and_presets_no_for_veteran_and_disability(self):
+        b, user = self.newcomer()
+        self.with_files(user['id'])
+        self.people.write("INSERT INTO onboarding (user_id, started_at, prefilled_at) VALUES (?, 'x', 'x')", (user['id'],))
+        self.setup_draft(user['id'])
+        text = b.get('/gateway/start')[1]
+        self.assertIn("If a form won't let you decline", text)
+        self.assertIn('name="eeo_veteran"><option value="">(none: leave it for me)</option><option selected>No</option>', text)
+        self.assertIn('name="eeo_gender"><option value="">(none: leave it for me)</option><option>Woman</option>', text)
+        form = {'csrf': b.csrf('/gateway/start'), 'title_include': '', 'title_exclude': '', 'eeo_gender': 'Woman', 'eeo_race': 'Asian',
+                'eeo_veteran': 'No', 'eeo_disability': 'Yes', 'eeo_hispanic': 'Something else'}
+        b.post('/gateway/start/setup', form)
+        self.assertEqual(self.people.settings_of(user['id'])['eeo_fallbacks'],
+                         {'gender': 'Woman', 'race': 'Asian', 'veteran': 'No', 'disability': 'Yes'})  # a choice not listed is dropped
 
     def test_someone_who_finished_before_gets_the_last_step_once_and_can_skip_it(self):
         b, user = self.newcomer()
