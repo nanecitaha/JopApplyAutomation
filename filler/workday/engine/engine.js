@@ -636,7 +636,7 @@ async function fillPage(page, state, ctx) {
       continue;
     }
     if (field.kind === 'listbox' || field.kind === 'multiselect') field.options = await optionsOf(page, field);
-    const a = bankAnswer(field, ctx.bank);
+    let a = bankAnswer(field, ctx.bank);
     // A required consent the bank doesn't answer exactly is accepted: declining would end the application.
     if (field.required && isConsent(field) && !(a && a.kind === 'exact' && !a.skip)) {
       const ok = await accept(page, field);
@@ -680,14 +680,19 @@ async function fillPage(page, state, ctx) {
           done.push(await pickOrLeave(page, ctx, field, key, field.question, a.source));
           continue;
         }
-        done.push({ question: field.question, status: 'unknown', reason: 'Only exact bank answers tick boxes.', required: field.required, kind: field.kind, options: field.options });
+        // No saved answer ticks these boxes: a required group goes to the answer ladder (docs/no-stop-filler.md, step 4),
+        // which answers with option labels ("A; B") that put() ticks; an optional one stays empty.
+        if (field.required) forAi.push(field);
+        else done.push({ question: field.question, status: 'left', reason: 'Optional boxes, not in the bank.', required: false, kind: field.kind, options: field.options });
         continue;
       }
       const ok = await put(page, field, optOut).catch(() => false);
       done.push({ question: field.question, answer: optOut, source: 'bank', status: ok ? 'filled' : 'failed', required: field.required });
       continue;
     }
-    if (a && field.kind === 'checkbox' && a.kind !== 'exact') { done.push({ question: field.question, status: 'unknown', reason: 'Only an exact bank answer ticks a box.', required: field.required }); continue; }
+    // A box is ticked from the bank only by its own question: a loose match is ignored, and the box is treated like one
+    // the bank doesn't have (optional: left; required: the answer ladder decides, step 4).
+    if (a && field.kind === 'checkbox' && a.kind !== 'exact') a = null;
     if (a) {
       let { answer, alternates } = a;
       // "How did you hear": once a list made us pick something other than the saved answer (no Indeed, so LinkedIn),

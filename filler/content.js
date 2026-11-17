@@ -115,7 +115,9 @@
     return clean(nearbyText(els[0], exclude, els) || humanize(els[0].name));
   }
 
-  const optionText = el => clean((labelEl(el) && txt(labelEl(el))) || el.getAttribute('aria-label') || el.value);
+  const optionText = el => clean((labelEl(el) && txt(labelEl(el))) || el.getAttribute('aria-label') || el.value || (el.tagName !== 'INPUT' ? txt(el) : ''));
+  // Chosen or ticked: a real input's own state, or an ARIA widget's (a div drawn as a radio, box, switch or list option).
+  const isOn = e => !!e && (e.checked === true || ['aria-checked', 'aria-selected', 'aria-pressed'].some(a => e.getAttribute(a) === 'true'));
 
   // Checkboxes of one question that each have their own name: all boxes of a fieldset/group with no other
   // fields in it (Ashby names each box after its option), or numbered names side by side (JazzHR: q123-1, q123-2...).
@@ -156,14 +158,16 @@
   function isCombo(el) {
     if (el.tagName === 'SELECT') return false;
     return el.getAttribute('role') === 'combobox' ||
-      (el.tagName === 'INPUT' && (el.getAttribute('aria-autocomplete') === 'list' || el.getAttribute('aria-haspopup') === 'listbox'));
+      (el.tagName === 'INPUT' && (el.getAttribute('aria-autocomplete') === 'list' || el.getAttribute('aria-haspopup') === 'listbox')) ||
+      // A button that opens a list (Radix, Headless UI, MUI Select): a dropdown too.
+      (el.tagName !== 'INPUT' && el.getAttribute('aria-haspopup') === 'listbox');
   }
 
   // ---------- collect fields ----------
   function collect() {
     const out = [];
     const seen = new Set();
-    const nodes = document.querySelectorAll('input, textarea, select, [role="combobox"]');
+    const nodes = document.querySelectorAll('input, textarea, select, [role="combobox"], [aria-haspopup="listbox"]');
     for (const el of nodes) {
       if (seen.has(el) || el.disabled || el.closest('[data-jaf-ignore]')) continue;
       const tag = el.tagName;
@@ -227,6 +231,36 @@
       const fid = btns[0].dataset.jafId || (btns[0].dataset.jafId = 'f' + (++seq));
       out.push({ fid, kind: 'buttons', el: btns[0], els: btns, options: btns.map(x => clean(txt(x))), question });
     }
+
+    // Widgets drawn from divs (docs/no-stop-filler.md, step 4): radio groups, check boxes and switches, and lists that
+    // stay open. Each is a set of clickable options whose state is in aria-checked, aria-selected or aria-pressed. One
+    // answer: kind 'buttons'; several: 'checkbox'; a lone box: 'check1'.
+    const GROUPS = [['[role="radiogroup"]', '[role="radio"]', false], ['[role="listbox"]', '[role="option"]', null],
+      ['[role="group"]', '[role="checkbox"], [role="switch"]', true]];
+    for (const [gsel, osel, multi] of GROUPS) {
+      for (const g of document.querySelectorAll(gsel)) {
+        if (g.closest('[data-jaf-ignore]') || g.closest('[role="combobox"]')) continue;
+        // A list a dropdown opens belongs to that dropdown.
+        if (gsel === '[role="listbox"]' && ((g.id && document.querySelector(`[aria-controls="${CSS.escape(g.id)}"], [aria-owns="${CSS.escape(g.id)}"]`)) || document.querySelector('[aria-expanded="true"]'))) continue;
+        const els = [...g.querySelectorAll(osel)].filter(e => e.tagName !== 'INPUT' && !seen.has(e) && e.getAttribute('aria-disabled') !== 'true');
+        if (!els.length || !els.some(visible)) continue;
+        els.forEach(e => seen.add(e));
+        const many = multi === null ? g.getAttribute('aria-multiselectable') === 'true' : multi;
+        const fid = els[0].dataset.jafId || (els[0].dataset.jafId = 'f' + (++seq));
+        const options = els.map(optionText);
+        if (many && els.length === 1) { out.push({ fid, kind: 'check1', el: els[0], els, options, question: clean(options[0] || ariaText(g)) }); continue; }
+        const question = clean(ariaText(g) || nearbyText(els[0], null, els));
+        if (question) out.push({ fid, kind: many ? 'checkbox' : 'buttons', el: els[0], els, options, question });
+      }
+    }
+    for (const b of document.querySelectorAll('[role="checkbox"], [role="switch"]')) {
+      if (seen.has(b) || b.tagName === 'INPUT' || b.closest('[data-jaf-ignore]') || !visible(b)) continue;
+      seen.add(b);
+      const question = clean(ariaText(b) || optionText(b) || nearbyText(b));
+      if (!question) continue;
+      const fid = b.dataset.jafId || (b.dataset.jafId = 'f' + (++seq));
+      out.push({ fid, kind: 'check1', el: b, els: [b], options: [question], question });
+    }
     return out.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   }
 
@@ -250,10 +284,10 @@
         const o = f.el.selectedOptions[0];
         return o && o.value !== '' && !PLACEHOLDER.test(o.text.trim()) ? clean(o.text) : '';
       }
-      case 'radio': { const c = f.els.find(e => e.checked); return c ? optionText(c) : ''; }
-      case 'checkbox': return f.els.filter(e => e.checked).map(optionText).join('; ');
-      case 'check1': return f.el.checked ? 'Yes' : '';
-      case 'buttons': { const p = f.els.find(e => e.getAttribute('aria-pressed') === 'true'); return p ? clean(txt(p)) : ''; }
+      case 'radio': { const c = f.els.find(isOn); return c ? optionText(c) : ''; }
+      case 'checkbox': return f.els.filter(isOn).map(optionText).join('; ');
+      case 'check1': return isOn(f.el) ? 'Yes' : '';
+      case 'buttons': { const p = f.els.find(isOn); return p ? clean(txt(p) || optionText(p)) : ''; }
       case 'combo': {
         const c = comboContainer(f.el);
         const sv = c.querySelector('[class*="singleValue" i], [class*="single-value" i], [class*="multiValue" i], [class*="multi-value" i], [class*="selected-value" i]');
@@ -294,8 +328,32 @@
     el.click();
   }
 
+  // The page ignored a scripted click or key (some widgets act only on real input): the extension's debugger connection
+  // sends a real one (docs/no-stop-filler.md, step 4). A click needs the page's own coordinates, so it's only sent from
+  // the top frame; in a frame, the element gets the focus and real keys are sent instead.
+  async function trusted(el, keys) {
+    if (!el || !el.isConnected) return false; // redrawn: real keys would go to whatever has the focus
+    try {
+      el.scrollIntoView({ block: 'center' });
+      await sleep(100);
+      const r = el.getBoundingClientRect();
+      const msg = window === window.top && r.width > 0 && r.height > 0 && !keys.length
+        ? { type: 'trustedInput', x: r.left + r.width / 2, y: r.top + r.height / 2 }
+        : (el.focus(), fireFocus(el, 'focusin'), { type: 'trustedInput', keys: keys.length ? keys : [' '] });
+      const res = await chrome.runtime.sendMessage(msg);
+      await sleep(250);
+      return !!(res && res.ok);
+    } catch (e) { return false; }
+  }
+  async function trustedChoose(el) {
+    await trusted(el, []);
+    if (!isOn(el)) await trusted(el, [' ']);
+    return isOn(el);
+  }
+
   function clickChoice(input) {
-    if (input.checked) return;
+    if (isOn(input)) return;
+    if (input.tagName !== 'INPUT') { click(input); return; } // an ARIA radio, box or switch
     input.click();
     if (!input.checked) { const l = labelEl(input); if (l) l.click(); }
   }
@@ -313,19 +371,120 @@
   // close on those events, so they're sent by hand.
   const fireFocus = (el, type) => el.dispatchEvent(new FocusEvent(type, { bubbles: type.startsWith('focus'), cancelable: false }));
 
-  // Opens a dropdown without toggling it shut if it's already open. Returns its options.
-  async function openCombo(el) {
+  // The list once it has stopped changing: the same options three looks in a row (about 300 ms), or what's there after
+  // `ms`. A fixed wait is either too short for a slow list or wasted on a fast one (docs/no-stop-filler.md, step 4).
+  async function settledOptions(el, ms = 1500) {
+    let last = null, calm = 0, opts = [];
+    for (let t = 0; t <= ms; t += 100) {
+      opts = visibleOptions(el);
+      const sig = opts.map(txt).join('\u0001');
+      calm = opts.length && sig === last ? calm + 1 : 0;
+      if (calm >= 2) return opts;
+      last = sig;
+      await sleep(100);
+    }
+    return opts;
+  }
+
+  // Opens a dropdown without toggling it shut if it's already open. Returns its options. With `real`, a widget that
+  // ignores scripted input gets real input (a click from the top frame, else ArrowDown); without it (a search box,
+  // which shows nothing until something is typed) an empty list is just empty.
+  async function openCombo(el, real = false) {
     let opts = visibleOptions(el);
     if (opts.length) return opts;
     el.scrollIntoView({ block: 'center' });
     el.focus();
     fireFocus(el, 'focusin');
     click(el);
-    for (let i = 0; i < 8 && !opts.length; i++) { await sleep(150); opts = visibleOptions(el); }
+    opts = await settledOptions(el, 1200);
     if (opts.length) return opts;
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
-    for (let i = 0; i < 8 && !opts.length; i++) { await sleep(150); opts = visibleOptions(el); }
-    return opts;
+    opts = await settledOptions(el, 1200);
+    if (opts.length || !real) return opts;
+    await trusted(el, []);
+    opts = await settledOptions(el, 1200);
+    if (opts.length) return opts;
+    await trusted(el, ['ArrowDown']);
+    return settledOptions(el, 1200);
+  }
+
+  // The box a long list scrolls in, if it scrolls.
+  function scrollBox(opt) {
+    for (let p = opt && opt.parentElement, i = 0; p && i < 6; p = p.parentElement, i++) {
+      const st = getComputedStyle(p);
+      if (p.scrollHeight > p.clientHeight + 4 && /(auto|scroll)/.test(st.overflowY)) return p;
+    }
+    return null;
+  }
+
+  // Every option of an open list, scrolling it to the end: long lists draw only what's in view. `until(texts, opts)`
+  // can stop it early (an option found). Leaves the list scrolled where it stopped.
+  async function scrollOptions(el, until = null) {
+    let opts = visibleOptions(el);
+    const texts = [...new Set(opts.map(o => clean(txt(o))).filter(Boolean))];
+    if (until && until(opts)) return texts;
+    const box = scrollBox(opts[0]);
+    for (let i = 0; box && i < 40; i++) {
+      const before = texts.length;
+      box.scrollTop += Math.max(box.clientHeight - 20, 40);
+      box.dispatchEvent(new Event('scroll', { bubbles: true }));
+      await sleep(150);
+      opts = visibleOptions(el);
+      for (const t of opts.map(o => clean(txt(o)))) if (t && !texts.includes(t)) texts.push(t);
+      if (until && until(opts)) break;
+      if (texts.length === before && box.scrollTop + box.clientHeight >= box.scrollHeight - 2) break;
+    }
+    return texts;
+  }
+
+  // The option the keyboard is on: the widget's aria-activedescendant, or the one it marks as focused.
+  function activeOption(el) {
+    const id = el.getAttribute('aria-activedescendant');
+    const byId = id && document.getElementById(id);
+    if (byId) return byId;
+    return visibleOptions(el).find(o => /focused|highlighted|active/i.test(String(o.className)) || o === document.activeElement) || null;
+  }
+
+  // Chooses `label` with the keyboard: ArrowDown until it's the active option, then Enter. Scripted keys first, then
+  // real ones.
+  async function keyboardChoose(f, label) {
+    const want = M.normalize(label);
+    for (const real of [false, true]) {
+      await openCombo(f.el, real);
+      for (let i = 0; i < 120; i++) {
+        const a = activeOption(f.el);
+        if (a && M.normalize(txt(a)) === want) break;
+        if (real) await trusted(f.el, ['ArrowDown']);
+        else f.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
+        await sleep(60);
+      }
+      const a = activeOption(f.el);
+      if (!a || M.normalize(txt(a)) !== want) continue;
+      if (real) await trusted(f.el, ['Enter']);
+      else f.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+      await sleep(250);
+      if (chosen(f, label)) return true;
+    }
+    return false;
+  }
+
+  // The field now shows this option.
+  const chosen = (f, label) => {
+    const v = M.normalize(getValue(f)), w = M.normalize(label);
+    return !!v && (v === w || v.includes(w) || w.includes(v));
+  };
+
+  // Picks an option of an open list, then checks the field shows it: a scripted click, a real click, then the keyboard.
+  // A field that shows anything after the click took it: some widgets show a short form of the option ("CA").
+  async function pickOption(f, opt) {
+    const label = clean(txt(opt));
+    click(opt);
+    await sleep(200);
+    await closeCombo2(f);
+    if (chosen(f, label) || getValue(f)) return true;
+    const again = (await openCombo(f.el, true)).find(o => clean(txt(o)) === label);
+    if (again) { await trusted(again, []); await sleep(200); await closeCombo2(f); if (chosen(f, label) || getValue(f)) return true; }
+    return keyboardChoose(f, label);
   }
 
   // After choosing: the value must stay, so only the focus goes.
@@ -361,8 +520,8 @@
     const f = findField(fid);
     if (!f) return { options: [] };
     if (f.kind !== 'combo') return { options: f.options || [] };
-    const opts = await openCombo(f.el);
-    const options = [...new Set(opts.map(o => clean(txt(o))).filter(Boolean))].slice(0, 100);
+    await openCombo(f.el);
+    const options = (await scrollOptions(f.el)).slice(0, 300);
     await closeCombo(f);
     return { options };
   }
@@ -372,21 +531,31 @@
   async function fillSearchBox(f, answer) {
     const el = f.el;
     await openCombo(el);
-    if (el.tagName === 'INPUT') setNative(el, answer.slice(0, 40));
     const want = M.normalize(answer);
-    for (let i = 0; i < 14; i++) {
-      await sleep(150);
-      const hit = visibleOptions(el).find(o => M.normalize(txt(o)).includes(want));
-      if (hit) { click(hit); await sleep(200); await closeCombo2(f); return true; }
+    const school = /\b(school|university|college|institution)\b/i.test(f.question);
+    // The whole answer first, then broader searches: its first two words, its first word, its first letter.
+    const words = answer.trim().split(/[\s,]+/).filter(Boolean);
+    const terms = [...new Set([answer.slice(0, 40), words.slice(0, 2).join(' '), words[0] || '', answer.trim()[0] || ''].filter(Boolean))];
+    let loose = null;
+    for (const term of terms) {
+      if (el.tagName === 'INPUT') setNative(el, term);
+      const opts = await settledOptions(el, 2100);
+      const hit = opts.find(o => M.normalize(txt(o)).includes(want));
+      if (hit) return pickOption(f, hit);
+      // Not word for word: the closest result is kept in case nothing better turns up ("Irvine, CA" is
+      // "Irvine, California, United States"). Never for a school: a loose match there names a different school.
+      if (!loose && !school) { const i = M.bestOption(opts.map(txt), answer, []); if (i >= 0) loose = clean(txt(opts[i])); }
+    }
+    if (loose) {
+      if (el.tagName === 'INPUT') setNative(el, loose.slice(0, 40));
+      const hit = (await settledOptions(el, 2100)).find(o => clean(txt(o)) === loose);
+      if (hit) return pickOption(f, hit);
     }
     // A school the list doesn't have: "Other" is the honest choice.
-    if (/\b(school|university|college|institution)\b/i.test(f.question)) {
+    if (school) {
       if (el.tagName === 'INPUT') setNative(el, 'Other');
-      for (let i = 0; i < 10; i++) {
-        await sleep(150);
-        const other = visibleOptions(el).find(o => M.normalize(txt(o)) === 'other');
-        if (other) { click(other); await sleep(200); await closeCombo2(f); return true; }
-      }
+      const other = (await settledOptions(el, 1500)).find(o => M.normalize(txt(o)) === 'other');
+      if (other) return pickOption(f, other);
     }
     await closeCombo(f);
     return false;
@@ -394,28 +563,43 @@
 
   async function fillCombo(f, answer, hints) {
     const el = f.el;
-    await openCombo(el);
     const typed = el.tagName === 'INPUT';
+    await openCombo(el, !typed); // a typed box shows its options once something is typed
     if (typed) setNative(el, answer.slice(0, 40));
-    let opts = [];
-    for (let i = 0; i < 20 && !opts.length; i++) { await sleep(150); opts = visibleOptions(el); }
-    let idx = M.bestOption(opts.map(txt), answer, hints);
+    // The option that says the answer word for word, anywhere in the list; else the closest of all the list's options.
+    // A long list draws only what's in view, so "closest" among the rows on screen could be "City 193" for "City 150":
+    // the whole list is read first, from the top, and then scrolled to the one chosen.
+    const want = M.normalize(answer);
+    const exact = list => list.findIndex(o => M.normalize(txt(o)) === want);
+    const toTop = async list => { const box = scrollBox(list[0]); if (box && box.scrollTop) { box.scrollTop = 0; box.dispatchEvent(new Event('scroll', { bubbles: true })); await sleep(150); } };
+    const find = async () => {
+      let opts = visibleOptions(el);
+      if (exact(opts) >= 0 || !opts.length) return { opts, idx: exact(opts) };
+      await toTop(opts);
+      const all = await scrollOptions(el, now => exact(now) >= 0);
+      opts = visibleOptions(el);
+      if (exact(opts) >= 0) return { opts, idx: exact(opts) };
+      const best = M.bestOption(all, answer, hints);
+      if (best < 0) return { opts, idx: -1 };
+      await toTop(opts);
+      await scrollOptions(el, now => now.some(o => clean(txt(o)) === all[best]));
+      opts = visibleOptions(el);
+      return { opts, idx: opts.findIndex(o => clean(txt(o)) === all[best]) };
+    };
+    await settledOptions(el, 3000);
+    let { opts, idx } = await find();
     if (idx < 0 && typed) {
       // Typed text may filter out the right option ("Decline..." vs "I don't wish to answer"): reopen unfiltered.
       setNative(el, '');
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
-      opts = [];
-      for (let i = 0; i < 10 && !opts.length; i++) { await sleep(150); opts = visibleOptions(el); }
-      idx = M.bestOption(opts.map(txt), answer, hints);
+      await settledOptions(el, 1500);
+      ({ opts, idx } = await find());
     }
     if (idx < 0) {
       await closeCombo(f);
       return false;
     }
-    click(opts[idx]);
-    await sleep(200);
-    await closeCombo2(f);
-    return true;
+    return pickOption(f, opts[idx]);
   }
 
   // A plain text box that suggests values as you type and keeps only a picked one. Lever's "Current location" empties
@@ -472,20 +656,27 @@
       case 'radio': {
         const i = M.bestOption(f.options, answer, hints);
         if (i < 0) return false;
-        clickChoice(f.els[i]); return f.els[i].checked;
+        clickChoice(f.els[i]);
+        return isOn(f.els[i]) || (await sleep(150), isOn(f.els[i])) || trustedChoose(f.els[i]);
       }
       case 'checkbox': {
         let any = false;
         for (const part of answer.split(/\s*;\s*/)) {
           const i = M.bestOption(f.options, part, hints);
-          if (i >= 0) { clickChoice(f.els[i]); any = true; }
+          if (i < 0) continue;
+          clickChoice(f.els[i]);
+          if (!isOn(f.els[i])) { await sleep(150); if (!isOn(f.els[i])) await trustedChoose(f.els[i]); }
+          any = isOn(f.els[i]) || any;
         }
         return any;
       }
       case 'check1': {
         const a = M.normalize(answer);
         // The AI answers a lone checkbox with its label, because that's the option it was shown.
-        if (/^(yes|y|true|checked|agree|i agree)$/.test(a) || (f.options || []).some(o => M.normalize(o) === a)) { clickChoice(f.el); return f.el.checked; }
+        if (/^(yes|y|true|checked|agree|i agree)$/.test(a) || (f.options || []).some(o => M.normalize(o) === a)) {
+          clickChoice(f.el);
+          return isOn(f.el) || (await sleep(150), isOn(f.el)) || trustedChoose(f.el);
+        }
         return /^(no|n|false|unchecked)$/.test(a); // leave unchecked
       }
       case 'combo': return fillCombo(f, answer, hints);
@@ -494,7 +685,7 @@
         if (i < 0) return false;
         click(f.els[i]);
         await sleep(150);
-        return f.els[i].getAttribute('aria-pressed') === 'true';
+        return isOn(f.els[i]) || trustedChoose(f.els[i]);
       }
     }
     return false;
@@ -503,7 +694,7 @@
   function clearField(f) {
     if (['text', 'textarea', 'date'].includes(f.kind)) setNative(f.el, '');
     else if (f.kind === 'select') { f.el.selectedIndex = 0; f.el.dispatchEvent(new Event('change', { bubbles: true })); }
-    else if (f.kind === 'checkbox' || f.kind === 'check1') f.els.filter(e => e.checked).forEach(e => e.click());
+    else if (f.kind === 'checkbox' || f.kind === 'check1') f.els.filter(isOn).forEach(e => (e.tagName === 'INPUT' ? e.click() : click(e)));
     // Radios can't be un-selected by script; the panel asks you to pick the right one.
   }
 

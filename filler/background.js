@@ -162,12 +162,49 @@ async function importBank({ data, mode }) {
   return { ok: true, imported: n };
 }
 
+// Real input for a form widget that ignores scripted clicks and keys (content.js trusted(), docs/no-stop-filler.md
+// step 4): a mouse click at the page's coordinates, or keys to the focused element, sent through the debugger
+// connection, which the page can't tell from a person's. Attached only for this, then detached.
+const KEYS = { ' ': { key: ' ', code: 'Space', keyCode: 32, text: ' ' }, Enter: { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
+  ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 }, ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
+  Escape: { key: 'Escape', code: 'Escape', keyCode: 27 }, Tab: { key: 'Tab', code: 'Tab', keyCode: 9 } };
+async function trustedInput(msg, sender) {
+  const tabId = sender && sender.tab && sender.tab.id;
+  if (!tabId) return { ok: false };
+  const target = { tabId };
+  let attached = false;
+  try { await chrome.debugger.attach(target, '1.3'); attached = true; } catch (e) { /* already attached by Smart Filler (Workday): send anyway */ }
+  const send = (method, params) => chrome.debugger.sendCommand(target, method, params);
+  const pause = ms => new Promise(r => setTimeout(r, ms));
+  try {
+    if (Number.isFinite(msg.x) && Number.isFinite(msg.y)) {
+      const at = { x: msg.x, y: msg.y, button: 'left', clickCount: 1 };
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: msg.x, y: msg.y });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at });
+      await pause(40);
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
+    }
+    for (const name of (msg.keys || []).slice(0, 60)) {
+      const k = KEYS[name];
+      if (!k) continue;
+      await send('Input.dispatchKeyEvent', { type: k.text ? 'keyDown' : 'rawKeyDown', key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode, ...(k.text ? { text: k.text } : {}) });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k.key, code: k.code, windowsVirtualKeyCode: k.keyCode });
+      await pause(60);
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, detail: String(e && e.message || e) };
+  } finally {
+    if (attached) await chrome.debugger.detach(target).catch(() => {});
+  }
+}
+
 const handlers = { saveItems: m => saveItems(m.items), addAlias, addNotAlias, putEntry, deleteEntry, importBank,
-  getBank: () => load(), syncBank, resetBank: async () => { await store(M.seedBank()); return { ok: true }; }, ...crawlHandlers };
+  getBank: () => load(), syncBank, resetBank: async () => { await store(M.seedBank()); return { ok: true }; }, trustedInput, ...crawlHandlers };
 
 chrome.runtime.onMessage.addListener((msg, sender, send) => {
   const h = msg && !msg.target && handlers[msg.type];
   if (!h) return false;
-  serial(() => h(msg)).then(send, err => send({ error: String(err && err.message || err) }));
+  serial(() => h(msg, sender)).then(send, err => send({ error: String(err && err.message || err) }));
   return true;
 });
