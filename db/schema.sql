@@ -173,6 +173,20 @@ CREATE TABLE IF NOT EXISTS ai_answers (
   created_at TEXT NOT NULL,
   PRIMARY KEY (user_id, job_url, question_key, context_key)
 );
+-- Field recipes (docs/no-stop-filler.md, step 5): the steps the field agent took to fill a field nothing else could,
+-- by site and the field's shape (signature), replayed the next time without the AI. Answers in them are stored as
+-- "{answer}", never as the person's words. steps: JSON list of {action, where, path, role, text, key}.
+CREATE TABLE IF NOT EXISTS field_recipes (
+  user_id TEXT NOT NULL REFERENCES users (id),
+  site TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  question TEXT,
+  steps TEXT NOT NULL,
+  uses INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, site, signature)
+);
 -- Sign-in accounts on application sites (Workday and the like), made by accounts/. Each site gets its own random
 -- password. It is kept here in plain text for now (the owner's choice); encrypting it is planned.
 CREATE TABLE IF NOT EXISTS accounts (

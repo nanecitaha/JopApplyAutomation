@@ -610,6 +610,51 @@ def upsert_bank(conn, entries, deleted=(), admin=False):
     return skipped
 
 
+# ---------- field recipes (docs/no-stop-filler.md, step 5) ----------
+RECIPE_ACTIONS = ('click', 'type', 'key', 'scroll')
+
+
+def clean_recipe_steps(steps):
+    """The steps as they may be kept: known actions only, an answer only as "{answer}", at most 8."""
+    out = []
+    for s in (steps if isinstance(steps, list) else [])[:8]:
+        if not isinstance(s, dict) or s.get('action') not in RECIPE_ACTIONS:
+            return None
+        path = s.get('path') if isinstance(s.get('path'), list) else []
+        step = {'action': s['action'], 'where': 'popup' if s.get('where') == 'popup' else 'field',
+                'path': [int(i) for i in path[:20] if isinstance(i, int) and 0 <= i < 500], 'role': str(s.get('role') or '')[:30],
+                'text': str(s.get('text') or '')[:120], 'key': str(s.get('key') or '')[:12]}
+        if s['action'] == 'type' and step['text'] != '{answer}':
+            return None  # typed words are the answer, kept as a placeholder: never the person's own words
+        out.append(step)
+    return out or None
+
+
+def get_recipe(conn, site, signature):
+    row = conn.execute('SELECT steps FROM field_recipes WHERE user_id = ? AND site = ? AND signature = ?', (uid(conn), site, signature)).fetchone()
+    if not row:
+        return None
+    conn.execute('UPDATE field_recipes SET uses = uses + 1 WHERE user_id = ? AND site = ? AND signature = ?', (uid(conn), site, signature))
+    conn.commit()
+    return json.loads(row['steps'])
+
+
+def save_recipe(conn, site, signature, steps, question=''):
+    steps = clean_recipe_steps(steps)
+    if not site or not signature or not steps:
+        return False
+    conn.execute("""INSERT INTO field_recipes (user_id, site, signature, question, steps, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id, site, signature) DO UPDATE SET steps = excluded.steps, question = excluded.question, updated_at = excluded.updated_at""",
+                 (uid(conn), site[:200], signature[:200], question[:300], json.dumps(steps), now(), now()))
+    conn.commit()
+    return True
+
+
+def forget_recipe(conn, site, signature):
+    conn.execute('DELETE FROM field_recipes WHERE user_id = ? AND site = ? AND signature = ?', (uid(conn), site, signature))
+    conn.commit()
+
+
 # ---------- resumes ----------
 def log_resume(conn, job_url, company, role, tech_stack, folder_path, source, jd, context_key=None):
     conn.execute("""INSERT INTO resumes (user_id, job_url, company, role, tech_stack, folder_path, source, job_description, created_at, context_key)

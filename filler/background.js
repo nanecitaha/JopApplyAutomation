@@ -184,6 +184,7 @@ async function trustedInput(msg, sender) {
       await pause(40);
       await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at });
     }
+    if (typeof msg.text === 'string' && msg.text) await send('Input.insertText', { text: msg.text.slice(0, 200) });
     for (const name of (msg.keys || []).slice(0, 60)) {
       const k = KEYS[name];
       if (!k) continue;
@@ -199,8 +200,54 @@ async function trustedInput(msg, sender) {
   }
 }
 
+// ---------- the field agent (docs/no-stop-filler.md, step 5) ----------
+// content.js asks for one action at a time; this adds a picture of the field's area (top frame only: a frame's
+// coordinates aren't the tab's) and counts the actions: 40 per application (the panel resets the count per job).
+const AGENT_PER_APPLICATION = 40;
+const agentUsed = new Map(); // tabId -> actions used on this application
+async function agentReset(msg) { if (msg.tabId) agentUsed.delete(msg.tabId); else agentUsed.clear(); return { ok: true }; }
+
+const toBase64 = buf => { let s = ''; const b = new Uint8Array(buf); for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
+async function fieldPicture(windowId, rect, dpr) {
+  const shot = await chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+  const scale = dpr || 1;
+  const blob = await (await fetch(shot)).blob();
+  const full = await createImageBitmap(blob);
+  const sx = Math.max(0, Math.floor(rect.x * scale)), sy = Math.max(0, Math.floor(rect.y * scale));
+  const sw = Math.min(full.width - sx, Math.ceil(rect.width * scale)), sh = Math.min(full.height - sy, Math.ceil(rect.height * scale));
+  if (sw < 4 || sh < 4) return '';
+  const k = Math.min(1, 900 / sw);
+  const canvas = new OffscreenCanvas(Math.round(sw * k), Math.round(sh * k));
+  canvas.getContext('2d').drawImage(full, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
+  return 'data:image/jpeg;base64,' + toBase64(await out.arrayBuffer());
+}
+async function digest(text) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return toBase64(h).slice(0, 16);
+}
+async function agentStep(msg, sender) {
+  const tabId = sender && sender.tab && sender.tab.id;
+  const used = agentUsed.get(tabId) || 0;
+  if (used >= AGENT_PER_APPLICATION) return { ok: true, step: { action: 'stop', reason: `This application has used its ${AGENT_PER_APPLICATION} field-agent actions.` } };
+  agentUsed.set(tabId, used + 1);
+  let image = '';
+  if (msg.rect && sender.frameId === 0) image = await fieldPicture(sender.tab.windowId, msg.rect, msg.dpr).catch(() => '');
+  const res = await fetch(await serverBase() + '/ai/field-step', { method: 'POST', headers: await serverHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ ...msg.packet, image }) });
+  if (!res.ok) return { ok: false, message: `The server returned HTTP ${res.status}.` };
+  const data = await res.json();
+  return { ...data, look: image ? await digest(image) : '' };
+}
+async function recipe(kind, msg) {
+  const res = await fetch(await serverBase() + '/recipes/' + kind, { method: 'POST', headers: await serverHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ site: msg.site, signature: msg.signature, steps: msg.steps, question: msg.question }) });
+  return res.ok ? res.json() : { ok: false };
+}
+
 const handlers = { saveItems: m => saveItems(m.items), addAlias, addNotAlias, putEntry, deleteEntry, importBank,
-  getBank: () => load(), syncBank, resetBank: async () => { await store(M.seedBank()); return { ok: true }; }, trustedInput, ...crawlHandlers };
+  getBank: () => load(), syncBank, resetBank: async () => { await store(M.seedBank()); return { ok: true }; }, trustedInput,
+  agentStep, agentReset, recipeFind: m => recipe('find', m), recipeSave: m => recipe('save', m), recipeForget: m => recipe('forget', m), ...crawlHandlers };
 
 chrome.runtime.onMessage.addListener((msg, sender, send) => {
   const h = msg && !msg.target && handlers[msg.type];

@@ -382,7 +382,7 @@ def note_activity(response):
 
 @app.after_request
 def report_filler_ai_usage(response):
-    if request.path in ('/ai/answer', '/ai/repair', '/ai/choose'):
+    if request.path in ('/ai/answer', '/ai/repair', '/ai/choose', '/ai/field-step'):
         response.headers['X-Filler-AI-Usage'] = json.dumps(getattr(g, 'filler_ai_usage', []), separators=(',', ':'))
     return response
 
@@ -394,6 +394,36 @@ def ai_repair():
         return jsonify({'ok': True, 'repair': result})
     except ai.AiUnavailable as e:
         return jsonify({'ok': False, 'message': str(e)})
+
+# The field agent (docs/no-stop-filler.md, step 5): one action at a time for a field no known pattern could fill.
+@app.route('/ai/field-step', methods=['POST'])
+def ai_field_step():
+    try:
+        return jsonify({'ok': True, 'step': ai.field_step(db(), request.json or {})})
+    except ai.AiUnavailable as e:
+        return jsonify({'ok': False, 'message': str(e)})
+
+
+# Recipes: the steps that filled a field before, by site and the field's shape, replayed with no AI (step 5).
+@app.route('/recipes/find', methods=['POST'])
+def recipe_find():
+    data = request.json or {}
+    return jsonify({'ok': True, 'recipe': store.get_recipe(db(), str(data.get('site') or ''), str(data.get('signature') or ''))})
+
+
+@app.route('/recipes/save', methods=['POST'])
+def recipe_save():
+    data = request.json or {}
+    ok = store.save_recipe(db(), str(data.get('site') or ''), str(data.get('signature') or ''), data.get('steps'), str(data.get('question') or ''))
+    return jsonify({'ok': ok})
+
+
+@app.route('/recipes/forget', methods=['POST'])
+def recipe_forget():
+    data = request.json or {}
+    store.forget_recipe(db(), str(data.get('site') or ''), str(data.get('signature') or ''))
+    return jsonify({'ok': True})
+
 
 # For the page-by-page filler: what each offered option claims, so it can check them against the saved facts.
 @app.route('/ai/choose', methods=['POST'])

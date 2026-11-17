@@ -138,6 +138,7 @@ async function fillPage(tab) {
   if (!tab || !/^https?:/.test(tab.url || '')) throw new Error('Open a job application page (http/https) first.');
   tabId = tab.id;
   currentPageUrl = tab.url;
+  chrome.runtime.sendMessage({ type: 'agentReset', tabId }).catch(() => {}); // 40 field-agent actions per application (step 5)
   if (currentResumeUrl !== tab.url) setCurrentResume(null); // keep it when you press Fill again on the same page
 
   status('Scanning the page…');
@@ -181,7 +182,7 @@ async function fillPage(tab) {
     // An in-person job's resume shows that job's city; the form's location questions must say the same.
     const place = await jobApi('/job-location', { url: (currentJob && currentJob.jobUrl) || tab.url });
     fillOverrides = place && place.inPerson && place.formLocation ? { location: place.formLocation } : {};
-    const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides });
+    const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides, agent: !!settings.useAi });
     items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
     stopOnAiCheck(items);
     checkStalled();
@@ -220,7 +221,7 @@ async function fillAgainIfNeeded() {
   status('The form changed. Filling it again…');
   await sleep(1000);
   const answered = items.filter(i => i.status === 'ai' || i.asked);
-  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides });
+  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides, agent: !!settings.useAi });
   items = fills.flatMap(f => (f.res.items || []).map(it => {
     const known = answered.find(a => a.frameId === f.frameId && a.fid === it.fid);
     return known && it.status !== 'filled' ? known : { ...it, frameId: f.frameId };
@@ -297,7 +298,8 @@ async function askAi() {
     const a = r.answers[key(it)];
     if (!a) continue;
     if (a.status !== 'answered') { it.aiNote = a.reason; continue; }
-    const done = await sendFrame(it.frameId, { type: 'fillAi', fid: it.fid, answer: a.answer, source: a.source, searchBox: it.kind === 'combo' && !(it.options || []).length });
+    const done = await sendFrame(it.frameId, { type: 'fillAi', fid: it.fid, answer: a.answer, source: a.source, agent: !!settings.useAi, searchBox: it.kind === 'combo' && !(it.options || []).length });
+    if (done && done.aiCheck) { it.status = 'ai_check'; throw new AiCheckStop(aiCheckText(it.question)); } // the field agent met one
     if (done && done.ok) { it.status = 'ai'; it.answer = a.answer; it.aiSource = a.source || 'ai'; }
     else it.aiNote = "The AI's answer couldn't be put in this field.";
   }
@@ -965,7 +967,32 @@ async function pageChecks() {
 }
 const anyConfirmed = checks => checks.some(c => c.confirmed);
 
-async function autoSubmit() {
+// The site flagged fields after Submit (docs/no-stop-filler.md, step 5): each flagged question is answered by the
+// answer ladder and put in by the known ways or the field agent. Returns how many were fixed, or an AI-check reason.
+async function repairFlagged() {
+  const flagged = (await sendAll({ type: 'errorFields' })).flatMap(({ frameId, res }) => (res.items || []).map(it => ({ ...it, frameId })));
+  if (!flagged.length || !settings.useAi) return { fixed: 0 };
+  const trap = flagged.find(it => it.aiCheck);
+  if (trap) return { aiCheck: aiCheckText(trap.question) };
+  status(`The site flagged ${flagged.length} field(s). Fixing them…`);
+  const key = it => `${it.frameId}:${it.key}`;
+  const r = await jobApi('/ai/answer', { url: (currentJob && currentJob.jobUrl) || currentPageUrl, jd: $('jdOverride').value.trim(),
+    questions: flagged.map(it => ({ id: key(it), question: it.question, kind: it.kind, options: it.options })) });
+  if (!r.answers || r.ok === false) return { fixed: 0 };
+  const hit = flagged.find(it => (r.answers[key(it)] || {}).status === 'ai_check');
+  if (hit) return { aiCheck: aiCheckText(hit.question) };
+  let fixed = 0;
+  for (const it of flagged) {
+    const a = r.answers[key(it)];
+    if (!a || a.status !== 'answered') continue;
+    const done = await sendFrame(it.frameId, { type: 'agentAnswer', key: it.key, answer: a.answer });
+    if (done && done.aiCheck) return { aiCheck: done.aiCheck };
+    if (done && done.ok) fixed++;
+  }
+  return { fixed };
+}
+
+async function autoSubmit(again = false) {
   const before = await pageChecks();
   const target = before.find(c => c.hasSubmit);
   if (!target) return { outcome: 'needs_human', reason: 'No Submit button on this page. It may have more steps.' };
@@ -986,8 +1013,15 @@ async function autoSubmit() {
       // Real applications have come through after a page like this, so it's never reported as not sent.
       return { outcome: 'unconfirmed', reason: "The page reloaded a blank form after Submit. It may still have gone through, so check your email before submitting again.", submitted: true };
     const url = (await chrome.tabs.get(batch.tabId)).url;
-    if (waited >= 6000 && url === startUrl && checks.some(c => c.errors > 0 && c.hasSubmit))
+    if (waited >= 6000 && url === startUrl && checks.some(c => c.errors > 0 && c.hasSubmit)) {
+      // Once: fix what the site flagged, then Submit again.
+      if (!again) {
+        const repair = await repairFlagged().catch(() => ({ fixed: 0 }));
+        if (repair.aiCheck) return { outcome: 'needs_human', reason: repair.aiCheck, submitted: true };
+        if (repair.fixed) { batch.answers = await formState(); return autoSubmit(true); }
+      }
       return { outcome: 'needs_human', reason: 'The site rejected the form: it shows errors.', submitted: true };
+    }
   }
   // Enough detail to tell later what the page actually did.
   const end = (await pageChecks()).filter(c => c.text).map(c => `${c.url} : ${c.text}`).join(' | ').replace(/\s+/g, ' ').slice(0, 400);

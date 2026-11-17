@@ -691,6 +691,275 @@
     return false;
   }
 
+  // ---------- the field agent (docs/no-stop-filler.md, step 5) ----------
+  // For a field no known pattern could fill: the AI sees a picture of the field's area and a numbered list of what can
+  // be clicked or typed there (and in any list that opened), and gives one action at a time. Each is done (scripted,
+  // then real input), the field is looked at again, and "done" means the field shows a value, not that the AI said so.
+  // At most 8 actions per field (40 per application, counted by background.js). What worked is saved as a recipe for
+  // this site and field shape, replayed next time without the AI.
+  const AGENT_PER_FIELD = 8;
+  const LEAVES = /^(submit|next|apply|continue|back|previous|save|cancel|review|finish|send|sign in|log in|close)\b/i;
+  const AGENT_SEL = 'a, button, input, select, textarea, label, li, [role], [tabindex], [onclick], [contenteditable="true"], [class*="option" i], [class*="select" i], [class*="dropdown" i], [class*="choice" i]';
+
+  // The block a field lives in: up from its controls while that adds no other question's controls.
+  function regionOf(f) {
+    if (!f || !f.el) return null;
+    const own = new Set((f.els || [f.el]));
+    // Never the page itself: a field at the top of <body> is its own block.
+    let r = f.els && f.els.length > 1 ? commonAncestor(f.els) : f.el;
+    if (r === document.body || r === document.documentElement) r = f.el;
+    for (let i = 0; i < 5 && r.parentElement && r.parentElement !== document.body; i++) {
+      const p = r.parentElement;
+      if ([...p.querySelectorAll(FIELD_SEL)].some(x => !own.has(x) && !r.contains(x) && visible(x) && !concealed(x))) break;
+      r = p;
+    }
+    return r;
+  }
+
+  // Never offered to the AI: what sends the form or leaves the page.
+  function leavesPage(e) {
+    if (e.matches('button[type="submit"], input[type="submit"], input[type="image"], input[type="file"], input[type="password"]')) return true;
+    const a = e.closest('a[href]');
+    if (a && !/^(#|javascript:)/i.test(a.getAttribute('href') || '')) return true;
+    return LEAVES.test(clean(e.getAttribute('aria-label') || txt(e) || e.value || ''));
+  }
+
+  const stateOf = e => [e.checked && 'checked', e.getAttribute('aria-checked') === 'true' && 'checked', e.getAttribute('aria-selected') === 'true' && 'selected',
+    e.getAttribute('aria-expanded') === 'true' && 'open', ('value' in e && e.value && !/^(checkbox|radio)$/.test(e.type) && `value: ${String(e.value).slice(0, 40)}`)].filter(Boolean).join(', ');
+
+  // The numbered elements: in the field's block, and anything that appeared elsewhere since the agent began (a list
+  // drawn at the end of the page). Leaves out what sends the form or leaves the page, and what nobody can see.
+  function agentTree(region, before) {
+    const list = [];
+    const add = (e, where) => {
+      if (list.length >= 150 || list.some(x => x.el === e || x.el.contains(e) && txt(x.el) === txt(e)) || !visible(e) || (concealed(e) && !labelEl(e)) || leavesPage(e)) return;
+      const text = clean(e.getAttribute('aria-label') || (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' ? (labelEl(e) && txt(labelEl(e))) || e.placeholder : txt(e)) || '').slice(0, 120);
+      const role = e.getAttribute('role') || e.tagName.toLowerCase() + (e.type && e.tagName === 'INPUT' ? `:${e.type}` : '');
+      if (!text && !/^(input|textarea|select)/.test(role) && !e.getAttribute('role')) return;
+      list.push({ el: e, where, role, text, state: stateOf(e) });
+    };
+    for (const e of [region, ...region.querySelectorAll(AGENT_SEL)]) if (e === region ? e.matches(AGENT_SEL) : true) add(e, 'field');
+    // Options inside the block as plain text (no role, no class a pattern knows).
+    for (const e of region.querySelectorAll('*'))
+      if (!e.matches(AGENT_SEL) && [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && txt(e).length < 120) add(e, 'field');
+    // What opened: options by their role, then any new element with its own short text (a list of plain divs).
+    for (const e of document.querySelectorAll('[role="option"], [role="menuitem"], [role="listbox"] li'))
+      if (!region.contains(e)) add(e, 'popup');
+    for (const e of document.body.querySelectorAll('*')) {
+      if (list.length >= 150) break;
+      if (before.has(e) || region.contains(e) || /^(SCRIPT|STYLE|SVG|PATH|BR)$/i.test(e.tagName)) continue;
+      const own = [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+      if ((own || e.matches(AGENT_SEL)) && txt(e).length < 120) add(e, 'popup');
+    }
+    return list.map((x, i) => ({ ...x, ref: 'e' + (i + 1) }));
+  }
+
+  // The area to picture: the block and anything that opened, with a margin, inside the window.
+  function pictureRect(region, tree) {
+    const rects = [region, ...tree.filter(x => x.where === 'popup').map(x => x.el)].map(e => e.getBoundingClientRect()).filter(r => r.width && r.height);
+    if (!rects.length) return null;
+    const x = Math.max(0, Math.min(...rects.map(r => r.left)) - 30), y = Math.max(0, Math.min(...rects.map(r => r.top)) - 30);
+    const r = Math.min(innerWidth, Math.max(...rects.map(r => r.right)) + 30), b = Math.min(innerHeight, Math.max(...rects.map(r => r.bottom)) + 30);
+    return r - x > 4 && b - y > 4 ? { x, y, width: r - x, height: b - y } : null;
+  }
+
+  // A field is done when it shows a value; a block with no known field, when its error is gone and it shows the answer.
+  function agentDone(f, region, answer) {
+    if (f) return !!getValue(f);
+    const shown = M.normalize([txt(region), ...[...region.querySelectorAll('input, textarea, select')].map(e => e.value)].join(' '));
+    return !hasError(region) && shown.includes(M.normalize(answer));
+  }
+  const ERROR_SEL = '[aria-invalid="true"], [role="alert"], [class*="error" i], [class*="invalid" i], [class~="err" i], [class*="-err" i], [class*="err-" i]';
+  const hasError = region => [...region.querySelectorAll(ERROR_SEL)].some(e => visible(e) && (e.getAttribute('aria-invalid') === 'true' || txt(e)));
+
+  // What the page looks like now, to tell whether an action changed anything.
+  const lookOf = (region, f) => [f ? getValue(f) : '', txt(region).slice(0, 2000), document.getElementsByTagName('*').length,
+    [...document.querySelectorAll('[aria-expanded], [aria-checked], [aria-selected]')].map(e => e.getAttribute('aria-expanded') + e.getAttribute('aria-checked') + e.getAttribute('aria-selected')).join('')].join('\u0001');
+
+  // Where an element is inside the block, as child positions, so a recipe can find it again.
+  function pathIn(root, el) {
+    const path = [];
+    for (let e = el; e && e !== root; e = e.parentElement) {
+      if (!e.parentElement) return null;
+      path.unshift([...e.parentElement.children].indexOf(e));
+    }
+    return path;
+  }
+  function atPath(root, path) {
+    let e = root;
+    for (const i of path || []) { e = e && e.children[i]; if (!e) return null; }
+    return e;
+  }
+  // The field's shape without its words: tags, roles and input types, a few levels deep. Same shape, same recipe.
+  function signatureOf(region) {
+    const walk = (e, d) => d > 4 ? '' : `${e.tagName}${e.getAttribute('role') ? '#' + e.getAttribute('role') : ''}${e.type && e.tagName === 'INPUT' ? ':' + e.type : ''}(${[...e.children].slice(0, 12).map(c => walk(c, d + 1)).join(',')})`;
+    let h = 0;
+    for (const ch of walk(region, 0)) h = (h * 31 + ch.charCodeAt(0)) | 0;
+    return 'v1:' + (h >>> 0).toString(36);
+  }
+  const asRecipeText = (text, answer) => (text && M.normalize(text) === M.normalize(answer) ? '{answer}' : text);
+
+  async function doAction(step, target, f, region, answer) {
+    const el = target.el;
+    const before = lookOf(region, f);
+    const changed = () => lookOf(region, f) !== before;
+    switch (step.action) {
+      case 'click':
+        click(el); await sleep(300);
+        if (!changed()) { await trusted(el, []); await sleep(200); }
+        break;
+      case 'type':
+        el.focus(); fireFocus(el, 'focusin');
+        if ('value' in el && /^(INPUT|TEXTAREA)$/.test(el.tagName)) {
+          setNative(el, step.text);
+          for (const t of ['keydown', 'keyup']) el.dispatchEvent(new KeyboardEvent(t, { key: step.text.slice(-1), bubbles: true }));
+        }
+        await sleep(400);
+        if (!changed() || ('value' in el && el.value !== step.text)) { await chrome.runtime.sendMessage({ type: 'trustedInput', text: step.text }).catch(() => {}); await sleep(400); }
+        break;
+      case 'key': {
+        const key = step.key === 'Space' ? ' ' : step.key;
+        el.focus(); fireFocus(el, 'focusin');
+        el.dispatchEvent(new KeyboardEvent('keydown', { key, code: step.key, bubbles: true }));
+        await sleep(250);
+        if (!changed()) await trusted(el, [key]);
+        await sleep(150);
+        break;
+      }
+      case 'scroll': {
+        const box = scrollBox(el.firstElementChild || el) || el;
+        box.scrollTop += Math.max(box.clientHeight - 20, 60);
+        box.dispatchEvent(new Event('scroll', { bubbles: true }));
+        await sleep(300);
+        break;
+      }
+    }
+    return changed();
+  }
+
+  // Replays a saved recipe. True when the field ends up done; a recipe that no longer works is forgotten.
+  async function replayRecipe(recipe, f, region, answer, before) {
+    for (const s of recipe) {
+      let el = null;
+      if (s.where === 'field') el = atPath(region, s.path);
+      else {
+        const want = s.text === '{answer}' ? answer : s.text;
+        const cands = agentTree(region, before).filter(x => x.where === 'popup');
+        const i = M.bestOption(cands.map(x => x.text), want, []);
+        el = i >= 0 ? cands[i].el : null;
+      }
+      if (!el || !visible(el) || leavesPage(el)) return false;
+      const text = s.text === '{answer}' ? answer : s.text;
+      await doAction({ action: s.action, text, key: s.key }, { el }, f, region, answer);
+    }
+    await sleep(300);
+    return agentDone(f, region, answer);
+  }
+
+  // Returns { ok, aiCheck?, used, how }. before: the page's elements before this field was first touched, so a list that
+  // an earlier attempt opened still counts as one that opened.
+  async function agentFill(f, answer, { region = null, question = '', before = null } = {}) {
+    region = region || regionOf(f);
+    if (!region || !answer) return { ok: false, used: 0 };
+    const q = question || (f && f.question) || '';
+    const site = location.hostname, signature = signatureOf(region);
+    before = before || new Set(document.querySelectorAll('*'));
+    try {
+      const saved = await chrome.runtime.sendMessage({ type: 'recipeFind', site, signature });
+      if (saved && saved.recipe) {
+        if (await replayRecipe(saved.recipe, f, region, answer, before)) return { ok: true, used: 0, how: 'recipe' };
+        await chrome.runtime.sendMessage({ type: 'recipeForget', site, signature });
+      }
+    } catch (e) { /* no recipe: ask the agent */ }
+    const history = [], steps = [];
+    let lastLook = null, same = 0;
+    for (let n = 0; n < AGENT_PER_FIELD; n++) {
+      region.scrollIntoView({ block: 'center' });
+      await sleep(150);
+      const tree = agentTree(region, before);
+      if (!tree.length) break;
+      const rect = window === window.top ? pictureRect(region, tree) : null;
+      const packet = { question: q, answer, kind: f ? f.kind : '', url: location.href, history,
+        tree: tree.map(({ ref, role, text, state }) => ({ ref, role, text, state })) };
+      let res;
+      try { res = await chrome.runtime.sendMessage({ type: 'agentStep', packet, rect, dpr: devicePixelRatio }); } catch (e) { res = null; }
+      const step = res && res.ok && res.step;
+      if (!step) return { ok: false, used: n + 1, why: (res && res.message) || 'The field agent could not be asked.' };
+      if (step.action === 'ai_check') return { ok: false, used: n + 1, aiCheck: step.reason || `AI check: "${q.slice(0, 160)}"` };
+      if (step.action === 'stop') break;
+      // Two looks in a row that are the same: the agent is going round in circles.
+      const look = (res.look || '') + lookOf(region, f);
+      same = look === lastLook ? same + 1 : 0;
+      lastLook = look;
+      if (same >= 2) break;
+      if (step.action === 'done') {
+        if (agentDone(f, region, answer)) break;
+        history.push({ action: 'done', result: 'the field does not show the answer yet' });
+        continue;
+      }
+      const target = tree.find(x => x.ref === step.ref);
+      if (!target) break;
+      const changed = await doAction(step, target, f, region, answer);
+      history.push({ action: step.action, ref: step.ref, text: step.text, key: step.key, result: changed ? 'the page changed' : 'nothing changed' });
+      if (changed) steps.push({ action: step.action, where: target.where, path: target.where === 'field' ? pathIn(region, target.el) || [] : [],
+        role: target.role, text: step.action === 'type' ? '{answer}' : asRecipeText(target.text, answer), key: step.key || '' });
+      await sleep(250);
+      if (agentDone(f, region, answer)) {
+        chrome.runtime.sendMessage({ type: 'recipeSave', site, signature, steps, question: q }).catch(() => {});
+        return { ok: true, used: n + 1, how: 'agent' };
+      }
+    }
+    return { ok: agentDone(f, region, answer), used: history.length, how: 'agent' };
+  }
+
+  // A fill that didn't take, then the agent (when the panel turned it on). aiCheck: the agent met an AI check.
+  async function fillOrAgent(f, answer, hints, agent) {
+    const before = agent ? new Set(document.querySelectorAll('*')) : null;
+    const ok = await fillField(f, answer, hints).catch(() => false);
+    if ((ok && getValue(f)) || !agent || !answer || /^(no|n|false|unchecked)$/i.test(String(answer).trim()) && f.kind === 'check1') return { ok };
+    const r = await agentFill(f, String(answer), { before });
+    return { ok: r.ok, aiCheck: r.aiCheck, agent: true };
+  }
+
+  // After Submit, the site flagged fields: each flag's question block, for the panel to answer and the agent to fill.
+  const flagged = new Map(); // key -> region
+  function errorFields() {
+    flagged.clear();
+    const out = [];
+    for (const e of document.querySelectorAll(ERROR_SEL)) {
+      if (!visible(e) || (e.getAttribute('aria-invalid') !== 'true' && !txt(e)) || txt(e).length > 300) continue;
+      // The question block: up to the first ancestor that holds more than the error, stopping before one that holds
+      // other errors too (then it's a section, not one question).
+      let block = e;
+      for (let i = 0; i < 6 && block.parentElement && block.parentElement !== document.body; i++) {
+        const p = block.parentElement;
+        if ([...p.querySelectorAll(ERROR_SEL)].some(x => x !== e && !e.contains(x) && !x.contains(e) && visible(x) && txt(x) && !block.contains(x))) break;
+        block = p;
+        if (clean(txt(block)) !== clean(txt(e))) break;
+      }
+      if ([...flagged.values()].some(r => r.contains(block) || block.contains(r))) continue;
+      // Its question: a label-like element, else the first bit of text in the block that comes before the error.
+      const head = block.querySelector('label, legend, [class*="label" i], [class*="question" i], [class*="title" i]') ||
+        [...block.querySelectorAll('*')].find(x => x !== e && !x.contains(e) && !e.contains(x) && !x.children.length && txt(x) && txt(x).length < 200 &&
+          (x.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING));
+      const question = clean(head ? txt(head) : nearbyText(e));
+      if (!question || SENSITIVE.test(question)) continue;
+      const key = 'x' + (flagged.size + 1);
+      flagged.set(key, block);
+      const known = collect().find(f => block.contains(f.el));
+      out.push({ key, fid: known && known.fid, question, kind: known ? known.kind : 'text', options: known ? known.options || [] : [], error: clean(txt(e)).slice(0, 200), aiCheck: M.AI_CHECK.test(question) });
+    }
+    return { items: out };
+  }
+  async function agentAnswer({ key, answer }) {
+    const region = flagged.get(key);
+    if (!region || !region.isConnected) return { ok: false };
+    const known = collect().find(f => region.contains(f.el));
+    const before = new Set(document.querySelectorAll('*'));
+    if (known && await fillField(known, answer, []).catch(() => false) && getValue(known) && !hasError(region)) return { ok: true, how: 'pattern' };
+    return agentFill(known || null, answer, { region, question: known ? known.question : '', before });
+  }
+
   function clearField(f) {
     if (['text', 'textarea', 'date'].includes(f.kind)) setNative(f.el, '');
     else if (f.kind === 'select') { f.el.selectedIndex = 0; f.el.dispatchEvent(new Event('change', { bubbles: true })); }
@@ -840,7 +1109,8 @@
 
   let overridden = new Set(); // bank entries answered differently on this page only
 
-  async function fill({ threshold, overrides }) {
+  // agent: the panel turned the field agent on (the AI is on): a fill that doesn't take gets it (step 5).
+  async function fill({ threshold, overrides, agent = false }) {
     armed = true;
     clearHighlights();
     const entries = { ...(await getBank()) };
@@ -884,8 +1154,9 @@
       } else if (!m) status = 'unknown';
       else if (!m.entry.answer) { status = m.kind === 'exact' ? 'needs' : 'unknown'; if (status === 'unknown') m = null; }
       else {
-        const ok = await fillField(f, m.entry.answer, m.entry.hints);
-        status = !ok ? 'failed' : (m.kind === 'exact' && !m.entry.verify ? 'filled' : 'fuzzy');
+        const r = await fillOrAgent(f, m.entry.answer, m.entry.hints, agent);
+        if (r.aiCheck) { out.push({ ...base, status: 'ai_check' }); highlight(f, 'unknown'); continue; } // the panel stops (rule 6)
+        status = !r.ok ? 'failed' : (m.kind === 'exact' && !m.entry.verify ? 'filled' : 'fuzzy');
       }
       report.set(f.fid, { entryId: m && m.entry.id, kind: m ? m.kind : null, topic: m && m.topic, status, resolved: null,
         autoValue: status === 'filled' || status === 'fuzzy' ? getValue(f) : null });
@@ -922,10 +1193,17 @@
 
   // An answer from the AI: filled and logged, but never saved to the bank unless you edit it (then it's yours).
   // source: the server's ladder step (ai, ai_generic, default or eeo), kept for the application log.
-  async function fillAi({ fid, answer, searchBox, source }) {
+  async function fillAi({ fid, answer, searchBox, source, agent = false }) {
     const f = findField(fid);
     if (!f) return { ok: false };
-    const filled = searchBox && f.kind === 'combo' ? await fillSearchBox(f, answer) : await fillField(f, answer, []);
+    const before = agent ? new Set(document.querySelectorAll('*')) : null;
+    let filled = searchBox && f.kind === 'combo' ? await fillSearchBox(f, answer) : await fillField(f, answer, []);
+    // The known ways didn't take: the field agent (step 5).
+    if ((!filled || !getValue(f)) && agent && answer && !(f.kind === 'check1' && /^(no|n|false|unchecked)$/i.test(String(answer).trim()))) {
+      const r = await agentFill(f, String(answer), { before });
+      if (r.aiCheck) return { ok: false, aiCheck: r.aiCheck };
+      filled = r.ok;
+    }
     const ok = filled && !!getValue(f); // only counts if the field really holds it
     const r = report.get(fid) || {};
     report.set(fid, { ...r, status: ok ? 'ai' : r.status, aiSource: ok ? source || 'ai' : r.aiSource, entryId: ok ? null : r.entryId, kind: ok ? null : r.kind, autoValue: ok ? getValue(f) : null });
@@ -1043,6 +1321,7 @@
       blockers: blockers(), fieldCount: collect().length, resumeInput: !!findResumeInput(), coverInput: !!findCoverInput() }),
     pageText: async () => ({ title: document.title, url: location.href, text: (document.body ? document.body.innerText : '').slice(0, 30000) }),
     upload, fill, fillAi, readOptions, resolve, answer, reveal, submit,
+    errorFields: async () => errorFields(), agentAnswer,
     state: async () => state(),
     blanks: async () => blanks(),
     pageCheck: async () => pageCheck(),
