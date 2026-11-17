@@ -270,6 +270,11 @@ export function createCdpPage(transport, { files = {} } = {}) {
     },
     content: () => run('document.documentElement.outerHTML', 10000),
     screenshot: async () => null,
+    // A JPEG of the tab as base64, through the debugger (it works in a background tab too), or null.
+    captureJpeg: (ms = 8000) => Promise.race([
+      send('Page.captureScreenshot', { format: 'jpeg', quality: 60 }).then((r) => (r && r.data) || null, () => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+    ]),
     close: async () => {},
   };
 

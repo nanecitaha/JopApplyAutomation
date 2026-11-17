@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M } from '../src/answers.js';
-import { fillApplication, signInWith } from '../src/engine.js';
+import { fillApplication, signInWith, applyManuallyUrl } from '../src/engine.js';
 import { stepPage, startMock } from '../mock/mock-workday.js';
 
 const resume = join(mkdtempSync(join(tmpdir(), 'sf-')), 'Testy_Resume.pdf');
@@ -536,5 +536,53 @@ test("Workday's 'An error occurred' page is reloaded instead of ending the job",
     assert.equal(result.status, 'ready', result.reason);
     assert.equal(loads, 2);
     assert.equal(await page.evaluate(() => window.sent ?? 0), 0);
+  } finally { await page.close(); }
+});
+
+// Nov 17: Workday's Apply menu never opened (hidden Chrome window), so 14 jobs in a row clicked Apply for 6 minutes.
+test("Workday's Apply Manually address comes from the posting's address", () => {
+  const job = 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Remote-USA/Senior-Engineer_R123';
+  assert.equal(applyManuallyUrl(job), `${job}/apply/applyManually`);
+  assert.equal(applyManuallyUrl(`${job}/?source=LinkedIn`), `${job}/apply/applyManually?source=LinkedIn`);
+  assert.equal(applyManuallyUrl(`${job}/apply/applyManually`), null);
+  assert.equal(applyManuallyUrl('https://acme.wd5.myworkdayjobs.com/en-US/careers'), null);
+  assert.equal(applyManuallyUrl('https://boards.greenhouse.io/acme/jobs/123'), null);
+});
+
+test("a Workday posting opens Apply Manually directly when the Apply menu doesn't open", async () => {
+  const page = await browser.newPage();
+  const job = 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Remote-USA/Senior-Engineer_R123';
+  const seen = [];
+  try {
+    await page.route('https://acme.wd5.myworkdayjobs.com/**', (route) => {
+      const url = route.request().url();
+      seen.push(new URL(url).pathname);
+      if (url.endsWith('/apply/applyManually')) {
+        return route.fulfill({ contentType: 'text/html', body: `
+          <div data-automation-id="progressBarActiveStep"><label>step 1 of 1</label><label>Review</label></div>
+          <button type="button" onclick="window.sent=1">Submit</button>` });
+      }
+      // The posting: its Apply does nothing, like the menu that never opened.
+      return route.fulfill({ contentType: 'text/html', body: `<h2>Senior Engineer</h2><p>Remote</p>
+        <a role="button" data-automation-id="adventureButton" href="#" onclick="event.preventDefault()">Apply</a>` });
+    });
+    const result = await fillApplication(page, { url: job, bank: testBank() });
+    assert.equal(result.status, 'ready', result.reason);
+    assert.ok(seen.includes('/en-US/careers/job/Remote-USA/Senior-Engineer_R123/apply/applyManually'));
+    assert.equal(await page.evaluate(() => window.sent ?? 0), 0);
+  } finally { await page.close(); }
+});
+
+test('an Apply button that does nothing stops after two clicks, not after every page turn', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body: `<h2>Senior Engineer</h2>
+      <a role="button" href="#" onclick="event.preventDefault(); window.clicks = (window.clicks || 0) + 1">Apply</a>` }));
+    const started = Date.now();
+    const result = await fillApplication(page, { url: 'http://test.local/job', bank: testBank() });
+    assert.equal(result.status, 'needs_human');
+    assert.match(result.reason, /clicked twice/);
+    assert.equal(await page.evaluate(() => window.clicks), 2);
+    assert.ok(Date.now() - started < 90000, 'gave up quickly');
   } finally { await page.close(); }
 });

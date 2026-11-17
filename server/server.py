@@ -606,7 +606,10 @@ def batch_next():
 @app.route('/batch/stop', methods=['POST'])
 def batch_stop():
     conn = db()
-    result = store.end_batch(conn, (request.json or {}).get('runId'), 'Stopped by you.')
+    data = request.json or {}
+    # Smart Filler stops a batch itself when 3 jobs in a row end the same way; any other stop is the person's.
+    reason = 'Stopped: 3 jobs in a row ended the same way.' if data.get('why') == 'same_failure' else 'Stopped by you.'
+    result = store.end_batch(conn, data.get('runId'), reason)
     store.clean_up_stale(conn)
     store.release_abandoned(conn)
     return jsonify(result)
@@ -928,7 +931,12 @@ def smart_fill_record():
         if not mine:
             return jsonify({"ok": False, "message": "Not your application."}), 404
     fields, calls = filler_record.record_report(db(), report, events or [], application)
-    return jsonify({"ok": True, "fields": fields, "calls": calls})
+    # A stuck run's screenshot and page, for working out why later (data/smart-filler/stuck/<person>/).
+    try:
+        saved = filler_record.save_evidence(os.path.join(os.path.dirname(SMART_DIR), 'stuck'), store.uid(db()), application, data.get('evidence'))
+    except OSError:
+        saved = []
+    return jsonify({"ok": True, "fields": fields, "calls": calls, "evidence": len(saved)})
 
 
 @app.route('/smart-fill/<run_id>/stop', methods=['POST'])

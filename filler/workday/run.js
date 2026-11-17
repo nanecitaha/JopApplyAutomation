@@ -14,6 +14,22 @@ export const SIGN_IN_WAIT_MS = 10 * 60 * 1000;
 // What goes to the server's record (filler_record.py reads these event types only).
 const RECORDED = new Set(['ai.request', 'ai.response', 'repair.outcome']);
 
+// What the tab showed when a run got stuck: a screenshot and the page's HTML, kept on the server for working out why
+// (Nov 17: 14 jobs stopped on Apply and nothing showed what the page looked like). Never on a page with a password
+// box. On a form page the screenshot (and sometimes the markup) shows the person's own answers; it goes only to
+// their own server, like the rest of the record.
+async function stuckEvidence(page) {
+  try {
+    if (page.isClosed()) return null;
+    if (await page.evaluate(() => !!document.querySelector('input[type="password"]'))) return null;
+    const html = String((await page.content()) || '').slice(0, 2000000);
+    const image = page.captureJpeg ? await page.captureJpeg() : null;
+    return html || image ? { html, image } : null;
+  } catch {
+    return null;
+  }
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const cleanName = (s) => String(s || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '');
 
@@ -247,7 +263,9 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
 
     // The record of what was filled and asked, for the person (filler_fields, ai_calls).
     const report = { url, status: r.status, reason: r.reason, pages: r.pages, blockers: r.blockers };
-    const rec = await api('/smart-fill/record', { report, events: events.filter((e) => RECORDED.has(e.type)), applicationId: Number.isInteger(applicationId) ? applicationId : null })
+    const evidence = ['needs_human', 'failed'].includes(r.status) ? await stuckEvidence(page) : null;
+    const rec = await api('/smart-fill/record', { report, events: events.filter((e) => RECORDED.has(e.type)), applicationId: Number.isInteger(applicationId) ? applicationId : null,
+      ...(evidence ? { evidence } : {}) })
       .catch(() => null);
     r.recorded = !!(rec && rec.ok);
     return r;
