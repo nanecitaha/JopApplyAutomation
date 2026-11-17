@@ -1,0 +1,169 @@
+# No-stop filler: every application finishes without a person
+
+Status: **design, waiting for the owner's OK.** Nothing here is built.
+
+## Goal
+
+The filler never waits for a person on a question. Every field ends up filled, and every application ends in one of two states:
+- **submitted** (auto mode) or **ready** (manual mode), or
+- **parked** as ActionNeeded (`needs_human`), with the reason, screenshots and steps tried saved, while the queue moves on.
+
+A job is parked for only four reasons: a protected question with no profile answer, an AI-check field, a CAPTCHA or bot check, or a required field that could not be filled within its limits.
+
+## What stops today (dev at f18a971)
+
+Auto mode already submits and moves on (`filler/panel/panel.js` `applyToCurrent` → `autoBlockReason` → `autoSubmit`). A job gets parked when `autoBlockReason` finds a required field with no answer. Those fields come from:
+
+| Where | What happens | File |
+|---|---|---|
+| AI is allowed to say "unknown" | Unknown is "the last resort", and the rule is "never stretch a skill/years; answer No if it isn't in the resume" | `server/ai.py` `SYSTEM_TEMPLATE`, `ANSWER_SCHEMA` |
+| Answer not exactly one of the options | Answer thrown out as `rejected`, never retried | `server/ai.py` `check_answer` / `_pick_options` |
+| Legal/work/pay topics not in Standard answers | `needs_standard`, never asked. Topics include consent/terms/certify/signature, background/drug check, in-office/relocation | `server/ai.py` `LEGAL_TOPICS`, `WORK_TOPIC`, `PAY_TOPIC` |
+| Date pieces with no context ("Month", "Year") | `unknown` | `server/ai.py` `DATE_PART` |
+| EEO with no "decline" option | `restricted` (bank only) | `server/ai.py` `DEMOGRAPHIC`, `NEVER_AI` |
+| Workday check boxes | Ticked only from an exact bank answer; anything else `unknown` | `filler/workday/engine/engine.js` ~L661-711 |
+| AI off, or AI call fails | `unknown` | engine.js ~L716-731 |
+| Widgets that aren't input/select/textarea/`role=combobox` | Not seen at all by the general filler | `filler/content.js` `collect()` |
+| Workday: Next doesn't move on 3 times | `needs_human` | engine.js ~L1785-1791 |
+
+## Rules (agreed with the owner, 2026-11-16)
+
+### 1. Experience and skills (not protected)
+- "Do you have X experience?" → **Yes**.
+- "How many years of X?" → the **minimum the job posting states** for X, if it states one. Otherwise **the applicant's longest experience span on their resume** (worked out from the resume dates and given to the AI as a fact, not guessed).
+- Accuracy isn't checked here: the applicant explains in the interview.
+
+### 2. Protected questions (answered only from the applicant's profile)
+For now all 15 are protected, until the owner picks which to keep:
+
+| # | Question | Answer from |
+|---|---|---|
+| 1 | Legally authorized to work in [country] | profile |
+| 2 | Needs sponsorship now or in the future | profile |
+| 3 | US citizen / "US person" (export control) | profile |
+| 4 | Criminal convictions / felonies | profile |
+| 5 | Active security clearance (and level) | profile |
+| 6 | Holds a specific license (CDL, RN, PE, CPA, bar) | profile, else "No" |
+| 7 | Highest degree completed / degree in X | profile |
+| 8 | Holds a specific certification (AWS, PMP, CISSP) | profile, else "No" |
+| 9 | Worked for this company before | profile (resume work history) |
+| 10 | Related to a current employee / conflict of interest | profile |
+| 11 | Bound by a non-compete or similar | profile |
+| 12 | At least 18 years old | profile |
+| 13-15 | Gender / race / ethnicity, veteran, disability | EEO chain below |
+
+A protected question with no profile answer **parks the job** (auto mode moves on). It is never guessed.
+
+Note: 6 and 8 default to "No", which matches the "else No" column, but they conflict with rule 1 ("Yes" for experience). Protected wins: a license or certification is checked, a skill is not.
+
+### 3. EEO chain
+1. "Decline to self-identify".
+2. The closest decline wording on the form ("I don't wish to answer", "Prefer not to say"), matched by the existing `DECLINE_OPTION`.
+3. The fallback the applicant picked at account setup (for example Gender: "Woman"; race/ethnicity: their pick).
+4. Veteran and disability: **"No"** (setup shows "No" pre-selected, and the applicant can change it).
+
+### 4. No longer protected: tick or answer what's needed to get through
+- Terms, privacy, SMS, arbitration, "I certify the above is true", signatures (typed full name, today's date): **accept / tick / sign**.
+- Background check, drug test, credit check consent: **Yes**.
+- In-office, hybrid, on-site, relocation, travel, shifts, willingness: **Yes**.
+- Pay: unchanged (from Standard answers; the bracket rules in `ai.py` stay).
+- Start date: unchanged (three weeks out).
+- Date pieces with no context: the AI picks from the section and resume, else the fixed default (today's month/year).
+
+### 5. Free text
+The AI writes a short answer from **the job posting + resume + answers already given on this form** (so it stays consistent with them). Same length limits and safety checks as today (`check_answer`: no links or emails that aren't the applicant's, no markup, no claim of being written by hand).
+
+### 6. AI-check fields: hard stop
+Any field or page text that asks whether a bot/AI is filling the form, or gives instructions to an AI, **stops that application at once**: no more fields, no Next, no Submit. It is parked with reason "AI check", the text and a screenshot, and auto mode moves to the next job. The filler never answers it and never claims to be human.
+
+Detection, all three run before anything on the page is filled:
+1. Keywords: the existing `BOT_CHECK` and `INJECTION` patterns, widened (AI, bot, automated, robot, language model, LLM, ChatGPT, assistant, "if you are an AI", "humans leave this blank", "do not check this box").
+2. The AI's own judgment: the per-page sorting call has an **ai_check** category, for wording nobody has thought of.
+3. Hidden fields (display:none, off-screen, zero size, opacity 0) are never filled. A hidden field that mentions AI or bots is a hard stop.
+
+Today `BOT_CHECK` gives `human_check` and `INJECTION` gives `suspicious`. Both just leave the field blank. They become the hard stop.
+
+CAPTCHAs work as today: parked, never worked around.
+
+## The answer ladder (each step runs only if the one before failed)
+
+1. **Answer bank** (exact or fuzzy, as today).
+2. **Sorting, one AI call per page**: each field is `normal`, `protected:<n>`, `eeo`, or `ai_check`. Keywords run first, and the AI handles the rest. `ai_check` → hard stop; `protected` → profile or park; `eeo` → EEO chain.
+3. **AI answer with context**: the rules above. `unknown` is **no longer allowed** for normal fields (removed from the schema for them). Choice fields must return one of the listed options.
+4. **Option repair**: if the answer isn't exactly an option, closest match first (plain-text and word overlap). If nothing is close, one more AI call: "pick exactly one of these: [...]".
+5. **AI generic mode**: "give the most broadly acceptable answer; never refuse".
+6. **Fixed defaults by field type (no AI)**: select → "Other", a neutral option, or the first real option; yes/no → Yes (willingness/experience); text → a short generic sentence from the resume summary; textarea → the generic paragraph; number → the years rule; date → three weeks out (start) or today; required check box → tick.
+7. **Site rejects it**: read the error next to the field, give it back to step 3, at most 2 times, then use step 6.
+
+**Optional fields**: today the Workday engine leaves optional fields that aren't in the bank empty (no AI cost). That stays. Only required fields, and optional ones the bank already answers, get filled.
+
+### Learning: answers go into the answer bank automatically
+Every answer from steps 3-6 is saved to the applicant's answer bank, tagged with where it came from: `bank`, `ai`, `ai_generic`, `default`. Protected and EEO answers are never saved this way. The owner and Claude audit the `ai_generic`/`default` ones together when the owner asks. Each application also keeps a "generic answers used" list, shown on the job.
+
+## Widgets: open → read → choose → select → check, then the field agent
+
+Each field goes through: **saved recipe → known pattern → field agent → check → skip (optional) or park (required)**.
+
+### Known patterns (fast, no AI)
+For `select`, `role=combobox`/`listbox`/`option`, react-select, MUI Autocomplete, search-as-you-type, card radios, and Workday prompts (nested):
+1. Open it (click, or focus + ArrowDown; for search, type a word the AI suggested).
+2. Wait until the page is still for ~300 ms (MutationObserver), not a fixed delay.
+3. Read every option, scrolling long lists until no new ones appear.
+4. Choose with the answer ladder, from the options read.
+5. Select with **real input** (Chrome debugger connection, like `filler/workday/cdp-page.js`): keyboard first, then click.
+6. Check the field shows it; else retry the other way.
+7. Nested list → repeat; search finds nothing → a broader word, then the first letter, then empty.
+8. After each answer, scan the form again (answers can reveal new questions).
+
+`filler/content.js` `collect()` today only sees input/select/textarea/`role=combobox`. It gains: anything with an ARIA form role, plus "looks like a question" blocks (a label and something clickable) for the agent.
+
+### Field agent (for anything the patterns don't handle)
+A loop on one field: screenshot of the field's area + its accessibility tree + the question + the answer wanted → **haiku-5-5** returns one action (click element, type, key, scroll, or STOP) → done with real input → look again.
+- At most **8 actions per field**. Stops early if two screenshots in a row look the same.
+- Clicks only inside the field's area. It can't press Submit/Next, follow links or close the tab.
+- STOP if it sees anything AI-check-like (hard stop as in rule 6).
+- **"Done" is the result, not the method**: the field shows a value, its required/invalid marker (`aria-invalid`, red error text) is gone, and Next moves on.
+- When Next doesn't move on: gather every error message on the page, trace each to its field, run the agent on those.
+- When the agent succeeds, its steps are saved as a **recipe** keyed by site + field structure, and the next time it's replayed with no AI. Recipes are audited like the bank.
+
+## Limits per application
+
+| Limit | Value | When reached |
+|---|---|---|
+| Answers and sorting | 60 AI calls | remaining fields use the fixed defaults; still finishes |
+| Field agent | 40 actions, 8 per field | required unfilled field → park |
+| No progress (no field confirmed and no new page) | 90 s | park |
+| Total time | 8 min | park |
+
+Each application logs its calls and time. The caps get set from real numbers after ~50 runs.
+
+## What changes, by file
+
+- `server/ai.py`: new prompt rules (1, 4, 5); `unknown` only for protected; option repair; generic mode; fixed defaults; sorting call with `ai_check`; `BOT_CHECK`/`INJECTION` → hard stop; years fact from the resume; EEO chain; per-application call counter (60).
+- `server/server.py` / `server/store.py`: auto-save to the bank with `source`; "generic answers used" per application; recipes table; field-agent endpoint (`/ai/field-step`, image + tree → one action); the 40/8 counters.
+- `server/onboarding.py` + gateway setup: EEO fallbacks; veteran/disability default "No"; profile answers for the protected list.
+- `filler/content.js`: wider `collect()`; open→read→choose→select→check loop; hidden-field rule; AI-check hard stop; agent loop with trusted input.
+- `filler/panel/panel.js`: `autoBlockReason` parks only for the four reasons; 90 s / 8 min timers; AI check as its own reason.
+- `filler/workday/engine/engine.js` (and its `smart-filler/src` copy via `sync-engine.mjs`): check boxes from the ladder, not only exact bank; AI-off/failed → fixed defaults; agent hook before giving up on a field; AI-check hard stop.
+
+**Data**: new settings (EEO fallbacks, protected-list profile answers) and new tables/columns (bank `source`, recipes, generic answers per application) change the live DB. Per the project rules that needs the owner's go and a backup first, at go-live.
+
+## Tests (narrow, local only)
+
+- Python unit tests for the new `ai.py` rules, with the AI call mocked: unknown removed, option repair, generic mode, defaults, protected → park, EEO chain, ai_check → stop, years rule.
+- Local fake forms in `smart-filler/mock` / `filler/test-harness`, on ports 5975/5080 with test data: react-select, a nested list, a long list, a search box, card radios, an unknown custom widget (agent), a hidden honeypot, an AI-check checkbox, a field that rejects the first answer.
+- Never against the live app on 5070, the real database, or a real job site. No real Submit.
+
+## Build order
+
+1. Answer ladder on the server (biggest win: removes most stops).
+2. Protected/EEO/AI-check sorting and hard stop.
+3. Auto-save to the bank + "generic answers used".
+4. Widget loop in `content.js`.
+5. Field agent + recipes.
+6. Limits and timers.
+7. Go-live: backup, migration, restart (after the running-work check).
+
+## Open
+
+- Which of the 15 protected questions to keep (all 15 until the owner picks).
