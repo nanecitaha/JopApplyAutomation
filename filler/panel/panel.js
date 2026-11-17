@@ -923,7 +923,11 @@ async function startBatch() {
 
 async function batchLoop() {
   for (;;) {
-    if (batch.stop) { showBatchEnd(await jobApi('/batch/stop', { runId: batch.runId })); return; }
+    if (batch.stop) {
+      const why = batch.streak && batch.streak.n >= 3 ? 'same_failure' : undefined;
+      showBatchEnd(await jobApi('/batch/stop', { runId: batch.runId, why }));
+      return;
+    }
     const job = await jobApi('/batch/next', { runId: batch.runId, mode: currentMode() });
     if (job.done !== false) { showBatchEnd(job); return; }
     currentJob = job;
@@ -960,6 +964,14 @@ async function batchLoop() {
     await jobApi(`/applications/${job.applicationId}/finish`, { outcome: outcome.outcome, reason: outcome.reason, answers: batch.answers || [], resumeSource: batch.resumeSource });
     batch.answers = null;
     batch.resumeSource = null;
+    // Three jobs in a row stuck for the same reason (Nov 17: "Too many pages." 14 times while the window was hidden):
+    // the next ones would end the same way, so the batch stops and the rest stay in the queue.
+    const stuck = ['needs_human', 'failed'].includes(outcome.outcome) && outcome.reason ? outcome.reason : null;
+    batch.streak = stuck ? { reason: stuck, n: batch.streak && batch.streak.reason === stuck ? batch.streak.n + 1 : 1 } : null;
+    if (batch.streak && batch.streak.n >= 3) {
+      batch.stop = true;
+      $('resume').prepend(h('div', { class: 'blocker warn' }, `⚠ The batch stopped: 3 jobs in a row ended with "${stuck}" Check that this Chrome window is on screen and the job opens, then start the batch again.`));
+    }
     if (batch.stop) continue;
     if (outcome.reason) {
       batchMsg(`${job.company || ''}: ${outcome.reason}`);

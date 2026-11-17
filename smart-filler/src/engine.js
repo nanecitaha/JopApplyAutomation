@@ -1571,6 +1571,17 @@ function guardSubmission() {
 
 const pick = (buttons, re, auto) => buttons.find((b) => (auto && auto.test(b.auto)) || re.test(b.label));
 
+// A Workday posting's own "Apply Manually" address: <site>/job/<where>/<title>/apply/applyManually. Null for any
+// other page (not Workday, not a posting, or already in the application).
+export function applyManuallyUrl(href) {
+  let u;
+  try { u = new URL(href); } catch { return null; }
+  if (!/\.(myworkdayjobs|myworkdaysite)\.com$/i.test(u.hostname)) return null;
+  const path = u.pathname.replace(/\/+$/, '');
+  if (!/\/job\/[^/]+/.test(path) || /\/apply(\/|$)/i.test(path)) return null;
+  return `${u.origin}${path}/apply/applyManually${u.search}`;
+}
+
 // The guard is there to stop the filler's own clicks. Once the run is over the browser is the person's, so their own
 // Submit click has to work (Workday never reloads the page, so the guard would otherwise stay until a reload).
 // The filler clicks nothing after this. Dry runs (tests, probes) keep the guard.
@@ -1777,6 +1788,23 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
         if (file) ctx.resume = file;
         if (Array.isArray(made?.techStack)) ctx.techStack = made.techStack;
       }
+      // Workday: Apply only opens a menu whose "Apply Manually" is a link to <job>/apply/applyManually. That menu
+      // didn't open in a hidden or unfocused window (Nov 17: 14 jobs in a row), so the link is opened directly, once.
+      // If it doesn't bring up the form, the button is clicked as before.
+      const direct = !ctx.directApply && /^apply\b/i.test(go.label) && !GUEST.test(go.label) && applyManuallyUrl(state.url);
+      if (direct) {
+        ctx.directApply = true;
+        log('Opening "Apply Manually"');
+        if (await page.goto(direct, { waitUntil: 'domcontentloaded' }).then(() => true, () => false)) {
+          state = await settle(page, state);
+          continue;
+        }
+      }
+      // The same button clicked twice on the same page with nothing to show for it: a third click won't help.
+      const clickKey = `${state.url}|${go.label}`;
+      const clicks = (ctx.entryClicks ||= new Map()).get(clickKey) || 0;
+      if (clicks >= 2) return result('needs_human', `"${go.label}" was clicked twice and the application did not open. If the Chrome window was hidden or minimized, keep it on screen and try again.`);
+      ctx.entryClicks.set(clickKey, clicks + 1);
       log(`Opening "${go.label}"`);
       await at(page, go.id).click();
       state = await settle(page, state);
