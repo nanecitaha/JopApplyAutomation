@@ -121,8 +121,11 @@ test('the side panel fills a Workday job in the person\'s tab through chrome.deb
         set: async (v) => { Object.assign(store, v); }, remove: async (k) => { delete store[k]; },
       }, onChanged: ev() },
       // The tab starts on Chrome's new tab page, as a batch's tab can: nothing may attach to it until the job is open.
-      tabs: { query: async () => [{ id: 2, url: window.__tabUrl }], get: async (id) => ({ id, url: window.__tabUrl }), create: async () => ({ id: 3 }),
+      // Like Chrome, a tab id that isn't open (closed) is refused.
+      tabs: { query: async () => [{ id: 2, url: window.__tabUrl }], create: async () => ({ id: 3 }),
+        get: async (id) => { if (id !== 2) throw new Error(`No tab with id: ${id}.`); return { id, url: window.__tabUrl }; },
         update: async (id, { url }) => {
+          if (id !== 2) throw new Error(`No tab with id: ${id}.`);
           window.__opened = (window.__opened || []).concat(url);
           await window.__goto(url);
           window.__tabUrl = url;
@@ -167,5 +170,11 @@ test('the side panel fills a Workday job in the person\'s tab through chrome.deb
   assert.ok(seen.paths.includes('/tailor') && seen.paths.includes('/experience'));
   assert.equal(seen.records.length, 1);
   assert.match(await panel.textContent('#status').catch(() => ''), /./);
+  // A tab closed while a job opens in it: no uncaught error in the panel, just nothing back.
+  const errors = [];
+  panel.on('pageerror', (e) => errors.push(e.message));
+  assert.equal(await panel.evaluate((url) => openAndWait(99, url), jobUrl), null);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(errors, [], 'nothing uncaught');
   await ctx.close();
 });

@@ -633,6 +633,7 @@ async function jobApi(path, body) {
 }
 
 // Opens a URL in the tab and waits for it to load and render its form.
+// Resolves to the tab, or null when the tab was closed (before or while the page loaded).
 function openAndWait(id, url) {
   return new Promise(resolve => {
     let finished = false;
@@ -640,13 +641,23 @@ function openAndWait(id, url) {
       if (finished) return;
       finished = true;
       chrome.tabs.onUpdated.removeListener(onUpdate);
-      setTimeout(async () => resolve(await chrome.tabs.get(id)), 3000);
+      setTimeout(async () => resolve(await chrome.tabs.get(id).catch(() => null)), 3000);
     };
     const onUpdate = (tid, info) => { if (tid === id && info.status === 'complete') finish(); };
     chrome.tabs.onUpdated.addListener(onUpdate);
-    chrome.tabs.update(id, { url });
+    chrome.tabs.update(id, { url }).catch(() => finish());
     setTimeout(finish, 30000);
   });
+}
+
+// A batch's job, opened in the batch's tab; if that tab was closed, in a new one, which the batch then keeps using.
+async function openInBatchTab(url) {
+  let tab = await openAndWait(batch.tabId, url);
+  if (!tab) {
+    batch.tabId = (await chrome.tabs.create({ url: 'about:blank', active: true })).id;
+    tab = await openAndWait(batch.tabId, url);
+  }
+  return tab;
 }
 
 async function nextJob() {
@@ -656,7 +667,7 @@ async function nextJob() {
   openedJobUrl = r.applyUrl;
   $('jobMsg').textContent = `${r.companyAndTitle} · ${r.platform} (${r.remaining} in the queue)`;
   status('Opening the next job…');
-  await openAndWait(tab.id, r.applyUrl);
+  if (!tab || !(await openAndWait(tab.id, r.applyUrl))) { status('The tab was closed before the job opened. Press Next job again.'); return; }
   run();
 }
 
@@ -763,13 +774,23 @@ function askInPanel({ kind, text }) {
 // Fills one Workday job in this Chrome's tab. Returns { outcome, reason, submitted } like applyWithSmartFiller.
 async function applyWorkdayHere(job) {
   const say = t => (batch ? batchMsg : status)(`${job.company ? job.company + ': ' : ''}${t}`);
-  const tabId = batch ? batch.tabId : ((await chrome.tabs.query({ active: true, currentWindow: true }))[0] || {}).id;
-  if (!tabId) return { outcome: 'needs_human', reason: 'No tab to fill in.' };
   // Chrome lets no extension work on its own pages (a new tab, chrome://extensions). A batch's tab can be one of those
-  // when the batch starts, so the job is opened in it first, the way a batch opens every other job.
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab) return { outcome: 'needs_human', reason: 'The tab to fill in was closed.' };
-  if (batch || !/^https?:/i.test(tab.url || '')) await openAndWait(tabId, job.applyUrl);
+  // when the batch starts, so the job is opened in it first, the way a batch opens every other job (in a new tab if
+  // that one was closed).
+  let tabId;
+  if (batch) {
+    const opened = await openInBatchTab(job.applyUrl);
+    if (!opened) return { outcome: 'needs_human', reason: 'The job could not be opened in a tab.' };
+    tabId = opened.id;
+  } else {
+    tabId = ((await chrome.tabs.query({ active: true, currentWindow: true }))[0] || {}).id;
+    if (!tabId) return { outcome: 'needs_human', reason: 'No tab to fill in.' };
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return { outcome: 'needs_human', reason: 'The tab to fill in was closed.' };
+    if (!/^https?:/i.test(tab.url || '') && !(await openAndWait(tabId, job.applyUrl))) {
+      return { outcome: 'needs_human', reason: 'The tab was closed while the job was opening.' };
+    }
+  }
   try { await bg({ type: 'syncBank' }); } catch (e) { /* the copy in Chrome is used */ }
   const { bank, fixedResume } = await chrome.storage.local.get(['bank', 'fixedResume']);
   const stop = { stopped: false };
@@ -922,8 +943,8 @@ async function batchLoop() {
         batchMsg(`Job ${job.position} of ${job.planned}: ${job.company || ''} - ${job.title} goes to the ${adapter.name.toLowerCase()}, ${workdayWhere() === 'chrome' ? 'in this tab' : 'in its own window'}.`);
         outcome = await adapter.apply(job);
       } else {
-        const tab = await openAndWait(batch.tabId, job.applyUrl);
-        outcome = await applyToCurrent(tab);
+        const tab = await openInBatchTab(job.applyUrl);
+        outcome = tab ? await applyToCurrent(tab) : { outcome: 'needs_human', reason: 'The job could not be opened in a tab.' };
         // A frozen page can't load the next job either: carry on in a new tab, and leave that one for you to look at.
         if (outcome.stalled) batch.tabId = (await chrome.tabs.create({ url: 'about:blank', active: true })).id;
       }
