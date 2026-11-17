@@ -30,6 +30,9 @@ QUEUE_ATS = ('greenhouse', 'ashby', 'lever', 'workday')
 PLATFORM_NAMES = {'greenhouse': 'Greenhouse', 'ashby': 'Ashby', 'lever': 'Lever', 'workday': 'Workday'}
 JOB_STATUS = {'applied': 'Applied', 'needs_human': 'NeedsHuman', 'unconfirmed': 'Unconfirmed', 'skipped': 'Skipped', 'account_issue': 'AccountIssue'}
 OUTCOMES = set(JOB_STATUS) | {'closed'}
+# Answers the AI or the no-stop ladder gave (docs/no-stop-filler.md): each waits on the dashboard's review list, which
+# is the audit list. ai_generic: the second try; default: the fixed default with no AI.
+AI_SOURCES = ('ai', 'ai_generic', 'default')
 NOT_SENT_REASON = 'The site rejected the form'  # the filler's reason when Submit showed errors (panel.js autoSubmit)
 
 
@@ -566,7 +569,7 @@ def finish_application(conn, application_id, outcome, reason, answers, resume_so
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                      (uid(conn), application_id, str(a.get('question') or ''), a.get('kind'), json.dumps(a.get('options') or []),
                       str(a.get('answer') or ''), source, a.get('entryId'), int(bool(a.get('required'))), a.get('note'),
-                      'pending' if source == 'ai' else None, now()))
+                      'pending' if source in AI_SOURCES else None, now()))
     conn.commit()
     return True
 

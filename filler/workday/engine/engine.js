@@ -728,7 +728,7 @@ async function fillPage(page, state, ctx) {
       if (!a || a.status !== 'answered') { done.push({ question: field.question, status: 'unknown', reason: a ? a.reason : 'No AI answer.', required: field.required, kind: field.kind, options: field.options || [] }); continue; }
       const ok = await put(page, field, a.answer).catch(() => false);
       const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
-      done.push(none ? leftUnchosen(field.question, field, 'ai', none) : { question: field.question, answer: a.answer, source: 'ai', status: ok ? 'filled' : 'failed', required: field.required });
+      done.push(none ? leftUnchosen(field.question, field, 'ai', none) : { question: field.question, answer: a.answer, source: a.source || 'ai', status: ok ? 'filled' : 'failed', required: field.required });
     }
   } else {
     for (const field of forAi) done.push({ question: field.question, status: 'unknown', reason: ctx.ai ? '' : 'The AI is off.', required: field.required });

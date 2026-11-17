@@ -343,6 +343,24 @@ test('reviewing an AI answer writes it to the bank as a normal entry', async () 
   assert.equal(pendingAnswers(db).length, 0);
 });
 
+test('the audit: rejecting an answer the AI saved by itself takes it out of the bank; approving makes it yours', async () => {
+  const { reviewAnswer } = await import('../src/ui.js');
+  const db = await openTestDb(':memory:');
+  db.prepare(`INSERT INTO applications (id, user_id, job_url, status, started_at) VALUES (1, ?, 'u', 'applied', 'x')`).run(ADMIN);
+  const add = (id, question, source) => db.prepare(`INSERT INTO application_answers (id, user_id, application_id, question, answer, source, review, created_at) VALUES (?, ?, 1, ?, 'Yes', ?, 'pending', 'x')`).run(id, ADMIN, question, source);
+  const bank = (id, q, auto) => db.prepare('INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(ADMIN, id, q, 'Yes', JSON.stringify({ id, q, aliases: [globalThis.JAFMatch.normalize(q)], answer: 'Yes', auto }), 'x');
+  add(1, 'Willing to travel?', 'ai'); bank('auto_a', 'Willing to travel?', true);
+  add(2, 'Weekends?', 'default'); bank('auto_b', 'Weekends?', true);
+  add(3, 'Night shift?', 'ai_generic'); bank('mine', 'Night shift?', false);
+  assert.deepEqual(reviewAnswer(db, { id: 1, action: 'reject' }), { ok: true, removed: 'auto_a' });
+  reviewAnswer(db, { id: 2, action: 'approve' });
+  assert.deepEqual(reviewAnswer(db, { id: 3, action: 'reject' }), { ok: true, removed: null }); // their own entry stays
+  const rows = Object.fromEntries(db.prepare('SELECT id, data FROM answer_bank').all().map((r) => [r.id, JSON.parse(r.data)]));
+  assert.deepEqual(Object.keys(rows).sort(), ['auto_b', 'mine']);
+  assert.equal(rows.auto_b.auto, false);
+});
+
 test('Find new jobs runs the boards, every saved search, then the descriptions, as one run', async () => {
   const { findJobsCommands } = await import('../src/runner.js');
   const url = 'https://my.greenhouse.io/jobs/search?query=net';

@@ -190,6 +190,15 @@ Still as before until later steps: Workday check boxes only from an exact bank a
 
 Not done in step 2: the Workday engine's own EEO path (a saved opt-out with no opt-out option goes to its AI choice reader, not this chain), and the finder dashboard has no EEO fallback editor yet (only account setup has it).
 
+### Step 3: learning into the answer bank, not live
+- **What's saved** (`ai.learned_entries`, called by `/ai/answer` in `server/server.py`): the AI's, the second try's and the default's answers to **choice** questions (lists, radios, buttons, multi-selects, single check boxes), as new bank entries `auto_<hash of the wording>` with `auto: true`, `source` (`ai`, `ai_generic`, `default`) and `jobUrl`. The aliases use `ai.normalize_question`, a port of `filler/lib/match.js` `normalize()` (a test runs both on the same wordings).
+- **What isn't**, on purpose: free text (written for each job's posting, rule 5, so saving it would put one company's "why us" on the next form), protected and EEO questions, years questions (they follow each posting's minimum), dates and start dates, and anything naming "this company/job" or "our team/products/mission". A question the bank already has is never replaced: what the person saved always wins.
+- No database change: an entry's extra fields live in `answer_bank.data` (JSON), and the source of each answer was already a column of `application_answers`.
+- **Generic answers used, per application**: the panel and `content.js` now carry each answer's ladder step to the application log (`application_answers.source`: `ai`, `ai_generic`, `default`, `eeo`); the Workday engine passes it in its field rows. `ai`, `ai_generic` and `default` wait on the dashboard's review list (`store.AI_SOURCES`), which is the audit list. The dashboard names them "AI", "AI, generic answer", "Generic answer (no AI)", "EEO fallback".
+- **The audit** (`finder/src/ui.js` `reviewAnswer`): rejecting an answer also deletes its `auto` bank entry, so the next form asks again; approving or correcting makes the entry the person's own (`auto: false`). Entries the person made are never deleted from there.
+- The extension gets new entries the next time it syncs its bank from the server (`/bank`); until then, the same question on another form goes to the AI again.
+- Tests: `test_server.LearnedAnswers`, `Batches`, `Answers`, `SavedAiAnswers`, `JobLocationRoute`, `test_repair` (74), `finder/test/ui.test.js` review tests (2), and the smart-filler extension tests from step 2.
+
 ## Open
 
 - Which of the 15 protected questions to keep (all 15 until the owner picks).

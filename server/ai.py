@@ -527,6 +527,59 @@ def default_answer(q, years=None, today=None):
     return GENERIC_PARAGRAPH if kind == 'textarea' else GENERIC_TEXT
 
 
+# ---------- learning: AI answers go into the answer bank by themselves (docs/no-stop-filler.md, step 3) ----------
+def normalize_question(s):
+    """filler/lib/match.js normalize(), word for word: the bank matches questions by this form (its "aliases")."""
+    t = str(s or '').lower()
+    t = re.sub(r"[‘’ʼ]", "'", t)
+    t = re.sub(r'\((required|optional)\)|\*', ' ', t)
+    t = re.sub(r'\((e\.?g\.?|i\.?e\.?|such as|for example|ex\.?)[^)]*\)', ' ', t)
+    t = re.sub(r'\b(role|position|opportunity|opening|posting)\b', 'job', t)
+    t = re.sub(r'\bneed\b', 'require', t)
+    t = re.sub(r'\bunited states of america\b|\bunited states\b|\bu\.s\.a\.?|\bu\.s\.?(?=\W|$)|\busa\b', ' us ', t)
+    t = re.sub(r"[^a-z0-9#+.\s'/-]", ' ', t)
+    t = re.sub(r"(^|\s)[.'/-]+|[.'/-]+(?=\s|$)", ' ', t)
+    return re.sub(r'\s+', ' ', t).strip()
+
+
+LEARNED_SOURCES = ('ai', 'ai_generic', 'default')
+CHOICE_KINDS = ('select', 'radio', 'combo', 'buttons', 'listbox', 'checkbox', 'checkgroup', 'multiselect')
+# Answers that belong to one job: written for its posting, its minimum years, or today's date.
+JOB_BOUND = re.compile(r'start|availab|notice|today|this (company|job|role|position)|our (company|team|products?|mission|culture)|why (do you want|are you interested|us\b)', re.I)
+
+
+def learnable(q, result):
+    """Whether this AI answer is kept in the answer bank: a choice (not free text, which is written for each job), not
+    protected, not EEO, not a number of years (it follows the posting) and nothing else tied to one job."""
+    text = str(q.get('question') or '')
+    if result.get('status') != 'answered' or result.get('source') not in LEARNED_SOURCES or not str(result.get('answer') or '').strip():
+        return False
+    kind = q.get('kind')
+    if not (kind == 'check1' or (kind in CHOICE_KINDS and q.get('options'))):
+        return False
+    if stated_topics(text) or DEMOGRAPHIC.search(text) or is_private_id(text) or DATE_PART.match(text.strip()):
+        return False
+    return not (YEARS_QUESTION.search(text) or JOB_BOUND.search(text))
+
+
+def learned_entries(questions, answers, bank, job_url=None, now_ms=0):
+    """New answer-bank entries for the AI's answers worth keeping. A question the bank already has (by its normalized
+    wording) is left alone: what the person saved always wins."""
+    known = {alias for e in bank.values() for alias in (e.get('aliases') or [])}
+    out = {}
+    for q in questions:
+        result = answers.get(q.get('id')) or {}
+        alias = normalize_question(q.get('question'))
+        if not alias or alias in known or not learnable(q, result):
+            continue
+        entry_id = 'auto_' + hashlib.sha256(alias.encode('utf-8')).hexdigest()[:12]
+        out[entry_id] = {'id': entry_id, 'q': str(q.get('question'))[:600], 'aliases': [alias], 'notAliases': [], 'answer': str(result['answer']),
+                         'hints': [], 'verify': False, 'options': list(q.get('options') or [])[:100], 'uses': 0,
+                         'createdAt': now_ms, 'updatedAt': now_ms, 'source': result['source'], 'auto': True, 'jobUrl': job_url}
+        known.add(alias)
+    return list(out.values())
+
+
 SECOND_TRY = """
 
 This is a second try. The questions below came back without a usable answer. Every one must be answered now with status "answered":

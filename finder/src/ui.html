@@ -904,7 +904,8 @@ function answerEditor(a) {
     }) }, 'Save')));
 }
 
-const SOURCE_NAMES = { bank_exact: 'Bank', bank_fuzzy: 'Bank, close match', bank_topic: 'Bank, same topic', ai: 'AI', site: 'Site', manual: 'You', none: 'Blank' };
+const SOURCE_NAMES = { bank_exact: 'Bank', bank_fuzzy: 'Bank, close match', bank_topic: 'Bank, same topic', ai: 'AI', ai_generic: 'AI, generic answer',
+  default: 'Generic answer (no AI)', eeo: 'EEO fallback', site: 'Site', manual: 'You', none: 'Blank' };
 // Opens the resume that went with this application in a new tab, in Chrome's PDF viewer.
 function resumeLink(app) {
   const link = el('a', { class: 'btn-link', href: `/api/application/resume?id=${encodeURIComponent(app.id)}`, target: '_blank', rel: 'noopener',

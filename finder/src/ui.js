@@ -346,8 +346,9 @@ function saveToBank(db, row, answer, now) {
   const stamp = now.getTime();
   const existing = db.prepare('SELECT data FROM answer_bank WHERE user_id = ?').all(uidOf(db)).map((r) => JSON.parse(r.data)).find((e) => (e.aliases ?? []).includes(alias));
   if (existing && LOCKED_BANK.has(existing.id)) throw fail(403, 'Your name is locked. Ask the admin to change it.');
+  // Approving or correcting the AI's saved answer makes it the person's own: no longer "auto".
   const entry = existing
-    ? { ...existing, answer, updatedAt: stamp }
+    ? { ...existing, answer, updatedAt: stamp, auto: false }
     : { id: `reviewed_${row.id}`, q: row.question, aliases: [alias], notAliases: [], answer, hints: [], verify: false, options: JSON.parse(row.options || '[]'), uses: 0, createdAt: stamp, updatedAt: stamp };
   db.prepare(`INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, id) DO UPDATE SET q = excluded.q, answer = excluded.answer, data = excluded.data, updated_at = excluded.updated_at`)
@@ -360,7 +361,13 @@ export function reviewAnswer(db, { id, action, answer }, now = new Date()) {
   const row = answerRow(db, id);
   if (action === 'reject') {
     db.prepare("UPDATE application_answers SET review = 'rejected' WHERE user_id = ? AND id = ?").run(uidOf(db), row.id);
-    return { ok: true };
+    // The AI's answer saved to the bank by itself (an "auto" entry, docs/no-stop-filler.md step 3) goes with it, so the
+    // next form asks again. An entry the person made or approved stays.
+    const alias = globalThis.JAFMatch.normalize(row.question);
+    const auto = db.prepare('SELECT id, data FROM answer_bank WHERE user_id = ?').all(uidOf(db)).map((r) => JSON.parse(r.data))
+      .find((e) => e.auto && (e.aliases ?? []).includes(alias));
+    if (auto) db.prepare('DELETE FROM answer_bank WHERE user_id = ? AND id = ?').run(uidOf(db), auto.id);
+    return { ok: true, removed: auto ? auto.id : null };
   }
   if (!['approve', 'correct'].includes(action)) throw fail(400, 'Action must be approve, correct or reject.');
   const finalAnswer = action === 'correct' ? String(answer ?? '').trim() : row.answer;

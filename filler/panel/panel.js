@@ -297,8 +297,8 @@ async function askAi() {
     const a = r.answers[key(it)];
     if (!a) continue;
     if (a.status !== 'answered') { it.aiNote = a.reason; continue; }
-    const done = await sendFrame(it.frameId, { type: 'fillAi', fid: it.fid, answer: a.answer, searchBox: it.kind === 'combo' && !(it.options || []).length });
-    if (done && done.ok) { it.status = 'ai'; it.answer = a.answer; }
+    const done = await sendFrame(it.frameId, { type: 'fillAi', fid: it.fid, answer: a.answer, source: a.source, searchBox: it.kind === 'combo' && !(it.options || []).length });
+    if (done && done.ok) { it.status = 'ai'; it.answer = a.answer; it.aiSource = a.source || 'ai'; }
     else it.aiNote = "The AI's answer couldn't be put in this field.";
   }
 }

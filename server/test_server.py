@@ -336,6 +336,65 @@ class Batches(Base):
         rows = self.conn.execute('SELECT source, review, required FROM application_answers ORDER BY id').fetchall()
         self.assertEqual([tuple(r) for r in rows], [('bank_exact', None, 0), ('ai', 'pending', 1)])
 
+    def test_generic_and_default_answers_are_on_the_review_list_too(self):
+        add_job(self.conn, 1)
+        run = self.web.post('/batch/start', json={'count': 1}).get_json()['runId']
+        job = self.web.post('/batch/next', json={'runId': run}).get_json()
+        self.web.post(f"/applications/{job['applicationId']}/finish", json={'outcome': 'applied', 'answers': [
+            {'question': 'Shift?', 'answer': 'Day', 'source': 'ai_generic'}, {'question': 'Why?', 'answer': 'x', 'source': 'default'},
+            {'question': 'Gender', 'answer': 'Decline', 'source': 'eeo'}]})
+        rows = self.conn.execute('SELECT source, review FROM application_answers ORDER BY id').fetchall()
+        self.assertEqual([tuple(r) for r in rows], [('ai_generic', 'pending'), ('default', 'pending'), ('eeo', None)])
+
+
+class LearnedAnswers(Base):
+    """Step 3 (docs/no-stop-filler.md): the AI's choice answers go into the answer bank by themselves."""
+    QS = [{'id': '1', 'question': 'Willing to work weekends?', 'kind': 'radio', 'options': ['Yes', 'No']},
+          {'id': '2', 'question': 'Why do you want this job?', 'kind': 'textarea'},
+          {'id': '3', 'question': 'Years of Python experience', 'kind': 'select', 'options': ['0-2', '3-5', '6+']},
+          {'id': '4', 'question': 'Will you require sponsorship?', 'kind': 'radio', 'options': ['Yes', 'No']},
+          {'id': '5', 'question': 'Preferred shift (required)', 'kind': 'select', 'options': ['Day', 'Night']},
+          {'id': '6', 'question': 'I agree to the terms', 'kind': 'check1'},
+          {'id': '7', 'question': 'Earliest start date', 'kind': 'select', 'options': ['Now', 'Later']}]
+
+    def answers(self):
+        mk = lambda a, s='ai': {'status': 'answered', 'answer': a, 'reason': None, 'source': s}
+        return {'1': mk('Yes'), '2': mk('Because.'), '3': mk('6+'), '4': mk('No'), '5': mk('Day', 'default'), '6': mk('Yes', 'ai_generic'), '7': mk('Now')}
+
+    def test_only_reusable_choice_answers_are_kept(self):
+        entries = ai.learned_entries(self.QS, self.answers(), {}, 'https://job/1', 123)
+        self.assertEqual([(e['q'], e['answer'], e['source']) for e in entries],
+                         [('Willing to work weekends?', 'Yes', 'ai'), ('Preferred shift (required)', 'Day', 'default'), ('I agree to the terms', 'Yes', 'ai_generic')])
+        e = entries[0]
+        self.assertEqual((e['auto'], e['jobUrl'], e['options'], e['aliases'], e['verify']), (True, 'https://job/1', ['Yes', 'No'], ['willing to work weekends'], False))
+        self.assertTrue(e['id'].startswith('auto_'))
+        self.assertEqual(ai.learned_entries(self.QS, self.answers(), {}, None, 0)[0]['id'], e['id'])  # same question, same entry
+
+    def test_what_the_bank_already_has_is_never_replaced(self):
+        bank = {'mine': {'id': 'mine', 'q': 'Weekends?', 'aliases': ['willing to work weekends'], 'answer': 'No'}}
+        self.assertNotIn('Willing to work weekends?', [e['q'] for e in ai.learned_entries(self.QS, self.answers(), bank)])
+
+    def test_the_question_wording_matches_the_extensions(self):
+        import subprocess
+        samples = ['Are you legally authorized to work in the United States? *', 'What’s your preferred position (required)',
+                   'Do you need visa sponsorship (e.g. H-1B)?', 'C#/.NET years - 5+', "  Willing to relocate?? (U.S.A.)  "]
+        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+        script = ("const vm=require('vm'),fs=require('fs');const g={};vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{globalThis:g});"
+                  "process.stdout.write(JSON.stringify(JSON.parse(process.argv[2]).map(g.JAFMatch.normalize)))")
+        out = subprocess.run(['node', '-e', script, os.path.join(root, 'filler', 'lib', 'match.js'), json.dumps(samples)],
+                             capture_output=True, text=True, encoding='utf-8', timeout=60)
+        self.assertEqual(json.loads(out.stdout), [ai.normalize_question(s) for s in samples], out.stderr)
+
+    def test_the_answer_route_saves_them_and_the_next_form_reuses_them(self):
+        url = add_job(self.conn, 1)
+        q = [self.QS[0], self.QS[1]]
+        client = fake_client(answers_reply(('1', 'answered', 'Yes'), ('2', 'answered', 'I like the team.')))
+        with mock.patch.object(ai, 'client_factory', lambda: client), mock.patch.object(ai, 'read_resume_text', lambda _: RESUME):
+            r = self.web.post('/ai/answer', json={'url': url, 'questions': q}).get_json()
+        self.assertEqual(r['answers']['1']['answer'], 'Yes')
+        bank = store.get_bank(self.conn)
+        self.assertEqual([(e['q'], e['answer'], e['auto'], e['jobUrl']) for e in bank.values()], [('Willing to work weekends?', 'Yes', True, url)])
+        self.assertEqual(self.web.get('/bank').get_json()['entries'], bank)  # what the extension copies
 
 class LeverAndAshby(Base):
     def add(self, ats, url, apply_url, n):

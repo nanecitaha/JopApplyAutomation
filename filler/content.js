@@ -730,13 +730,14 @@
   }
 
   // An answer from the AI: filled and logged, but never saved to the bank unless you edit it (then it's yours).
-  async function fillAi({ fid, answer, searchBox }) {
+  // source: the server's ladder step (ai, ai_generic, default or eeo), kept for the application log.
+  async function fillAi({ fid, answer, searchBox, source }) {
     const f = findField(fid);
     if (!f) return { ok: false };
     const filled = searchBox && f.kind === 'combo' ? await fillSearchBox(f, answer) : await fillField(f, answer, []);
     const ok = filled && !!getValue(f); // only counts if the field really holds it
     const r = report.get(fid) || {};
-    report.set(fid, { ...r, status: ok ? 'ai' : r.status, entryId: ok ? null : r.entryId, kind: ok ? null : r.kind, autoValue: ok ? getValue(f) : null });
+    report.set(fid, { ...r, status: ok ? 'ai' : r.status, aiSource: ok ? source || 'ai' : r.aiSource, entryId: ok ? null : r.entryId, kind: ok ? null : r.kind, autoValue: ok ? getValue(f) : null });
     if (ok) highlight(f, 'ai');
     return { ok };
   }
@@ -786,7 +787,7 @@
     const same = (a, b) => String(a).replace(/[^a-z0-9]/gi, '').toLowerCase() === String(b).replace(/[^a-z0-9]/gi, '').toLowerCase();
     if (r && r.autoValue && !same(value, r.autoValue)) return 'manual'; // you changed it (a site reformatting a phone number doesn't count)
     if (!r || r.status === 'manual') return value ? 'manual' : 'none';
-    if (r.status === 'ai') return 'ai';
+    if (r.status === 'ai') return ['ai_generic', 'default', 'eeo'].includes(r.aiSource) ? r.aiSource : 'ai';
     if (r.status === 'site' || r.status === 'site-fuzzy') return 'site';
     if (r.status === 'filled' || r.status === 'fuzzy') return r.kind === 'exact' ? 'bank_exact' : r.topic ? 'bank_topic' : 'bank_fuzzy';
     return value ? 'manual' : 'none';
