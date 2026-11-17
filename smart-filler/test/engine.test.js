@@ -428,7 +428,7 @@ for (const mode of ['off', 'valid', 'missing', 'no progress']) test(`CCC-style s
   } finally { await page.close(); }
 });
 
-for (const mode of ['ready', 'stale', 'repeated wait', 'retry search']) test(`AI recovers an unfamiliar multi-select: ${mode}`, async () => {
+for (const mode of ['ready', 'stale', 'repeated wait', 'retry search', 'stop once found']) test(`AI recovers an unfamiliar multi-select: ${mode}`, async () => {
   const page = await browser.newPage();
   try {
     await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body: `
@@ -483,6 +483,8 @@ for (const mode of ['ready', 'stale', 'repeated wait', 'retry search']) test(`AI
           });
         }
         if (mode === 'retry search' && !available.length) return { action: 'search', target: searchTarget, value: 'Not a saved answer' };
+        // The wait brought East onto the list; a stop now must not throw that match away.
+        if (mode === 'stop once found' && available.length) return { action: 'stop', target: '', value: '', reason: 'done' };
         return available.length ? { action: 'click', target: available[0].id } : { action: 'wait' };
       }
       assert.deepEqual(available.map((control) => control.label), [asked.length ? 'Draft routing' : 'Candidate workspace']);
@@ -490,7 +492,7 @@ for (const mode of ['ready', 'stale', 'repeated wait', 'retry search']) test(`AI
       asked.push(available[0].label);
       return { action: 'click', target: available[0].id };
     } });
-    assert.equal(result.status, ['ready', 'retry search'].includes(mode) ? 'ready' : 'needs_human', result.reason);
+    assert.equal(result.status, ['ready', 'retry search', 'stop once found'].includes(mode) ? 'ready' : 'needs_human', result.reason);
     if (mode === 'stale') assert.match(result.reason, /changed before it could be selected/i);
     if (mode === 'repeated wait') assert.match(result.reason, /East/i);
     assert.deepEqual(asked, ['Candidate workspace', 'Draft routing', question, question]);

@@ -134,9 +134,14 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
           }
           if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for the account to be confirmed.' };
           if (answer === 'skip') return pending;
-          if (signInUrl && !answer) {
+          // Right after sign-up the tab shows "check your email": the first try (timed, or Retry now) reopens the
+          // sign-in page, so it isn't made on that page.
+          if (signInUrl) {
             const reopened = await page.goto(signInUrl).then(() => true, () => false);
-            if (!reopened) continue;
+            if (!reopened) {
+              if (answer) return pending;
+              continue;
+            }
             signInUrl = null;
           }
           say(`Trying to sign in to ${site} again…`);
@@ -183,6 +188,11 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
         if ((r.verify || VERIFY_FIRST.test(r.reason || '') || ['created', 'verification_pending'].includes(account.status)) && !triedVerify.has(site)) {
           return waitForVerification(site, account.email, account.password);
         }
+        // Waited once already and the site still wants the email link: the password is right, so the account keeps
+        // its status, and the person is told what is really missing.
+        if ((r.verify || VERIFY_FIRST.test(r.reason || '')) && triedVerify.has(site)) {
+          return { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${site} emailed to ${account.email}, then press Fill again.` };
+        }
         await saveAccount(site, { status: 'needs_human', reason: String(r.reason || 'Sign-in was refused.').slice(0, 300) });
         return byHand(`The saved password for ${site} didn't work (${r.reason || 'refused'}). Sign in yourself in this tab; Smart Filler goes on once you're in.`);
       }
@@ -205,6 +215,10 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       if (r.status === 'closed') return { ok: false, status: 'closed', reason: r.reason };
       if (r.status === 'exists') return byHand(`${site} says ${account.email} already has an account. Sign in yourself in this tab; Smart Filler goes on once you're in.`);
       if (r.status === 'verification_pending' && r.password) return waitForVerification(site, account.email, r.password, signInUrl);
+      // Made, but the password wasn't kept: only the person can sign in once the account is confirmed.
+      if (r.status === 'verification_pending') {
+        return byHand(`${site} emailed a verification link to ${account.email}. Open it, then sign in yourself in this tab; Smart Filler goes on once you're in.`);
+      }
       // The form was sent with the saved password: the page goes on, or comes back here to sign in with it.
       if (r.password || ['verified', 'created', 'not_needed'].includes(r.status)) {
         return { ok: true };

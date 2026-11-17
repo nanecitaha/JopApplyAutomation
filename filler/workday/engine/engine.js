@@ -72,6 +72,9 @@ async function fillAriaMultiselect(page, field, answer, choose, ctx) {
           const action = await ctx.repair({ kind: 'navigation', question: field.question.slice(0, 400),
             error: 'The application field is open. Wait for options, retry the saved search, or click the allowed option.',
             searchTarget: field.id, controls, history });
+          // The saved answer is already on the list (an earlier wait or search found it): anything but a click on it
+          // leaves it to be selected below, rather than dropping a match that is on screen.
+          if (choice.ok && action?.action !== 'click') break;
           if (action?.action === 'wait' || action?.action === 'search') {
             if (action.action === 'search') {
               const fresh = await look(page);
@@ -644,10 +647,22 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
             await at(page, inner.find((o) => o.label === d.label).id).click();
             selected = d.label;
           }
-          const picked = await observeUntil(() => chosenIn(page, field),
-            (value) => value.split(/\s*;\s*/).includes(selected));
+          // The chip Workday adds can read a little differently from the option clicked (a category path, other
+          // spacing): a new chip that contains the option, or that says the saved answer, is the one kept.
+          const keptAs = (value) => {
+            const parts = value.split(/\s*;\s*/).filter(Boolean);
+            if (parts.includes(selected)) return selected;
+            const added = parts.filter((x) => !had.includes(x));
+            const low = selected.toLowerCase();
+            const near = added.find((x) => x.toLowerCase().includes(low));
+            if (near) return near;
+            const said2 = added.length ? choose(added, said) : null;
+            return said2?.ok ? said2.label : null;
+          };
+          const picked = await observeUntil(() => chosenIn(page, field), (value) => !!keptAs(value));
           await closePopup(page);
-          if (picked.split(/\s*;\s*/).includes(selected)) return { picked: [selected] };
+          const kept = keptAs(picked);
+          if (kept) return { picked: [kept] };
           why = `The control did not retain "${selected}".`;
         } catch (e) {
           // After a pick was taken back out the search box can be slow to return: what was found so far stands.
@@ -1626,7 +1641,7 @@ async function recoverNavigation(page, ctx, state) {
   const history = [];
   const outcome = (status, control) => ctx.audit.navigation(state.step.name, status, control);
   const allowed = (button, signInStep) => (signInStep && emailSignIn(button))
-    || (button.disclosure && !/submit|send|agree|consent|accept|verify|delete|reset|password|sign out/i.test(button.label)
+    || (button.disclosure && !/submit|send|agree|consent|accept|verify|delete|remove|withdraw|cancel|decline|reset|password|sign out/i.test(button.label)
       && !NEXT.test(button.label));
   const buttonShape = (s) => s.buttons.map((button) => [button.label, button.disclosure]).join('|');
   const advanced = (before, after) => after.captcha || after.passwords.length > before.passwords.length
@@ -1636,6 +1651,8 @@ async function recoverNavigation(page, ctx, state) {
   for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
     if (state.captcha || aiCheckOn(state)) return { state, progressed: true };
     const buttons = state.buttons.filter((button) => !M_SENSITIVE(button.label)).slice(0, 30);
+    // Nothing to click: an AI call can't change that.
+    if (!buttons.length) break;
     const signInStep = /sign in|create account/i.test(state.step.name) || (!state.step.n && buttons.some(emailSignIn));
     const controls = buttons.map((button) => ({ id: button.id, label: button.label.slice(0, 100),
       allowed: allowed(button, signInStep) }));
