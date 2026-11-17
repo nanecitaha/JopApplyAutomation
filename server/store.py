@@ -436,6 +436,18 @@ def limit_message(conn):
     return f'AI spending reached the ${spend_limit(conn):g} limit. Raise it on the dashboard (or ask the admin) to continue.'
 
 
+def application_ai_calls(conn, job_url, purposes):
+    """This person's AI calls of these purposes for this job since its latest application began (docs/no-stop-filler.md,
+    step 6). A job with no application yet counts the last hour."""
+    if not job_url:
+        return 0
+    row = conn.execute('SELECT MAX(started_at) AS s FROM applications WHERE user_id = ? AND job_url = ?', (uid(conn), job_url)).fetchone()
+    since = (row and row['s']) or (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    marks = ','.join('?' * len(purposes))
+    return conn.execute(f'SELECT COUNT(*) FROM ai_usage WHERE user_id = ? AND job_url = ? AND purpose IN ({marks}) AND created_at >= ?',
+                        (uid(conn), job_url, *purposes, since)).fetchone()[0]
+
+
 def record_ai_usage(conn, purpose, model, input_tokens, output_tokens, cost_usd, job_url=None, kind=None,
                     cached_tokens=0, application_id=None):
     """One AI call for this person: in ai_usage, in their running totals, and in this month's billing row.

@@ -23,11 +23,12 @@ const cleanName = (s) => String(s || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '')
 // getCoverLetter() -> file or null. fallbackResume: a file to upload when no tailored one could be made.
 // transport: a CDP transport (tests); otherwise Chrome's debugger is attached to tabId.
 // stop: an object whose .stopped turns true when the person presses Stop or Skip.
+// onSubmit(): asked just before Submit; false means don't send (the panel's time limit ran out).
 // ask({ kind: 'code' | 'done' | 'password', text }): a question in the panel; resolves to { code } | { done: true } |
 // { password } | null (skipped, or no answer in time). Without it, job-site accounts aren't used.
 export async function fillWorkday({ tabId, transport = null, url, base, headers, bank = {}, getResume = null, getCoverLetter = null,
   fallbackResume = null, submit = false, applicationId = null, jobRegion = '', useAi = true, say = () => {}, stop = { stopped: false },
-  signInWait = SIGN_IN_WAIT_MS, ask = null, company = '' }) {
+  signInWait = SIGN_IN_WAIT_MS, ask = null, company = '', onSubmit = () => true }) {
   const api = async (path, body, { raw = false, timeout = 60000 } = {}) => {
     const res = await fetch(base + path, body === undefined
       ? { headers: await headers(), signal: AbortSignal.timeout(timeout) }
@@ -175,6 +176,8 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       return byHand(`Smart Filler couldn't make the account (${r.reason || r.status}). Sign in or create it yourself in this tab; Smart Filler goes on once you're in.`);
     };
     const beforeSubmit = submit && Number.isInteger(applicationId) ? async () => {
+      // Stopped, or out of time, just before Submit: not sent. Past this, the panel's clock never stops it (step 6).
+      if (stop.stopped || onSubmit() === false) return false;
       const r = await api(`/applications/${applicationId}/submitting`, {}, { timeout: 10000 }).catch(() => null);
       return !!(r && r.ok === true);
     } : null;

@@ -901,6 +901,7 @@
       if (!target) break;
       const changed = await doAction(step, target, f, region, answer);
       history.push({ action: step.action, ref: step.ref, text: step.text, key: step.key, result: changed ? 'the page changed' : 'nothing changed' });
+      if (changed) progressed();
       if (changed) steps.push({ action: step.action, where: target.where, path: target.where === 'field' ? pathIn(region, target.el) || [] : [],
         role: target.role, text: step.action === 'type' ? '{answer}' : asRecipeText(target.text, answer), key: step.key || '' });
       await sleep(250);
@@ -911,6 +912,9 @@
     }
     return { ok: agentDone(f, region, answer), used: history.length, how: 'agent' };
   }
+
+  // Tells the panel something moved (a field filled, an agent action changed the page): its 90-second clock (step 6).
+  const progressed = () => { try { chrome.runtime.sendMessage({ type: 'progress' }).catch(() => {}); } catch (e) { /* the panel may be closed */ } };
 
   // A fill that didn't take, then the agent (when the panel turned it on). aiCheck: the agent met an AI check.
   async function fillOrAgent(f, answer, hints, agent) {
@@ -1093,6 +1097,7 @@
     if (zone) { try { zone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt })); } catch (e) { /* ignore */ } }
     await sleep(1500);
     const shown = (document.body.innerText || '').includes(name.replace(/\.[^.]+$/, ''));
+    progressed();
     const parse = cover ? 'no-change' : await waitQuiet();
     return {
       ok: true,
@@ -1157,6 +1162,7 @@
         const r = await fillOrAgent(f, m.entry.answer, m.entry.hints, agent);
         if (r.aiCheck) { out.push({ ...base, status: 'ai_check' }); highlight(f, 'unknown'); continue; } // the panel stops (rule 6)
         status = !r.ok ? 'failed' : (m.kind === 'exact' && !m.entry.verify ? 'filled' : 'fuzzy');
+        if (r.ok) progressed();
       }
       report.set(f.fid, { entryId: m && m.entry.id, kind: m ? m.kind : null, topic: m && m.topic, status, resolved: null,
         autoValue: status === 'filled' || status === 'fuzzy' ? getValue(f) : null });
@@ -1205,6 +1211,7 @@
       filled = r.ok;
     }
     const ok = filled && !!getValue(f); // only counts if the field really holds it
+    if (ok) progressed();
     const r = report.get(fid) || {};
     report.set(fid, { ...r, status: ok ? 'ai' : r.status, aiSource: ok ? source || 'ai' : r.aiSource, entryId: ok ? null : r.entryId, kind: ok ? null : r.kind, autoValue: ok ? getValue(f) : null });
     if (ok) highlight(f, 'ai');

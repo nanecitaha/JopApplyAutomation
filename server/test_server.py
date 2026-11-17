@@ -393,6 +393,42 @@ class FieldAgent(Base):
         self.assertIsNone(self.web.post('/recipes/find', json={'site': 'jobs.example', 'signature': 'v1:abc'}).get_json()['recipe'])
 
 
+class ApplicationLimits(Base):
+    """Step 6 (docs/no-stop-filler.md): 60 answer calls and 40 agent actions per application."""
+    def used(self, url, purpose, n):
+        for _ in range(n):
+            store.record_ai_usage(self.conn, purpose, 'claude-haiku-5-5', 10, 10, 0.0, job_url=url, kind=purpose)
+        self.conn.commit()
+
+    def test_past_60_answer_calls_the_defaults_answer_without_the_ai(self):
+        url = add_job(self.conn, 1)
+        self.used(url, 'answers', 60)
+        client = fake_client()
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = ai.answer_questions(self.conn, [{'id': '1', 'question': 'Willing to travel?', 'kind': 'radio', 'options': ['Yes', 'No']}], RESUME, 'jd', job_url=url)
+        client.messages.create.assert_not_called()
+        self.assertEqual((r['1']['answer'], r['1']['source']), ('Yes', 'default'))
+
+    def test_the_count_starts_again_with_each_application(self):
+        url = add_job(self.conn, 1)
+        self.used(url, 'answers', 60)
+        run = self.web.post('/batch/start', json={'count': 1}).get_json()['runId']
+        self.web.post('/batch/next', json={'runId': run})  # a new application for this job starts now
+        self.assertEqual(store.application_ai_calls(self.conn, url, ('answers',)), 0)
+        self.used(url, 'answers', 2)
+        self.assertEqual(store.application_ai_calls(self.conn, url, ('answers',)), 2)
+
+    def test_past_40_agent_actions_the_agent_stops_without_the_ai(self):
+        url = add_job(self.conn, 1)
+        self.used(url, 'field_agent', 40)
+        client = fake_client()
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            step = ai.field_step(self.conn, {'question': 'Tool', 'answer': 'Saw', 'url': url, 'tree': [{'ref': 'e1', 'role': 'div', 'text': 'Pick', 'state': ''}]})
+        client.messages.create.assert_not_called()
+        self.assertEqual(step['action'], 'stop')
+        self.assertIn('40 field-agent actions', step['reason'])
+
+
 class LearnedAnswers(Base):
     """Step 3 (docs/no-stop-filler.md): the AI's choice answers go into the answer bank by themselves."""
     QS = [{'id': '1', 'question': 'Willing to work weekends?', 'kind': 'radio', 'options': ['Yes', 'No']},

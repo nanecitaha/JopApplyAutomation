@@ -219,6 +219,17 @@ Not done in step 2: the Workday engine's own EEO path (a saved opt-out with no o
 - Tests: `test_server.FieldAgent` (4) with the other server answer tests (66 in all); `smart-filler/test/filler-agent.test.js` (3: a no-role dropdown flagged after Submit is filled, saved and replayed with no AI; a known field the patterns can't fill; the AI check, the 8-action cap and the same-look stop) with the other fake-form tests (16 in all).
 - **Not tested**: the background's picture and relay and the panel's repair-after-Submit round run only inside the real extension, so they're covered by syntax checks and the content-side tests only. The first real try should be a form you watch.
 
+### Step 6: limits and timers, not live
+- **Server caps per application** (`store.application_ai_calls`: this job's AI calls since its latest application began): **60 answer calls** (`ai.ANSWER_CALLS_PER_APPLICATION`; past it, `answer_questions` uses the fixed defaults with no AI) and **40 field-agent actions** (`ai.AGENT_CALLS_PER_APPLICATION`; past it, `field_step` returns stop). The extension also counts the agent's 40 per application and 8 per field (step 5).
+- **Timers** (`filler/lib/limits.js`, used by `panel.js` `batchLoop`), **Auto mode only**: the job is parked (`needs_human`, with the reason) when nothing has moved for **90 seconds** or after **8 minutes** in all. "Moved": anything the panel says, each field the page filled and each agent action that changed it (`content.js` `progressed()` → a `progress` message), and our own server working (`alive()`: tailoring, answering). The general filler's tab is sent to `about:blank`, which ends that job's work; the Workday filler is stopped through its `stop` object.
+- **Never once Submit is pressed**: `autoSubmit` and the Workday filler's `beforeSubmit` (new `onSubmit` option in `filler/workday/run.js`) mark the job as submitting, and from then on no clock stops it; a clock that ran out just before refuses the Submit instead. Manual mode and the server's page-by-page filler (`filler: 'smart'`, which keeps its own limits) run no clock.
+- Tests: `test_server.ApplicationLimits` (3), `smart-filler/test/limits.test.js` (2). The panel's clock itself runs only in the extension.
+
+## Go-live (2026-11-16)
+- Smart Filler **3.4.0** (`filler/manifest.json`).
+- Data: **no existing table or row changes**. New: the `field_recipes` table (made by `db/schema.sql` on start), the `eeo_fallbacks` setting (its default comes from `store.DEFAULT_SETTINGS`), `auto`/`source`/`jobUrl` inside new answer-bank entries' JSON. A copy of the database is taken first anyway.
+- Steps: running-work check → database copy → fast-forward the live folder's `dev` to this branch → restart the app (`Close Job Apply.cmd`, then the "Job Apply (start)" task) and the gateway's app pool (`gateway.py` changed) → check. Then: reload the VPS Chrome's own Smart Filler from the live `filler` folder; other people download Smart Filler again.
+
 ## Open
 
 - Which of the 15 protected questions to keep (all 15 until the owner picks).

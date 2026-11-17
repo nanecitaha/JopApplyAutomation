@@ -542,6 +542,10 @@ def normalize_question(s):
     return re.sub(r'\s+', ' ', t).strip()
 
 
+# Limits per application (docs/no-stop-filler.md, step 6). The extension also counts the agent's 40 and 8 per field.
+ANSWER_CALLS_PER_APPLICATION = 60
+AGENT_CALLS_PER_APPLICATION = 40
+
 LEARNED_SOURCES = ('ai', 'ai_generic', 'default')
 CHOICE_KINDS = ('select', 'radio', 'combo', 'buttons', 'listbox', 'checkbox', 'checkgroup', 'multiselect')
 # Answers that belong to one job: written for its posting, its minimum years, or today's date.
@@ -685,6 +689,9 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
 
     system = SYSTEM_TEMPLATE.format(today=today_line(), resume=resume_text, facts=facts or '(none)', style=style or '(none)', standard=standard or '(none)')
     def ask(items, extra='', source='ai'):
+        # 60 answer calls per application (step 6): past that, what's left gets the fixed defaults, with no AI.
+        if store.application_ai_calls(conn, job_url, ('answers',)) >= ANSWER_CALLS_PER_APPLICATION:
+            raise AiReplyBad(f'This application has used its {ANSWER_CALLS_PER_APPLICATION} AI answer calls.')
         user = f'<job_posting>\n{jd}\n</job_posting>\n\n<questions>\n{json.dumps(items, ensure_ascii=False)}\n</questions>'
         raw = call_model(conn, 'answers', system + extra, user, 8000, 'medium', schema=ANSWER_SCHEMA, job_url=job_url)
         try:
@@ -878,6 +885,10 @@ def field_step(conn, packet):
     seen_text = question + ' ' + ' '.join(e['text'] for e in tree)
     if AI_CHECK.search(seen_text) or INJECTION.search(seen_text) or BOT_CHECK.search(seen_text):
         return {'action': 'ai_check', 'ref': '', 'text': '', 'key': '', 'reason': f'AI check: "{question[:160]}"'}
+    job_url = store.find_job(conn, packet.get('url') or '')
+    job_url = job_url['url'] if job_url else None
+    if store.application_ai_calls(conn, job_url, ('field_agent',)) >= AGENT_CALLS_PER_APPLICATION:
+        return {'action': 'stop', 'ref': '', 'text': '', 'key': '', 'reason': f'This application has used its {AGENT_CALLS_PER_APPLICATION} field-agent actions.'}
     data = {'question': question, 'answer': answer, 'kind': str(packet.get('kind') or '')[:20], 'elements': tree, 'tried': history}
     content = [{'type': 'text', 'text': '<field>\n' + json.dumps(data, ensure_ascii=False) + '\n</field>'}]
     image = str(packet.get('image') or '')
@@ -885,7 +896,7 @@ def field_step(conn, packet):
         media, b64 = image[5:].split(';base64,', 1) if ';base64,' in image else ('', '')
         if media in ('image/png', 'image/jpeg') and b64:
             content.insert(0, {'type': 'image', 'source': {'type': 'base64', 'media_type': media, 'data': b64}})
-    raw = call_model(conn, 'field_agent', FIELD_STEP_SYSTEM, content, 400, 'low', schema=FIELD_STEP_SCHEMA, job_url=packet.get('url') or None)
+    raw = call_model(conn, 'field_agent', FIELD_STEP_SYSTEM, content, 400, 'low', schema=FIELD_STEP_SCHEMA, job_url=job_url or packet.get('url') or None)
     try:
         step = json.loads(raw)
     except (ValueError, TypeError) as e:

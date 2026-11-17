@@ -19,7 +19,18 @@ function h(tag, attrs = {}, ...kids) {
   return e;
 }
 const bg = msg => chrome.runtime.sendMessage(msg).then(r => { if (r && r.error) throw new Error(r.error); return r; });
-const status = t => { $('status').textContent = t; };
+// Time limits for the application being filled (lib/limits.js, docs/no-stop-filler.md step 6). Anything the panel
+// says counts as movement.
+let jobWatch = null;
+const moved = () => { if (jobWatch) jobWatch.last = Date.now(); };
+// The page reports each field it filled and each agent action that changed it (content.js progressed()).
+chrome.runtime.onMessage.addListener(msg => { if (msg && msg.type === 'progress') moved(); return false; });
+// Our own server working (tailoring a resume, answering) isn't a stuck page: it counts as movement while it lasts.
+async function alive(promise) {
+  const beat = setInterval(moved, 10000);
+  try { return await promise; } finally { clearInterval(beat); moved(); }
+}
+const status = t => { moved(); $('status').textContent = t; };
 
 // How long a page has to answer one message. A page that never answers (a frozen frame, a script stuck in a loop) must
 // not hold a batch forever: the message counts as unanswered and is recorded in `stalled`.
@@ -79,8 +90,8 @@ async function getResume(jd, techStack, page, stackError) {
   const timer = setTimeout(() => ctrl.abort(), settings.tailorTimeout * 1000);
   let res;
   try {
-    res = await fetch(base + '/tailor', { method: 'POST', headers: serverHeaders({ 'Content-Type': 'application/json' }), signal: ctrl.signal,
-      body: JSON.stringify({ jd, techStack, stackError, jobUrl: (currentJob && currentJob.jobUrl) || page.url, pageTitle: page.title, copyPath: !!settings.displayResumePath }) });
+    res = await alive(fetch(base + '/tailor', { method: 'POST', headers: serverHeaders({ 'Content-Type': 'application/json' }), signal: ctrl.signal,
+      body: JSON.stringify({ jd, techStack, stackError, jobUrl: (currentJob && currentJob.jobUrl) || page.url, pageTitle: page.title, copyPath: !!settings.displayResumePath }) }));
   } catch (e) {
     throw new Error(e.name === 'AbortError' ? `Tailor API timed out after ${settings.tailorTimeout}s.` : `Tailor API not reachable at ${base}. Is it running?`);
   } finally { clearTimeout(timer); }
@@ -606,7 +617,7 @@ async function jobApi(path, body) {
   const base = settings.tailorUrl.replace(/\/+$/, '');
   let res;
   try {
-    res = await fetch(base + path, body ? { method: 'POST', headers: serverHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) } : { headers: serverHeaders() });
+    res = await alive(fetch(base + path, body ? { method: 'POST', headers: serverHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) } : { headers: serverHeaders() }));
   } catch (e) {
     return { message: `Server not reachable at ${base}. Is it running?` };
   }
@@ -756,7 +767,8 @@ async function applyWorkdayHere(job) {
   const stop = { stopped: false };
   manualChoice = null;
   if (batch) $('batchManual').hidden = false;
-  const watch = setInterval(() => { if (batch && (batch.stop || manualChoice)) stop.stopped = true; }, 300);
+  // Out of time (step 6) stops it too, but never once it's pressing Submit (onSubmit).
+  const watch = setInterval(() => { if (batch && (batch.stop || manualChoice)) stop.stopped = true; if (jobWatch && jobWatch.stop.stopped) stop.stopped = true; }, 300);
   try {
     const W = await workdayFiller();
     say('Filling this Workday application in this tab. Keep this panel open. Chrome shows "Smart Filler started debugging this browser" while it fills.');
@@ -767,7 +779,8 @@ async function applyWorkdayHere(job) {
         getResume: settings.resumeMode === 'tailor' ? (jd, techStack, page, stackError) => getResume(jd, techStack, page, stackError) : null,
         getCoverLetter: coverLetterFile, fallbackResume: settings.resumeMode === 'off' ? null : fixedResume || null,
         submit: !!(batch && currentMode() === 'auto' && job.applicationId), applicationId: Number.isInteger(job.applicationId) ? job.applicationId : null,
-        jobRegion: job.region === 'us' ? 'us' : '', useAi: !!settings.useAi, say, stop, ask: askInPanel, company: job.company || '' });
+        jobRegion: job.region === 'us' ? 'us' : '', useAi: !!settings.useAi, say, stop, ask: askInPanel, company: job.company || '',
+        onSubmit: () => { if (jobWatch && jobWatch.reason) return false; if (jobWatch) jobWatch.submitting = true; return true; } });
     } catch (e) {
       return { outcome: 'needs_human', reason: `Smart Filler couldn't fill this tab: ${e.message}` };
     }
@@ -842,7 +855,7 @@ let batch = null;
 let manualChoice = null; // set by the Applied, Needs me later and Skip buttons
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const currentMode = () => document.querySelector('input[name="mode"]:checked').value;
-const batchMsg = t => { $('batchMsg').textContent = t; };
+const batchMsg = t => { moved(); $('batchMsg').textContent = t; };
 
 function setBatchButtons(running) {
   $('batchStart').disabled = running;
@@ -885,15 +898,32 @@ async function batchLoop() {
     batchMsg(`${batch.notice ? batch.notice + ' ' : ''}Job ${job.position} of ${job.planned}: ${job.company || ''} - ${job.title} (${job.platform})`);
     const adapter = job.filler === 'smart' ? ADAPTERS[0] : adapterFor(job.applyUrl);
     let outcome;
-    if (adapter) {
-      batchMsg(`Job ${job.position} of ${job.planned}: ${job.company || ''} - ${job.title} goes to the ${adapter.name.toLowerCase()}, ${workdayWhere() === 'chrome' ? 'in this tab' : 'in its own window'}.`);
-      outcome = await adapter.apply(job);
-    } else {
-      const tab = await openAndWait(batch.tabId, job.applyUrl);
-      outcome = await applyToCurrent(tab);
-      // A frozen page can't load the next job either: carry on in a new tab, and leave that one for you to look at.
-      if (outcome.stalled) batch.tabId = (await chrome.tabs.create({ url: 'about:blank', active: true })).id;
+    // Auto mode only: 90 seconds with nothing moving, or 8 minutes in all, parks the job before Submit (step 6).
+    // Manual mode waits for you, so no clock runs. The job's own work ends with its page: the next job opens there.
+    // The page-by-page filler on the server (job.filler 'smart') keeps its own limits: it can't be stopped mid-Submit from here.
+    jobWatch = currentMode() === 'auto' && job.filler !== 'smart' ? JAFLimits.newWatch() : null;
+    const ticker = jobWatch && setInterval(() => {
+      const why = JAFLimits.tripReason(jobWatch);
+      if (!why) return;
+      jobWatch.reason = why;
+      jobWatch.stop.stopped = true;
+      if (!adapter) chrome.tabs.update(batch.tabId, { url: 'about:blank' }).catch(() => {});
+    }, 1000);
+    try {
+      if (adapter) {
+        batchMsg(`Job ${job.position} of ${job.planned}: ${job.company || ''} - ${job.title} goes to the ${adapter.name.toLowerCase()}, ${workdayWhere() === 'chrome' ? 'in this tab' : 'in its own window'}.`);
+        outcome = await adapter.apply(job);
+      } else {
+        const tab = await openAndWait(batch.tabId, job.applyUrl);
+        outcome = await applyToCurrent(tab);
+        // A frozen page can't load the next job either: carry on in a new tab, and leave that one for you to look at.
+        if (outcome.stalled) batch.tabId = (await chrome.tabs.create({ url: 'about:blank', active: true })).id;
+      }
+    } finally {
+      clearInterval(ticker);
     }
+    if (jobWatch && jobWatch.reason && !outcome.submitted) outcome = { outcome: 'needs_human', reason: jobWatch.reason };
+    jobWatch = null;
     if (outcome.outcome === 'stopped') continue; // never sent: stopping the batch puts it back in the queue
     await jobApi(`/applications/${job.applicationId}/finish`, { outcome: outcome.outcome, reason: outcome.reason, answers: batch.answers || [], resumeSource: batch.resumeSource });
     batch.answers = null;
@@ -943,6 +973,7 @@ async function applyToCurrent(tab) {
     batch.answers = await formState();
   }
   if (batch.stop) return { outcome: 'stopped' };
+  if (jobWatch && jobWatch.reason) return { outcome: 'needs_human', reason: jobWatch.reason }; // out of time (step 6)
   const reason = await autoBlockReason(result);
   if (reason) return { outcome: 'needs_human', reason };
   return autoSubmit();
@@ -998,6 +1029,9 @@ async function autoSubmit(again = false) {
   if (!target) return { outcome: 'needs_human', reason: 'No Submit button on this page. It may have more steps.' };
   const wasConfirmed = anyConfirmed(before);
   const startUrl = (await chrome.tabs.get(batch.tabId)).url;
+  // From here on the clock never stops it: the application may be sent (step 6).
+  if (jobWatch && jobWatch.reason) return { outcome: 'needs_human', reason: jobWatch.reason };
+  if (jobWatch) jobWatch.submitting = true;
   await jobApi(`/applications/${currentJob.applicationId}/submitting`, {});
   status('Submitting…');
   const sent = await sendFrame(target.frameId, { type: 'submit' });
