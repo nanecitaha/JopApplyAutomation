@@ -146,13 +146,23 @@ function bindSearch(root) { root.querySelectorAll('[data-uxi-widget-type=selecti
   const pop = $('[data-automation-id=activeListContainer][data-for="' + inp.id + '"]');
   const chosen = inp.closest('[data-automation-id=multiSelectContainer]').querySelector('[data-automation-id=selectedItemList]');
   const found = (o) => { const t = o.textContent.toLowerCase(), v = inp.value.toLowerCase(); return !v || t.includes(v) || (inp.dataset.loose && t.includes(v.split(' ')[0])); };
-  const filter = () => pop.querySelectorAll('[role=option]').forEach((o) => o.style.display = found(o) ? '' : 'none');
+  const filter = () => {
+    const options = pop.querySelectorAll('[role=option]');
+    if (inp.id === 'skills' && inp.value === 'React') {
+      options.forEach((o) => o.style.display = o.textContent === 'JavaScript' ? '' : 'none');
+      setTimeout(() => {
+        if (inp.value === 'React') options.forEach((o) => o.style.display = found(o) ? '' : 'none');
+      }, 1400);
+    } else {
+      options.forEach((o) => o.style.display = found(o) ? '' : 'none');
+    }
+  };
   inp.onclick = () => { pop.classList.remove('hidden'); filter(); };
   inp.oninput = () => { pop.classList.remove('hidden'); filter(); };
   inp.onkeydown = (e) => { if (e.key === 'Enter') { pop.classList.remove('hidden'); filter();
     const shown = [...pop.querySelectorAll('[role=option]')].filter((o) => o.style.display !== 'none');
     // Like Workday's Skills: Enter takes the top (highlighted) result, right or wrong.
-    if (inp.dataset.multi && shown.length) pick(shown[0]);
+    if (inp.dataset.multi && shown.length && !(inp.id === 'skills' && inp.value === 'React')) pick(shown[0]);
     // Like Workday's Field of Study: Enter takes the only result by itself.
     if (inp.dataset.loose && shown.length === 1) pick(shown[0]); } };
   // A category (Workday's promptParentNode) swaps the list for its own entries.
@@ -270,7 +280,16 @@ export function startMock() {
     if (url.pathname === '/job-account') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/signin">Apply Manually'));
     if (url.pathname === '/signin') return res.end(SIGNIN);
     if (url.pathname === '/job-wdaccount') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/wdaccount">Apply Manually'));
+    if (url.pathname === '/job-wdaccount-email') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/wdaccount-email">Apply Manually'));
     if (url.pathname === '/wdaccount') return res.end(WD_ACCOUNT);
+    if (url.pathname === '/verify-test-account') {
+      log.verified = true;
+      return res.end('<p>Account verified</p>');
+    }
+    if (url.pathname === '/wdaccount-email') return res.end(WD_ACCOUNT
+      .replace("then(()=>location.href='/step/0')", "then(()=>location.href='/check-test-email')")
+      .replace("location.search.includes('unverified')", String(!log.verified)));
+    if (url.pathname === '/check-test-email') return res.end('<p>Check your email to verify your account.</p>');
     if (url.pathname === '/closed') return res.end(CLOSED);
     // Workday's error page the first time a step loads, the real step after a refresh.
     if (url.pathname === '/oops-step') {

@@ -24,7 +24,7 @@ const cleanName = (s) => String(s || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '')
 // transport: a CDP transport (tests); otherwise Chrome's debugger is attached to tabId.
 // stop: an object whose .stopped turns true when the person presses Stop or Skip.
 // onSubmit(): asked just before Submit; false means don't send (the panel's time limit ran out).
-// ask({ kind: 'code' | 'done' | 'password', text }): a question in the panel; resolves to { code } | { done: true } |
+// ask({ kind: 'code' | 'done' | 'password', text, confirmLabel?, signal? }): a question in the panel; resolves to { code } | { done: true } |
 // { password } | null (skipped, or no answer in time). Without it, job-site accounts aren't used.
 export async function fillWorkday({ tabId, transport = null, url, base, headers, bank = {}, getResume = null, getCoverLetter = null,
   fallbackResume = null, submit = false, applicationId = null, jobRegion = '', useAi = true, say = () => {}, stop = { stopped: false },
@@ -115,6 +115,49 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
     const triedCreate = new Set();
     const profile = { firstName: String(bank.first_name?.answer || ''), lastName: String(bank.last_name?.answer || ''), phone: String(bank.phone?.answer || '') };
 
+    const waitForVerification = async (site, email, password, signInUrl = null) => {
+      triedVerify.add(site);
+      const signInOrigin = new URL(signInUrl || page.url()).origin;
+      let answer = null;
+      const prompt = new AbortController();
+      ask({ kind: 'done', signal: prompt.signal, confirmLabel: 'Retry now',
+        text: `Open the verification link ${site} emailed to ${email}. Smart Filler will retry sign-in automatically.` })
+        .then((a) => { answer = a?.done ? 'done' : 'skip'; }, () => { answer = 'skip'; });
+      const end = Date.now() + signInWait;
+      const pending = { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${site} emailed to ${email}, then press Fill again.` };
+      try {
+        while (Date.now() < end) {
+          const retryAt = Math.min(end, Date.now() + 20000);
+          while (!answer && Date.now() < retryAt) {
+            if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for the account to be confirmed.' };
+            await sleep(Math.min(2000, retryAt - Date.now()));
+          }
+          if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for the account to be confirmed.' };
+          if (answer === 'skip') return pending;
+          if (signInUrl && !answer) {
+            const reopened = await page.goto(signInUrl).then(() => true, () => false);
+            if (!reopened) continue;
+            signInUrl = null;
+          }
+          say(`Trying to sign in to ${site} again…`);
+          const again = await signInAgain(page, email, password, audit, signInOrigin).catch((e) => ({ ok: false, reason: e.message }));
+          if (again.ok) {
+            await saveAccount(site, { status: 'verified', reason: 'Signed in after the account was confirmed.' });
+            say('Signed in: filling…');
+            return { ok: true };
+          }
+          if (answer === 'done' || !(again.verify || VERIFY_FIRST.test(again.reason || ''))) {
+            const reopened = await page.goto(url).then(() => true, () => false);
+            if (!reopened) return { ok: false, status: 'needs_human', reason: 'Could not reopen the application after account verification.' };
+            return { resume: true };
+          }
+        }
+        return pending;
+      } finally {
+        prompt.abort();
+      }
+    };
+
     const signIn = async (_page, state) => {
       const site = siteOf();
       const account = ask && site ? await accountOf(site) : null;
@@ -138,25 +181,7 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
         // Not confirmed yet: they open the link in the site's email (any tab, any device). Pressing Done isn't needed:
         // every 20 seconds the sign-in is tried again on this form, and the first one that works goes on.
         if ((r.verify || VERIFY_FIRST.test(r.reason || '') || ['created', 'verification_pending'].includes(account.status)) && !triedVerify.has(site)) {
-          triedVerify.add(site);
-          let answer = null;
-          ask({ kind: 'done', text: `${site} wants the account confirmed first. Open the link in the email it sent to ${account.email}. Smart Filler signs in by itself once it's confirmed (or press Done).` })
-            .then((a) => { answer = a?.done ? 'done' : 'skip'; }, () => { answer = 'skip'; });
-          const end = Date.now() + signInWait;
-          while (Date.now() < end) {
-            for (let i = 0; i < 10 && !answer; i++) {
-              if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for the account to be confirmed.' };
-              await sleep(2000);
-            }
-            if (answer === 'skip') return { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${site} emailed to ${account.email}, then press Fill again.` };
-            say(`Trying to sign in to ${site} again…`);
-            const again = await signInAgain(page, account.email, account.password, audit).catch((e) => ({ ok: false, reason: e.message }));
-            if (again.ok) { await saveAccount(site, { status: 'verified', reason: 'Signed in after the account was confirmed.' }); say('Signed in: filling…'); return { ok: true }; }
-            // Not on the sign-in form any more (the page moved on, or Done was pressed): open the job again, and its
-            // sign-in page comes back here with the account confirmed.
-            if (answer === 'done' || !(again.verify || VERIFY_FIRST.test(again.reason || ''))) { await page.goto(url).catch(() => {}); return { ok: true }; }
-          }
-          return { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${site} emailed to ${account.email}, then press Fill again.` };
+          return waitForVerification(site, account.email, account.password);
         }
         await saveAccount(site, { status: 'needs_human', reason: String(r.reason || 'Sign-in was refused.').slice(0, 300) });
         return byHand(`The saved password for ${site} didn't work (${r.reason || 'refused'}). Sign in yourself in this tab; Smart Filler goes on once you're in.`);
@@ -167,25 +192,21 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       }
       triedCreate.add(site);
       say(`No account on ${site} yet: making one with ${account.email}…`);
-      let confirmed = false;
-      // The site emailed a code or a link: the person reads their own email.
-      const readEmail = async ({ want }) => {
-        const a = await ask(want === 'code'
-          ? { kind: 'code', text: `${site} emailed a code to ${account.email}. Type it here.` }
-          : { kind: 'done', text: `${site} emailed a link to ${account.email}. Open it, then press Done.` });
+      const readEmail = async () => {
+        const a = await ask({ kind: 'code', text: `${site} emailed a code to ${account.email}. Type it here.` });
         if (a?.code) return { code: String(a.code).trim(), subject: 'the email you read' };
-        confirmed = !!a?.done;
         return null;
       };
-      const r = await createAccount(page, { url: page.url(), stay: true, email: account.email, profile, acceptTerms: true,
+      const signInUrl = page.url();
+      const r = await createAccount(page, { url: signInUrl, stay: true, email: account.email, profile, acceptTerms: true, deferVerificationLink: true,
         repair: ai ? (field) => ai.repair(field) : null, readEmail, log: say }).catch((e) => ({ status: 'failed', reason: e.message, password: null }));
       await saveAccount(site, { password: r.password || undefined, status: r.status, reason: String(r.reason || '').slice(0, 300), signupUrl: page.url() });
       say(`Account: ${r.status}. ${r.reason || ''}`);
       if (r.status === 'closed') return { ok: false, status: 'closed', reason: r.reason };
       if (r.status === 'exists') return byHand(`${site} says ${account.email} already has an account. Sign in yourself in this tab; Smart Filler goes on once you're in.`);
+      if (r.status === 'verification_pending' && r.password) return waitForVerification(site, account.email, r.password, signInUrl);
       // The form was sent with the saved password: the page goes on, or comes back here to sign in with it.
       if (r.password || ['verified', 'created', 'not_needed'].includes(r.status)) {
-        if (confirmed) await page.goto(url).catch(() => {});
         return { ok: true };
       }
       return byHand(`Smart Filler couldn't make the account (${r.reason || r.status}). Sign in or create it yourself in this tab; Smart Filler goes on once you're in.`);

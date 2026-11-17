@@ -155,7 +155,7 @@ function rulesOf(state, extra = {}) {
   return { ...readRules(`${state.body} ${state.alerts}`, { minLength, maxLength: Number.isFinite(maxLength) ? maxLength : 0 }), ...extra };
 }
 
-export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, log = () => {}, stay = false, repair = null, recordDir = null }) {
+export async function createAccount(page, { url, email, password: given = null, profile = {}, acceptTerms = false, readEmail = null, deferVerificationLink = false, log = () => {}, stay = false, repair = null, recordDir = null }) {
   const since = new Date();
   // stay: the page is already on the sign-up step (the filler got there), so don't load it again.
   if (!stay) await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -214,7 +214,7 @@ export async function createAccount(page, { url, email, password: given = null, 
     log(`The site refused the password (${state.alerts.slice(0, 80)}). Trying another.`);
     password = generatePassword(rules);
   }
-  const result = await finish(page, state, { since, readEmail, log });
+  const result = await finish(page, state, { since, readEmail, deferVerificationLink, log });
   if (rec) {
     await rec.stage('end', await look(page));
     rec.note('result', { status: result.status, reason: result.reason });
@@ -232,12 +232,13 @@ export async function createAccount(page, { url, email, password: given = null, 
 }
 
 // After the sign-up click: read what the site says and finish an email step if there is one.
-async function finish(page, state, { since, readEmail, log }) {
+async function finish(page, state, { since, readEmail, deferVerificationLink, log }) {
   if (state.captcha) return { status: 'needs_human', reason: 'CAPTCHA after creating the account.' };
   const said = `${state.alerts} ${state.body}`;
   if (EXISTS.test(state.alerts)) return { status: 'exists', reason: 'The site says this email already has an account.' };
   const codeBox = state.inputs.find(isCode);
   if (codeBox || CHECK_EMAIL.test(said)) {
+    if (!codeBox && deferVerificationLink) return { status: 'verification_pending', reason: 'The site asked you to verify the account by email.' };
     if (!readEmail) return { status: 'needs_human', reason: 'The site sent a verification email, and Gmail isn\'t set up.' };
     log('Waiting for the verification email…');
     const mail = await readEmail({ since, hostHint: new URL(state.url).hostname, want: codeBox ? 'code' : 'any' });

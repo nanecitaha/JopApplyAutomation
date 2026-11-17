@@ -739,7 +739,7 @@ async function waitForSubmit(tabId) {
 // { code } | { done: true } | { password } | null (Skip, a newer question, or 10 minutes without an answer).
 // What is typed goes only to the filler, never into the page's history or the panel's own storage.
 let askOpen = null;
-function askInPanel({ kind, text }) {
+function askInPanel({ kind, text, signal, confirmLabel }) {
   if (askOpen) askOpen(null);
   return new Promise(resolve => {
     const box = $('askBox'), input = $('askInput');
@@ -747,18 +747,21 @@ function askInPanel({ kind, text }) {
       if (askOpen !== finish) return;
       askOpen = null;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
       box.hidden = true;
       input.value = '';
       resolve(value);
     };
     const finish = done;
+    const cancel = () => done(null);
     askOpen = finish;
     const timer = setTimeout(() => done(null), 10 * 60 * 1000);
+    signal?.addEventListener('abort', cancel, { once: true });
     $('askText').textContent = text;
     input.hidden = kind === 'done';
     input.type = kind === 'password' ? 'password' : 'text';
     input.placeholder = kind === 'code' ? 'Code from the email' : kind === 'password' ? 'Your password on this site' : '';
-    $('askOk').textContent = kind === 'done' ? 'Done' : kind === 'password' ? 'Save it' : 'Use this code';
+    $('askOk').textContent = confirmLabel ?? (kind === 'done' ? 'Done' : kind === 'password' ? 'Save it' : 'Use this code');
     $('askOk').onclick = () => {
       const value = input.value.trim();
       if (kind === 'done') return done({ done: true });

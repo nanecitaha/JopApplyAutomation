@@ -181,6 +181,15 @@ test('an account Workday wants verified first is reported as such, not as a fail
   assert.equal(log.signins.length, 0);
 });
 
+test('an account verification redirect resumes the application flow', async () => {
+  const { r, log } = await run('/wdaccount?unverified=1', { signIn: async (page) => {
+    await page.goto(new URL('/job', page.url()).href);
+    return { resume: true };
+  } });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.signins.length, 0);
+});
+
 test("Workday's 'Something went wrong, please refresh' page is reloaded, then filled", async () => {
   const { r, log } = await run('/oops-step');
   assert.equal(r.status, 'ready', r.reason + JSON.stringify(r.pages.flatMap(p => p.fields).filter(f => f.status === 'failed')));
@@ -392,7 +401,7 @@ for (const mode of ['off', 'valid', 'missing', 'no progress']) test(`CCC-style s
       <h2>Sign In</h2>
       <button onclick="window.provider = 'apple'">Sign in with Apple</button>
       <button onclick="window.provider = 'google'">Sign in with Google</button>
-      <button onclick="window.provider = 'email'; ${mode === 'no progress' ? '' : "document.querySelector('form').hidden = false"}">Sign in with email</button>
+      <button onclick="window.provider = 'email'; ${mode === 'no progress' ? '' : "setTimeout(() => document.querySelector('form').hidden = false, 1200)"}">Sign in with email</button>
       <form hidden><label>Email<input type="email"></label><label>Password<input type="password"></label>
         <button type="button">Sign In</button></form>` }));
     let signInCalls = 0;
@@ -416,6 +425,76 @@ for (const mode of ['off', 'valid', 'missing', 'no progress']) test(`CCC-style s
     assert.equal(signInCalls, mode === 'valid' ? 1 : 0);
     assert.equal(asked, { off: 0, valid: 1, missing: 1, 'no progress': 2 }[mode]);
     assert.equal(await page.evaluate(() => window.provider ?? null), ['valid', 'no progress'].includes(mode) ? 'email' : null);
+  } finally { await page.close(); }
+});
+
+for (const mode of ['ready', 'stale', 'repeated wait', 'retry search']) test(`AI recovers an unfamiliar multi-select: ${mode}`, async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('http://test.local/**', (route) => route.fulfill({ contentType: 'text/html', body: `
+      <div data-automation-id="progressBarActiveStep"><label>step 1 of 2</label><label>Candidate workspace</label></div>
+      <button type="button" aria-expanded="false" aria-controls="outer" onclick="this.setAttribute('aria-expanded','true'); outer.hidden=false">Candidate workspace</button>
+      <div id="outer" hidden>
+        <button type="button" aria-expanded="false" aria-controls="inner" onclick="this.setAttribute('aria-expanded','true'); inner.hidden=false">Draft routing</button>
+        <div id="inner" hidden>
+          <label for="regions">Eligible regions</label>
+          <input id="regions" role="combobox" aria-controls="choices" required oninput="searchRegions(this.value)" onclick="choices.hidden=false">
+          <button onclick="advance(this)">Next</button>
+        </div>
+      </div>
+      <div id="choices" role="listbox" aria-multiselectable="true" hidden>
+        <div role="option" aria-selected="false" onclick="this.setAttribute('aria-selected','true')">West</div>
+        <div role="option" aria-selected="false" onclick="this.setAttribute('aria-selected','true')">East</div>
+        <div role="option">Stale result</div>
+      </div>
+      <button id="submitControl" type="submit" hidden onclick="window.unexpected=true">Submit</button>
+      <button type="submit" onclick="window.unexpected=true">Send now</button>
+      <script>
+        let eastSearches = 0;
+        function searchRegions(value) {
+          if (value === 'East') eastSearches++;
+          const options = [...choices.children];
+          options.forEach(option => option.hidden = option.textContent !== 'Stale result');
+          if ('${mode}' === 'retry search' && value === 'East' && eastSearches === 1) return;
+          setTimeout(() => {
+            if (regions.value === value) options.forEach(option => option.hidden = option.textContent !== value);
+          }, value === 'East' ? ${mode === 'repeated wait' ? 30000 : mode === 'retry search' ? 500 : 3700} : 500);
+        }
+        function advance(button) {
+          if (choices.querySelectorAll('[aria-selected=true]').length !== 2) return;
+          document.querySelectorAll('label')[0].textContent='step 2 of 2';
+          document.querySelectorAll('label')[1].textContent='Review';
+          inner.hidden=true; choices.hidden=true; submitControl.hidden=false;
+        }
+      </script>` }));
+    const asked = [];
+    const question = 'Eligible regions';
+    const bank = { regions: { q: question, aliases: [M.normalize(question)], answer: 'West; East' } };
+    const result = await fillApplication(page, { url: 'http://test.local/apply', bank, repair: async ({ question, controls, history, searchTarget }) => {
+      const available = controls.filter((control) => control.allowed);
+      if (question === 'Eligible regions') {
+        asked.push(question);
+        if (mode === 'stale' && available.length) {
+          await page.evaluate(() => {
+            const east = [...document.querySelectorAll('[role=option]')].find((option) => option.textContent === 'East');
+            east.replaceWith(east.cloneNode(true));
+            document.querySelector('[role=option]:last-child').dataset.sf = east.dataset.sf;
+            document.querySelectorAll('[role=option]')[1].removeAttribute('data-sf');
+          });
+        }
+        if (mode === 'retry search' && !available.length) return { action: 'search', target: searchTarget, value: 'Not a saved answer' };
+        return available.length ? { action: 'click', target: available[0].id } : { action: 'wait' };
+      }
+      assert.deepEqual(available.map((control) => control.label), [asked.length ? 'Draft routing' : 'Candidate workspace']);
+      if (asked.length) assert.equal(history[0].outcome, 'visible controls changed');
+      asked.push(available[0].label);
+      return { action: 'click', target: available[0].id };
+    } });
+    assert.equal(result.status, ['ready', 'retry search'].includes(mode) ? 'ready' : 'needs_human', result.reason);
+    if (mode === 'stale') assert.match(result.reason, /changed before it could be selected/i);
+    if (mode === 'repeated wait') assert.match(result.reason, /East/i);
+    assert.deepEqual(asked, ['Candidate workspace', 'Draft routing', question, question]);
+    assert.equal(await page.evaluate(() => window.unexpected), undefined);
   } finally { await page.close(); }
 });
 

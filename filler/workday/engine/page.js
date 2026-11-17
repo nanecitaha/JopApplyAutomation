@@ -112,11 +112,15 @@ export function readPage() {
       fields.push({ ...base, id: id(el), kind: 'select', question, options, required: isRequired(el, label), value: PLACEHOLDER.test(chosen) ? '' : chosen });
       continue;
     }
-    const multi = el.dataset.uxiWidgetType === 'selectinput' || el.closest('[data-automation-id="multiselectInputContainer"]');
+    const controlled = el.getAttribute('role') === 'combobox' && document.getElementById(el.getAttribute('aria-controls'));
+    const ariaMulti = controlled && controlled.matches('[role="listbox"][aria-multiselectable="true"]');
+    const multi = ariaMulti || el.dataset.uxiWidgetType === 'selectinput' || el.closest('[data-automation-id="multiselectInputContainer"]');
     if (multi) {
       const box = el.closest('[data-automation-id="multiSelectContainer"]') || el.closest('[data-automation-id^="formField-"]') || el.parentElement;
-      const chosen = [...box.querySelectorAll('[data-automation-id="selectedItem"]')].map(text).filter(Boolean);
-      fields.push({ ...base, id: id(el), kind: 'multiselect', question, required: isRequired(el, label), value: chosen.join('; ') });
+      const chosen = [...(ariaMulti ? controlled.querySelectorAll('[role="option"][aria-selected="true"]')
+        : box.querySelectorAll('[data-automation-id="selectedItem"]'))].map(text).filter(Boolean);
+      fields.push({ ...base, id: id(el), kind: 'multiselect', question, required: isRequired(el, label), value: chosen.join('; '),
+        ...(ariaMulti ? { controlledList: controlled.id } : {}) });
       continue;
     }
     if (type === 'search') continue;
@@ -127,7 +131,9 @@ export function readPage() {
 
   const buttons = [...document.querySelectorAll('button, a[role="button"], [role="button"], input[type="submit"], a[href]')].filter(visible)
     .filter((b) => !b.matches('[aria-haspopup="listbox"]'))
-    .map((b) => ({ id: id(b), label: clean(b.innerText || b.value || b.getAttribute('aria-label') || ''), auto: b.getAttribute('data-automation-id') || '' }))
+    .map((b) => ({ id: id(b), label: clean(b.innerText || b.value || b.getAttribute('aria-label') || ''), auto: b.getAttribute('data-automation-id') || '',
+      disclosure: b.matches('button[type="button"][aria-expanded="false"][aria-controls]:enabled')
+        && Boolean(document.getElementById(b.getAttribute('aria-controls'))) }))
     .filter((b) => b.label);
   const active = document.querySelector('[data-automation-id="progressBarActiveStep"]');
   const body = (document.body ? document.body.innerText : '').replace(/[ \t]+/g, ' ');
@@ -141,12 +147,12 @@ export function readPage() {
 }
 
 // The choices of the dropdown that is open now: visible options in a visible listbox, not the list of chosen items.
-export function readOpenOptions() {
+export function readOpenOptions(listId) {
   const root = document.documentElement;
   let n = Number(root.dataset.sfN || 0);
   const id = (el) => el.dataset.sf || ((el.dataset.sf = String(++n)), (root.dataset.sfN = String(n)), el.dataset.sf);
   const visible = (el) => { const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 2 && r.height > 2; };
-  return [...document.querySelectorAll('[role="listbox"]')].filter((l) => visible(l) && l.getAttribute('data-automation-id') !== 'selectedItemList')
+  return [...document.querySelectorAll('[role="listbox"]')].filter((l) => (!listId || l.id === listId) && visible(l) && l.getAttribute('data-automation-id') !== 'selectedItemList')
     .flatMap((l) => [...l.querySelectorAll('[role="option"]')]).filter(visible)
     .map((o) => ({ id: id(o), label: String(o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim(), parent: !!o.querySelector('[data-automation-id="promptParentNode"]') || o.getAttribute('aria-haspopup') === 'true' }))
     .filter((o) => o.label);

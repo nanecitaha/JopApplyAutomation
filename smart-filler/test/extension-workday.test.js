@@ -204,6 +204,45 @@ test('with a saved password it signs in by itself', async () => {
   assert.equal(log.submitted, 0);
 });
 
+test('new-account link verification resumes without pressing Done', async () => {
+  let mockSite;
+  let dismissed = false;
+  const { r, log, site } = await run('/job-wdaccount-email', {
+    account: { enabled: true, email: 'person@example.test', password: null, status: null },
+    signInWait: 1000,
+    ask: async ({ kind, signal, confirmLabel }) => {
+      assert.equal(kind, 'done');
+      assert.equal(confirmLabel, 'Retry now');
+      await fetch(mockSite.base + '/verify-test-account');
+      return new Promise((resolve) => signal.addEventListener('abort', () => { dismissed = true; resolve(null); }, { once: true }));
+    },
+  }, (_page, mock) => { mockSite = mock; });
+  assert.equal(r.status, 'ready', r.reason);
+  assert.equal(log.signups.length, 1);
+  assert.equal(log.signins.length, 1);
+  assert.equal(log.signins[0].p, log.signups[0].p);
+  assert.deepEqual(site.saves.map((account) => account.status), ['verification_pending', 'verified']);
+  assert.equal(dismissed, true);
+  assert.equal(log.submitted, 0);
+});
+
+for (const failed of [false, true]) test(`verification return to the job ${failed ? 'reports a failed navigation' : 'resumes at the application'}`, async () => {
+  let tab;
+  const { r, log, site } = await run('/wdaccount?unverified=1', {
+    account: { enabled: true, email: 'person@example.test', password: 'Saved-Pass1!', status: 'verification_pending' },
+    ask: async () => {
+      await tab.route('**/wdaccount?unverified=1', (route) => failed ? route.abort('failed') : route.fulfill({
+        status: 302, headers: { location: '/job' },
+      }));
+      return { done: true };
+    },
+  }, (page) => { tab = page; });
+  assert.equal(r.status, failed ? 'needs_human' : 'ready', r.reason);
+  if (failed) assert.match(r.reason, /could not reopen the application/i);
+  assert.equal(site.saves.some((account) => account.status === 'verified'), false);
+  assert.equal(log.submitted, 0);
+});
+
 test('with job-site accounts off it never makes an account: the person signs in', async () => {
   const { r, log, said } = await run('/job-wdaccount', { account: { enabled: false, email: 'person@example.test', password: null, status: null },
     ask: async () => null, signInWait: 3000 });

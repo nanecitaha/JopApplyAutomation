@@ -30,7 +30,7 @@ const at = (page, id) => page.locator(`[data-sf="${id}"]`).first();
 
 // Waits after a click until the page shows something new (address, step, fields or an error), or a few seconds pass.
 async function settle(page, before, ms = 10000) {
-  const sig = (s) => `${s.url}|${s.step.n}|${s.step.name}|${s.fields.map((f) => f.question).join(',')}|${s.errors}|${(s.passwords || []).length}|${(s.buttons || []).map((b) => b.label).join(',')}`;
+  const sig = (s) => `${s.url}|${s.step.n}|${s.step.name}|${s.fields.map((f) => f.question).join(',')}|${s.errors}|${(s.passwords || []).length}|${(s.buttons || []).map((b) => [b.label, b.disclosure]).join(',')}`;
   const end = Date.now() + ms;
   while (Date.now() < end) {
     await sleep(300);
@@ -45,24 +45,108 @@ async function closePopup(page) {
   await sleep(150);
 }
 
+async function fillAriaMultiselect(page, field, answer, choose, ctx) {
+  const input = at(page, field.id);
+  const readOptions = () => page.evaluate(readOpenOptions, field.controlledList);
+  const selected = async () => (await chosenIn(page, field)).split(/\s*;\s*/).filter(Boolean);
+  const picked = [];
+  try {
+    for (const value of String(answer).split(/\s*;\s*/).filter(Boolean)) {
+      const existing = choose(await selected(), value);
+      if (existing.ok) { picked.push(existing.label); continue; }
+      await input.click();
+      await input.fill(value);
+      const match = (options) => choose(options.filter((option) => !option.parent).map((option) => option.label), value);
+      let options = await observeUntil(readOptions, (items) => match(items).ok);
+      let choice = match(options);
+      let proposedId = null;
+      if (!choice.ok && ctx?.repair && !M_SENSITIVE(field.question) && !isProtected(field) && !isConsent(field)) {
+        const history = [{ action: 'search', outcome: 'the saved answer did not appear in the list' }];
+        for (let attempt = 0; attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
+          const before = await look(page);
+          if (before.captcha || aiCheckOn(before)) break;
+          const controls = options.filter((option) => !M_SENSITIVE(option.label)).slice(0, 30).map((option) => ({
+            id: option.id, label: option.label.slice(0, 100), allowed: !option.parent && choice.ok && option.label === choice.label,
+          }));
+          ctx.repairCalls++;
+          const action = await ctx.repair({ kind: 'navigation', question: field.question.slice(0, 400),
+            error: 'The application field is open. Wait for options, retry the saved search, or click the allowed option.',
+            searchTarget: field.id, controls, history });
+          if (action?.action === 'wait' || action?.action === 'search') {
+            if (action.action === 'search') {
+              const fresh = await look(page);
+              if (action.target !== field.id || fresh.url !== before.url || fresh.captcha || aiCheckOn(fresh)
+                || !fresh.fields.some((item) => item.id === field.id && item.controlledList === field.controlledList)) {
+                return { incomplete: 'The proposed search target was unavailable.' };
+              }
+              await input.fill('');
+              await input.fill(value);
+            }
+            options = await observeUntil(readOptions, (items) => match(items).ok);
+            choice = match(options);
+            history.push({ action: action.action, outcome: choice.ok ? 'a matching option appeared' : 'the matching option is still missing' });
+            continue;
+          }
+          const target = controls.find((control) => control.allowed && control.id === action?.target);
+          if (action?.action !== 'click' || !target) return { incomplete: 'AI could not select a supported option.' };
+          const fresh = await readOptions();
+          const current = match(fresh);
+          if (!current.ok || !fresh.some((option) => option.id === target.id && option.label === current.label && option.label === choice.label && !option.parent)) {
+            return { incomplete: 'The proposed option changed before it could be selected.' };
+          }
+          proposedId = target.id;
+          break;
+        }
+      }
+      if (!choice.ok) return { incomplete: choice.reason };
+      const state = await look(page);
+      if (state.captcha || aiCheckOn(state) || !state.fields.some((item) => item.id === field.id && item.controlledList === field.controlledList)) {
+        return { incomplete: 'The application field changed before selection.' };
+      }
+      const live = (await readOptions()).find((option) => !option.parent && option.label === choice.label
+        && (!proposedId || proposedId === option.id));
+      if (!live) return { incomplete: 'The matching option disappeared.' };
+      await at(page, live.id).click();
+      const kept = await observeUntil(selected, (items) => items.includes(choice.label));
+      if (!kept.includes(choice.label)) return { incomplete: 'The control did not retain the selected option.' };
+      picked.push(choice.label);
+    }
+    return picked.length ? { picked } : { incomplete: 'No saved selections were supplied.' };
+  } finally {
+    await closePopup(page);
+  }
+}
+
+async function observeUntil(read, ready, timeout = 3000) {
+  const end = Date.now() + timeout;
+  let current = await read();
+  while (!ready(current) && Date.now() < end) {
+    await sleep(150);
+    current = await read();
+  }
+  return current;
+}
+
 async function openOptions(page, field) {
   await at(page, field.id).click();
-  for (let i = 0; i < 15; i++) {
-    await sleep(150);
-    const options = await page.evaluate(readOpenOptions);
-    if (options.length) return options;
-  }
-  return [];
+  return observeUntil(() => page.evaluate(readOpenOptions, field.controlledList), (options) => options.length > 0);
 }
 
 const chosenIn = (page, field) => at(page, field.id).evaluate((el) => {
+  const list = el.getAttribute('role') === 'combobox' && document.getElementById(el.getAttribute('aria-controls'));
+  if (list?.matches && list.matches('[role="listbox"][aria-multiselectable="true"]')) {
+    return [...list.querySelectorAll('[role="option"][aria-selected="true"]')].map((option) => option.textContent.trim()).join('; ');
+  }
   const box = el.closest('[data-automation-id="multiSelectContainer"]') || el.closest('[data-automation-id^="formField-"]') || el.parentElement;
   return [...box.querySelectorAll('[data-automation-id="selectedItem"]')].map((x) => x.textContent.trim()).filter(Boolean).join('; ');
 });
 
 // What a list field shows once chosen: the picked item(s), or the dropdown's text.
 async function shownValue(page, field) {
-  if (field.kind === 'multiselect') return (await chosenIn(page, field)).split(/\s*;\s*/)[0];
+  if (field.kind === 'multiselect') {
+    const value = await chosenIn(page, field);
+    return field.controlledList ? value : value.split(/\s*;\s*/)[0];
+  }
   return at(page, field.id).evaluate((e) => (e.tagName === 'SELECT' ? e.options[e.selectedIndex]?.textContent : e.innerText || '').trim());
 }
 
@@ -112,7 +196,7 @@ const unresolved = new Map();
 // answering } (see waiting in blockersOf).
 const repaired = new Map();
 // choice: for a choice field, what else may be chosen for this question (resolveChoice: alternates, hints, listed).
-async function put(page, field, answer, choice = {}, { refind = null, key = null } = {}) {
+async function put(page, field, answer, choice = {}, { refind = null, key = null, ctx = null } = {}) {
   tracer(field.question);
   const k = key || `${field.kind}|${field.question}`;
   const locate = refind || (() => current(page, field));
@@ -122,7 +206,11 @@ async function put(page, field, answer, choice = {}, { refind = null, key = null
     const audit = (outcome, reason) => tracer(field.question, { question: field.question, kind: field.kind,
       attempt: attempt + 1, answer: String(answer), outcome, reason });
     audit('started');
-    const expect = await operate(page, target, answer, choice).catch(() => false);
+    const expect = await operate(page, target, answer, choice, ctx).catch(() => false);
+    if (expect?.incomplete) {
+      audit('failed', expect.incomplete);
+      return fail(expect.incomplete, 'incomplete_selection');
+    }
     // No option says the answer: nothing was chosen, and trying again would find the same options.
     if (expect && expect.unresolved) {
       audit('failed', expect.unresolved);
@@ -341,7 +429,7 @@ function describe(label, list) {
   if (of('required_empty').length) parts.push(`required field(s) left for you: ${of('required_empty').map(q).join('; ')}`);
   if (of('conflict').length) parts.push(`already on the page and not your saved answer: ${of('conflict').map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
   if (of('no_match').length) parts.push(`left for you to choose: ${of('no_match').map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
-  const bad = of('not_kept', 'not_found', 'upload_failed');
+  const bad = of('not_kept', 'not_found', 'upload_failed', 'incomplete_selection');
   if (bad.length) parts.push(`these didn't take the answer given: ${bad.map((b) => `${q(b)}${b.shows ? ` (shows "${b.shows.slice(0, 40)}")` : ''}: ${b.why}`).join('; ')}`);
   const flagged = of('invalid', 'field_error');
   if (flagged.length) parts.push(`the site flags: ${flagged.map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
@@ -445,7 +533,7 @@ export function holds(kind, value, answer, { hints = [], alts = [], listed = fal
 
 // Choice fields return { picked: [labels] }, or { unresolved: why } when no offered option says the answer
 // (resolveChoice): then nothing is chosen and the field is left as it was.
-async function operate(page, field, answer, choice = {}) {
+async function operate(page, field, answer, choice = {}, ctx = null) {
   const el = at(page, field.id);
   const choose = (options, said) => resolveChoice(options, said, field, choice);
   switch (field.kind) {
@@ -513,6 +601,7 @@ async function operate(page, field, answer, choice = {}) {
       return { picked: [c.label] };
     }
     case 'multiselect': {
+      if (field.controlledList) return fillAriaMultiselect(page, field, answer, choose, ctx);
       const said = String(answer).split(/\s*;\s*/)[0];
       const had = (await chosenIn(page, field).catch(() => '')).split(/\s*;\s*/).filter(Boolean);
       let why = '';
@@ -537,27 +626,29 @@ async function operate(page, field, answer, choice = {}) {
             await removePills(page, field, auto);
             continue;
           }
-          let options = [];
-          for (let i = 0; i < 15 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
+          const options = await observeUntil(() => page.evaluate(readOpenOptions),
+            (items) => choose(items.map((item) => item.label), said).ok);
           options.filter((o) => !o.parent).forEach((o) => seen.add(o.label));
           const c = choose(options.map((o) => o.label), said);
           if (!c.ok) { if (!why || c.near.length) why = c.reason; continue; }
           const top = options.find((o) => o.label === c.label);
           await at(page, top.id).click();
-          await sleep(400);
           // A category ("Job Sites") opens its own list: choose again inside it, by the same rule. The category only
           // says where to look; an entry is chosen only when it says the answer.
-          const inner = await page.evaluate(readOpenOptions);
-          if (top.parent && inner.length) {
-            const d = choose(inner.map((o) => o.label), said);
+          let selected = c.label;
+          if (top.parent) {
+            const inner = await observeUntil(() => page.evaluate(readOpenOptions),
+              (items) => choose(items.filter((item) => !item.parent).map((item) => item.label), said).ok);
+            const d = choose(inner.filter((item) => !item.parent).map((o) => o.label), said);
             if (!d.ok) { why = `inside "${top.label.slice(0, 40)}", ${d.reason}`; break; }
             await at(page, inner.find((o) => o.label === d.label).id).click();
-            await sleep(400);
-            await closePopup(page);
-            return { picked: [d.label] };
+            selected = d.label;
           }
+          const picked = await observeUntil(() => chosenIn(page, field),
+            (value) => value.split(/\s*;\s*/).includes(selected));
           await closePopup(page);
-          return { picked: [c.label] };
+          if (picked.split(/\s*;\s*/).includes(selected)) return { picked: [selected] };
+          why = `The control did not retain "${selected}".`;
         } catch (e) {
           // After a pick was taken back out the search box can be slow to return: what was found so far stands.
           if (!why) throw e;
@@ -699,7 +790,7 @@ async function fillPage(page, state, ctx) {
       // give that same answer everywhere else in this application.
       if (alternates && ctx.heard) { answer = ctx.heard; alternates = [ctx.heard, ...alternates]; }
       answer = field.kind === 'text' ? withoutDialCode(answer, field, state.fields) : answer;
-      const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed, fallback: a.fallback }).catch(() => false);
+      const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed, fallback: a.fallback }, { ctx }).catch(() => false);
       // No option says the saved answer: the field is as it was, and the row says why. Required, it stops Next (the
       // blocker list has it); optional, it stays blank and is listed for review.
       const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
@@ -842,8 +933,20 @@ export const VERIFY_FIRST = /verify your (account|email)( address)? before|accou
 
 // The sign-in form as the page shows it now, signed in to again: while the person confirms the account by email,
 // filler/workday/run.js tries this every 20 seconds, so they never have to press Done (DraftKings, Nov 17).
-export async function signInAgain(page, email, password, audit = () => {}) {
-  return signInWith(page, await look(page), email, password, audit);
+export async function signInAgain(page, email, password, audit = () => {}, origin = new URL(page.url()).origin) {
+  const leftSite = (state) => new URL(state.url).origin !== origin;
+  let state = await observeUntil(() => look(page),
+    (current) => leftSite(current) || current.captcha || current.passwords.length || current.buttons.some(emailSignIn) || aiCheckOn(current), 5000);
+  if (leftSite(state)) return { ok: false, reason: 'Sign-in moved to a different site.' };
+  if (state.captcha || aiCheckOn(state)) return { ok: false, reason: 'The sign-in page requires human verification.' };
+  const chooser = !state.passwords.length && state.buttons.find(emailSignIn);
+  if (chooser) {
+    await at(page, chooser.id).click();
+    state = await settle(page, state, 5000);
+    if (leftSite(state)) return { ok: false, reason: 'Sign-in moved to a different site.' };
+    if (state.captcha || aiCheckOn(state)) return { ok: false, reason: 'The sign-in page requires human verification.' };
+  }
+  return signInWith(page, state, email, password, audit);
 }
 
 // Signs in with a saved account: email, password, then the sign-in button. Returns { ok, reason }, with
@@ -891,6 +994,7 @@ export async function signInWith(page, state, email, password, audit = () => {})
   if (VERIFY_FIRST.test(`${after.errors} ${after.body}`)) return { ok: false, verify: true, reason: 'The site wants the account verified by email before you sign in.' };
   if (after.passwords.length && after.errors) return { ok: false, reason: `Sign-in refused: ${after.errors}` };
   if (after.passwords.length) return { ok: false, reason: 'Still on the sign-in form after signing in.' };
+  if (after.buttons.some(emailSignIn)) return { ok: false, reason: 'Returned to the sign-in choices after signing in.' };
   return { ok: true };
 }
 
@@ -1129,13 +1233,16 @@ async function fillSkills(page, ctx, skills) {
       // (Workday keeps them open; only the top few exist on the page, which is where the best match is).
       const fresh = (list) => list.some((p) => !have.includes(p) && skillFits(p, skill));
       if (!fresh(await pills())) {
-        let options = [];
-        for (let i = 0; i < 10 && !options.length; i++) { await sleep(200); options = await page.evaluate(readOpenOptions); }
+        const options = await observeUntil(() => page.evaluate(readOpenOptions),
+          (items) => items.some((item) => !item.parent && !have.includes(item.label) && skillFits(item.label, skill)));
         // Search can return dozens ("C#" gives 31): of the ones that are this skill, the plainest name.
         // Never one already chosen: in Workday's checkbox list a second click would untick it.
         const chosen = await pills();
         const pick = options.filter((o) => !o.parent && !chosen.includes(o.label) && skillFits(o.label, skill)).sort((a, b) => a.label.length - b.label.length)[0];
-        if (pick) { await at(page, pick.id).click(); await sleep(500); }
+        if (pick) {
+          await at(page, pick.id).click();
+          await observeUntil(pills, fresh);
+        }
       }
       // Enter takes Workday's top result, which can be another skill ("JavaScript" for "Java"): take those back out.
       const wrong = (await pills()).filter((p) => !have.includes(p) && !skillFits(p, skill));
@@ -1214,6 +1321,7 @@ async function recoverFields(page, state, ctx, filled) {
     e.blocker = b ? { code: b.code, why: b.why } : e.blocker || { code: 'not_kept', why: 'an earlier fill did not stay' };
     // The AI was already asked to choose one when the fill found none (aiPick), if it is on.
     if (b?.code === 'conflict') skip(f, 'the page already holds another answer than your saved one; only you may change it');
+    else if (b?.code === 'incomplete_selection') skip(f, 'the saved selections could not all be verified');
     else if (b?.code === 'no_match') skip(f, ctx.repair || ctx.ai || ctx.choose ? 'no offered choice says your saved answer, and the AI did not settle on one' : 'no offered choice says your saved answer, and the AI is off for this run');
     else open.push(f);
   }
@@ -1517,45 +1625,52 @@ const emailSignIn = (button) => /^sign in with email$/i.test(button.label.trim()
 async function recoverNavigation(page, ctx, state) {
   const history = [];
   const outcome = (status, control) => ctx.audit.navigation(state.step.name, status, control);
+  const allowed = (button, signInStep) => (signInStep && emailSignIn(button))
+    || (button.disclosure && !/submit|send|agree|consent|accept|verify|delete|reset|password|sign out/i.test(button.label)
+      && !NEXT.test(button.label));
+  const buttonShape = (s) => s.buttons.map((button) => [button.label, button.disclosure]).join('|');
+  const advanced = (before, after) => after.captcha || after.passwords.length > before.passwords.length
+    || after.step.n !== before.step.n || after.step.name !== before.step.name || after.url !== before.url
+    || after.fields.map((field) => field.question).join('\n') !== before.fields.map((field) => field.question).join('\n')
+    || after.buttons.some((button) => NEXT.test(button.label));
   for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
-    const buttons = state.buttons.slice(0, 30);
-    if (!buttons.length) break;
+    if (state.captcha || aiCheckOn(state)) return { state, progressed: true };
+    const buttons = state.buttons.filter((button) => !M_SENSITIVE(button.label)).slice(0, 30);
     const signInStep = /sign in|create account/i.test(state.step.name) || (!state.step.n && buttons.some(emailSignIn));
     const controls = buttons.map((button) => ({ id: button.id, label: button.label.slice(0, 100),
-      allowed: signInStep && emailSignIn(button) }));
+      allowed: allowed(button, signInStep) }));
     ctx.repairCalls++;
     ctx.log('Asking AI about a page with no Next button…');
     let action;
     try {
       action = await ctx.repair({ kind: 'navigation', question: state.step.name || 'Application page',
-        error: 'No Next button found.', controls, history });
+        error: state.errors ? `No Next button found. ${state.errors.slice(0, 400)}` : 'No Next button found.', controls, history });
     } catch {
       return { state, reason: 'AI navigation recovery was unavailable' };
     }
     if (!action || action.action === 'stop') return { state, reason: 'AI found no supported action' };
     const fresh = await look(page);
-    if (fresh.passwords.length || fresh.step.name !== state.step.name || fresh.url !== state.url) return { state: fresh, progressed: true };
-    if (action.action === 'wait') {
-      await sleep(600);
-    } else {
+    if (advanced(state, fresh) || aiCheckOn(fresh)) return { state: fresh, progressed: true };
+    if (action.action !== 'wait') {
       const target = controls.find((control) => control.allowed && control.id === action.target);
-      const currentButton = target && fresh.buttons.find((button) => button.id === target.id && emailSignIn(button));
+      const currentButton = target && fresh.buttons.find((button) =>
+        button.id === target.id && button.label.slice(0, 100) === target.label && allowed(button, signInStep));
       if (action.action !== 'click' || !currentButton || history.some((entry) => entry.target === target.id)) {
         outcome('refused');
         return { state: fresh, reason: 'AI proposed a control the filler could not use' };
       }
+      await page.evaluate(guardSubmission);
       const clicked = await at(page, currentButton.id).click().then(() => true, () => false);
       outcome(clicked ? 'clicked' : 'click failed', currentButton.label);
       if (!clicked) return { state: fresh, reason: 'the proposed control could not be clicked' };
-      history.push({ action: 'click', target: target.id, outcome: 'the page did not advance' });
-      await sleep(600);
     }
-    const after = await look(page);
-    if (after.passwords.length || after.step.name !== state.step.name || after.url !== state.url
-      || after.buttons.some((button) => NEXT.test(button.label))) {
+    const after = await settle(page, fresh, 3000);
+    if (advanced(fresh, after)) {
       outcome('advanced');
       return { state: after, progressed: true };
     }
+    history.push({ action: action.action, target: action.target,
+      outcome: buttonShape(after) === buttonShape(fresh) ? 'the page did not advance' : 'visible controls changed' });
     outcome('no progress');
     state = after;
   }
@@ -1594,6 +1709,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
 
   for (let turn = 0; turn < maxPages + 6; turn++) {
     if (state.captcha) return result('needs_human', 'A CAPTCHA is on the page.');
+    { const trap = aiCheckOn(state); if (trap) return result('needs_human', aiCheckReason(trap)); }
     // The site's own error page asks for a refresh: do what it says, twice at most.
     if (OOPS.test(state.body)) {
       const code = (/error code:\s*(\S+)/i.exec(state.body) || [])[1] || '';
@@ -1614,7 +1730,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       if (++signIns > 3) return result('needs_human', 'Still on the sign-in page after signing in.');
       log('Signing in…');
       const r = await signIn(page, state);
-      if (!r.ok) return result(r.status || 'needs_human', r.reason);
+      if (!r.ok && !r.resume) return result(r.status || 'needs_human', r.reason);
       state = await settle(page, state);
       continue;
     }
@@ -1645,7 +1761,12 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       if (!go && (state.passwords.length || inForm(state))) continue;
       // Still no Apply button after waiting, but there are fields: a form with nothing marked required. Fill it.
       if (!go && state.fields.length) { ctx.formWithoutApply = true; continue; }
-      if (!go) return result('failed', 'No application form and no Apply button on the page.');
+      if (!go) {
+        const recovery = await recoverNavigation(page, ctx, state);
+        state = recovery.state;
+        if (recovery.progressed) continue;
+        return result('failed', 'No application form and no Apply button on the page.');
+      }
       // On the job posting itself (its description is on the page): a chance to make the tailored resume.
       if (!ctx.jobText) ctx.jobText = state.body; // the posting, so skills it mentions go first
       if (onJobPage && !ctx.jobPageSeen) {

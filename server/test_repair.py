@@ -27,6 +27,17 @@ class RepairTests(unittest.TestCase):
             with self.assertRaises(ai.AiUnavailable):
                 ai.repair_field(None, {'original': '100', 'question': 'Amount'})
 
+    def test_navigation_search_is_scoped_to_the_offered_field(self):
+        field = {'kind': 'navigation', 'question': 'Regions', 'controls': [], 'searchTarget': '12',
+                 'original': 'West; East'}
+        with patch.object(ai, 'call_model', return_value='{"action":"search","target":"12","value":"","reason":"Retry"}') as call:
+            self.assertEqual(ai.repair_field(None, field)['target'], '12')
+            self.assertNotIn('West; East', call.call_args.args[3])
+            with self.assertRaises(ai.AiUnavailable):
+                ai.repair_field(None, {**field, 'searchTarget': '13'})
+            with self.assertRaises(ai.AiUnavailable):
+                ai.repair_field(None, {**field, 'searchTarget': ''})
+
 
 class ChoiceTests(unittest.TestCase):
     PACKET = dict(question='Are you legally authorized to work in the United States?', options=['Yes, I am authorized', 'No'],
