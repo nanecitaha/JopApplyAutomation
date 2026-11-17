@@ -37,6 +37,7 @@ const ROUTES = {
   '/wrongcode': signupForm('/wrongcode'),
   '/wdverify': signupForm('/wdverify'),
   '/uncertain': signupForm('/uncertain'),
+  '/chooser': signupForm('/chooser'),
   '/short': signupForm('/short', '<p>Password must be between 8 and 12 characters.</p>'),
   '/picky': signupForm('/picky'),
   '/vague': signupForm('/vague'),
@@ -63,6 +64,8 @@ before(async () => {
       const form = new URLSearchParams(body);
       (posts[route] = posts[route] || []).push(form);
       if (route === '/uncertain') return res.end(page(`<script>setTimeout(()=>document.body.innerHTML='<h2>Sign In</h2><label>Email<input type=email></label><label>Password<input type=password></label><button>Sign In</button>',2500)</script>`));
+      // DraftKings, Nov 17: after Create Account, Workday's sign-in choices, with no password box at all.
+      if (route === '/chooser') return res.end(page('<h2>Sign In</h2><button type=button>Sign in with Google</button><button type=button>Sign in with email</button>'));
       if (route === '/account-link') return res.end(ROUTES[route]);
       if (route === '/exists') return res.end(ROUTES['/exists'].replace('<form', '<div role=alert>An account with this email already exists.</div><form'));
       if (route === '/code' || route === '/wrongcode') {
@@ -259,6 +262,13 @@ test('a signup redirect to sign in is pending rather than confirmed creation', a
   const r = await run('/uncertain');
   assert.equal(r.status, 'verification_pending', r.reason);
   assert.match(r.reason, /unconfirmed/);
+});
+
+test("ending on Workday's sign-in choices (no password box) is not signed in", async () => {
+  const r = await run('/chooser');
+  assert.equal(r.status, 'verification_pending', r.reason);
+  assert.match(r.reason, /sign-in choices/);
+  assert.ok(r.password, 'the password is kept: the account may exist');
 });
 
 test('the sign-up is recorded around the Create Account click, without the password', async () => {

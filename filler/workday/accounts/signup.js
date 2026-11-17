@@ -264,6 +264,9 @@ async function finish(page, state, { since, readEmail, log }) {
     await sleep(4000);
     const later = await look(page);
     if (later.inputs.some((i) => i.type === 'password')) return { status: 'verification_pending', reason: 'Signup returned to Sign In; account creation and email verification are unconfirmed.' };
+    // Workday's sign-in chooser ("Sign in with email") has no password box either: that's not signed in (DraftKings, Nov 17).
+    if (later.buttons.some((b) => /^sign in with email$|^sign in$/i.test(String(b.label || '').trim()) || /signInWithEmail|signInLink/i.test(String(b.auto || ''))))
+      return { status: 'verification_pending', reason: 'Signup ended on the sign-in choices; the account may need confirming by email.' };
     return { status: 'verified', reason: 'Signed in after creating the account.' };
   }
   return { status: 'needs_human', reason: 'Signup did not show a success result; account creation is unconfirmed.' };

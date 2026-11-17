@@ -699,7 +699,10 @@ async function coverLetterFile() {
 }
 
 // After Review, in a batch: waits for you to press Submit on the page (its confirmation shows), or for a batch button.
+// A page that can't be read is only "closed" when the tab is gone: right after Submit the page is loading the next one,
+// and reading it fails for a moment (C2Q Health Solutions, Nov 17: a submitted application was logged as not sent).
 async function waitForSubmit(tabId) {
+  let unreadable = 0;
   for (;;) {
     await sleep(2000);
     if (batch && batch.stop) return { outcome: 'stopped' };
@@ -708,8 +711,13 @@ async function waitForSubmit(tabId) {
     try {
       const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: () => (document.body ? document.body.innerText.slice(0, 5000) : '') });
       text = (res && res.result) || '';
+      unreadable = 0;
     } catch (e) {
-      return { outcome: 'needs_human', reason: 'Filled to Review; the tab was closed without submitting.' };
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (!tab) return { outcome: 'needs_human', reason: 'Filled to Review; the tab was closed without submitting.' };
+      // Open but unreadable for a minute (a Chrome page, a site that blocks extensions): you decide with the buttons.
+      if (++unreadable === 30) (batch ? batchMsg : status)('Smart Filler can\'t read this tab. If you submitted, press Applied; otherwise Needs me later or Skip.');
+      continue;
     }
     if (SUBMITTED_TEXT.test(text)) return { outcome: 'applied', submitted: true, reason: null };
   }

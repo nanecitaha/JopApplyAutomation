@@ -4,7 +4,7 @@
 // for a code or link the site emails; otherwise, or when that can't work, it waits for them to sign in themselves.
 // It stops at Review unless an Auto batch may submit.
 import { attachTab, createCdpPage } from './cdp-page.js';
-import { MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInWith } from './engine/engine.js';
+import { MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInAgain, signInWith } from './engine/engine.js';
 import { serverApi } from './engine/answers.js';
 import { createAccount } from './accounts/signup.js';
 
@@ -135,13 +135,28 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
         say(`Signing in to ${site} as ${account.email}…`);
         const r = await signInWith(page, state, account.email, account.password, audit).catch((e) => ({ ok: false, reason: e.message }));
         if (r.ok) { await saveAccount(site, { status: 'verified', reason: 'Signed in.' }); return { ok: true }; }
-        // Not confirmed yet: they open the link in the site's email, then it signs in again.
+        // Not confirmed yet: they open the link in the site's email (any tab, any device). Pressing Done isn't needed:
+        // every 20 seconds the sign-in is tried again on this form, and the first one that works goes on.
         if ((r.verify || VERIFY_FIRST.test(r.reason || '') || ['created', 'verification_pending'].includes(account.status)) && !triedVerify.has(site)) {
           triedVerify.add(site);
-          const a = await ask({ kind: 'done', text: `${site} wants the account confirmed first. Open the link in the email it sent to ${account.email}, then press Done.` });
-          if (!a?.done) return { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${site} emailed to ${account.email}, then press Fill again.` };
-          await page.goto(url).catch(() => {});
-          return { ok: true }; // the job opens again, and its sign-in page comes back here with the account confirmed
+          let answer = null;
+          ask({ kind: 'done', text: `${site} wants the account confirmed first. Open the link in the email it sent to ${account.email}. Smart Filler signs in by itself once it's confirmed (or press Done).` })
+            .then((a) => { answer = a?.done ? 'done' : 'skip'; }, () => { answer = 'skip'; });
+          const end = Date.now() + signInWait;
+          while (Date.now() < end) {
+            for (let i = 0; i < 10 && !answer; i++) {
+              if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for the account to be confirmed.' };
+              await sleep(2000);
+            }
+            if (answer === 'skip') return { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${site} emailed to ${account.email}, then press Fill again.` };
+            say(`Trying to sign in to ${site} again…`);
+            const again = await signInAgain(page, account.email, account.password, audit).catch((e) => ({ ok: false, reason: e.message }));
+            if (again.ok) { await saveAccount(site, { status: 'verified', reason: 'Signed in after the account was confirmed.' }); say('Signed in: filling…'); return { ok: true }; }
+            // Not on the sign-in form any more (the page moved on, or Done was pressed): open the job again, and its
+            // sign-in page comes back here with the account confirmed.
+            if (answer === 'done' || !(again.verify || VERIFY_FIRST.test(again.reason || ''))) { await page.goto(url).catch(() => {}); return { ok: true }; }
+          }
+          return { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${site} emailed to ${account.email}, then press Fill again.` };
         }
         await saveAccount(site, { status: 'needs_human', reason: String(r.reason || 'Sign-in was refused.').slice(0, 300) });
         return byHand(`The saved password for ${site} didn't work (${r.reason || 'refused'}). Sign in yourself in this tab; Smart Filler goes on once you're in.`);

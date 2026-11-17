@@ -840,6 +840,12 @@ async function press(page, id, audit = null) {
 
 export const VERIFY_FIRST = /verify your (account|email)( address)? before|account (has )?not (yet )?been verified|account is not (yet )?verified|request a verification email/i;
 
+// The sign-in form as the page shows it now, signed in to again: while the person confirms the account by email,
+// filler/workday/run.js tries this every 20 seconds, so they never have to press Done (DraftKings, Nov 17).
+export async function signInAgain(page, email, password, audit = () => {}) {
+  return signInWith(page, await look(page), email, password, audit);
+}
+
 // Signs in with a saved account: email, password, then the sign-in button. Returns { ok, reason }, with
 // verify: true when the site wants the account confirmed by email first.
 export async function signInWith(page, state, email, password, audit = () => {}) {

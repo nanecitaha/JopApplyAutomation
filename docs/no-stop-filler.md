@@ -230,6 +230,11 @@ Not done in step 2: the Workday engine's own EEO path (a saved opt-out with no o
 - Data: **no existing table or row changes**. New: the `field_recipes` table (made by `db/schema.sql` on start), the `eeo_fallbacks` setting (its default comes from `store.DEFAULT_SETTINGS`), `auto`/`source`/`jobUrl` inside new answer-bank entries' JSON. A copy of the database is taken first anyway.
 - Steps: running-work check → database copy → fast-forward the live folder's `dev` to this branch → restart the app (`Close Job Apply.cmd`, then the "Job Apply (start)" task) and the gateway's app pool (`gateway.py` changed) → check. Then: reload the VPS Chrome's own Smart Filler from the live `filler` folder; other people download Smart Filler again.
 
+## First tests (2026-11-17), Smart Filler 3.4.1
+- **C2Q Health Solutions** (Workday, Manual): filled to Review, you pressed Submit, and the panel logged "the tab was closed without submitting". `waitForSubmit` read the page while it was loading the next one, and any failed read counted as a closed tab. Now only a tab that's really gone counts; a tab that stays unreadable for a minute asks you to use the buttons.
+- **DraftKings** (Workday account): after Create Account the site showed its sign-in choices (no password box), which `accounts/src/signup.js` took as signed in; signing in then wanted the email confirmed, and the panel waited for **Done**. Now the sign-in choices count as `verification_pending`, and while you confirm the email, `filler/workday/run.js` signs in again every 20 seconds (`signInAgain` in the engine), so Done isn't needed.
+- Tests: `accounts/test/signup.test.js` (29, one new), `smart-filler/test/extension-workday`, `account-hold`, `extension-panel-workday` (11).
+
 ## Open
 
 - Which of the 15 protected questions to keep (all 15 until the owner picks).
