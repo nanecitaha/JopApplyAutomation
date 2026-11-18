@@ -74,13 +74,14 @@ export function serverApi(base, { budget = null, onUsage = () => {}, headers = n
   const byPurpose = Object.create(null);
 
   const post = async (path, body) => {
-    const metered = ['/ai/answer', '/ai/repair', '/ai/choose'].includes(path);
-    if (metered && budget && (usage.requests >= budget.calls || (budget.tokens != null && usage.inputTokens + usage.outputTokens >= budget.tokens))) {
+    const metered = ['/ai/answer', '/ai/repair', '/ai/choose', '/ai/workday-step'].includes(path);
+    // The field agent has its own limits (rounds per field, fields per page, and the server's per-application cap).
+    if (metered && path !== '/ai/workday-step' && budget && (usage.requests >= budget.calls || (budget.tokens != null && usage.inputTokens + usage.outputTokens >= budget.tokens))) {
       usage.blockedRequests++;
       onUsage({ type: 'ai.budget_exhausted', path });
       throw new Error('The AI call limit for this job was reached.');
     }
-    if (metered) usage.requests++;
+    if (metered && path !== '/ai/workday-step') usage.requests++;
     const r = await fetch(base + path, { method: 'POST', headers: await (headers || keyHeaders)({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });
     if (metered) {
       const header = r.headers.get('X-Filler-AI-Usage');
@@ -113,6 +114,12 @@ export function serverApi(base, { budget = null, onUsage = () => {}, headers = n
       const r = await post('/ai/repair', { field });
       if (!r.ok) throw new Error(r.message || 'Repair unavailable');
       return r.repair;
+    },
+    // The Workday field agent: up to four actions for one dropdown (agent.js, server /ai/workday-step).
+    async agentStep(packet) {
+      const r = await post('/ai/workday-step', packet);
+      if (!r.ok) throw new Error(r.message || 'Field agent unavailable');
+      return r.step;
     },
     // What each option of a work-authorization or sponsorship question claims (the filler checks the claims itself).
     async choose(choice) {

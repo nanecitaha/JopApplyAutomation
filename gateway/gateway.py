@@ -137,7 +137,7 @@ EXT_CALLS = 240                    # Smart Filler calls per person per minute
 # What Smart Filler may reach on the app's server through /ext/ (docs/phase-2-extension.md, section 3). /ext/tailor is the
 # server's /tailor. Anything else is 404.
 EXT_SERVER = {'/bank', '/bank/upsert', '/tailor', '/generate', '/cover-letter', '/tech-stack', '/ai/answer', '/ai/choose',
-              '/ai/repair', '/job-check', '/job-location', '/filler-for', '/next-job', '/mark-applied', '/batch/start',
+              '/ai/repair', '/ai/field-step', '/ai/workday-step', '/job-check', '/job-location', '/filler-for', '/next-job', '/mark-applied', '/batch/start',
               '/batch/next', '/batch/stop', '/spend', '/test',
               '/experience', '/smart-fill/record'}  # Workday in Smart Filler (docs/phase-3-workday.md)
 EXT_SERVER_PATTERN = re.compile(r'^/applications/\d{1,12}/(submitting|finish)$')

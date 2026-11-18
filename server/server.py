@@ -382,7 +382,7 @@ def note_activity(response):
 
 @app.after_request
 def report_filler_ai_usage(response):
-    if request.path in ('/ai/answer', '/ai/repair', '/ai/choose', '/ai/field-step'):
+    if request.path in ('/ai/answer', '/ai/repair', '/ai/choose', '/ai/field-step', '/ai/workday-step'):
         response.headers['X-Filler-AI-Usage'] = json.dumps(getattr(g, 'filler_ai_usage', []), separators=(',', ':'))
     return response
 
@@ -400,6 +400,15 @@ def ai_repair():
 def ai_field_step():
     try:
         return jsonify({'ok': True, 'step': ai.field_step(db(), request.json or {})})
+    except ai.AiUnavailable as e:
+        return jsonify({'ok': False, 'message': str(e)})
+
+
+# The Workday field agent (docs/workday-field-agent.md): up to four actions for one Workday dropdown.
+@app.route('/ai/workday-step', methods=['POST'])
+def ai_workday_step():
+    try:
+        return jsonify({'ok': True, 'step': ai.workday_step(db(), request.json or {})})
     except ai.AiUnavailable as e:
         return jsonify({'ok': False, 'message': str(e)})
 

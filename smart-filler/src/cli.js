@@ -247,6 +247,7 @@ async function fill() {
   const r = await fillApplication(page, { url, bank, resume, coverLetter, jobRegion: values['job-region'] || '', experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,
     repair: values['no-ai'] ? null : field => api.repair(field),
     choose: values['no-ai'] ? null : choice => api.choose(choice),
+    agent: values['no-ai'] ? null : packet => api.agentStep(packet),
     diagnose: values['no-ai'] ? null : evidence => api.repair(evidence),
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),

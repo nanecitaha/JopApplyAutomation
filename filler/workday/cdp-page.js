@@ -275,6 +275,11 @@ export function createCdpPage(transport, { files = {} } = {}) {
       send('Page.captureScreenshot', { format: 'jpeg', quality: 60 }).then((r) => (r && r.data) || null, () => null),
       new Promise((resolve) => setTimeout(() => resolve(null), ms)),
     ]),
+    // A JPEG of one area of the page (document coordinates, CSS pixels) as base64, or null: the field agent's picture.
+    captureClip: (clip, ms = 6000) => Promise.race([
+      send('Page.captureScreenshot', { format: 'jpeg', quality: 70, clip: { ...clip, scale: Math.min(1, 900 / Math.max(1, clip.width)) } }).then((r) => (r && r.data) || null, () => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), ms)),
+    ]),
     close: async () => {},
   };
 

@@ -6,6 +6,7 @@
 import { ACTION_FOR, STATUS_FACTS, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { runAudit } from './audit.js';
+import { agentPolicy, fieldAgent, selectLabel, shows } from './agent.js';
 import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -601,6 +602,9 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
       if (!c.ok) { await closePopup(page); return { unresolved: c.reason }; }
       await at(page, options.find((o) => o.label === c.label).id).click();
       await sleep(300);
+      // Workday sometimes ignores the first click (a redraw, an option under the fold): the same option again,
+      // scrolled into view, then by keyboard. put() still checks what the field kept.
+      if (!shows(await shownValue(page, field).catch(() => ''), c.label)) await selectLabel(page, field, c.label).catch(() => false);
       return { picked: [c.label] };
     }
     case 'multiselect': {
@@ -1311,6 +1315,41 @@ async function clearUnkept(page, list, ctx) {
   }
 }
 
+// One Workday dropdown through the field agent. True when the field now holds an answer its policy accepts (agentPolicy:
+// any closest option for ordinary questions; your answer or an equal decline, and for race the first real option, on
+// identity questions; only your saved answer on work authorization and consent).
+const AGENT_FIELDS = 8; // per page
+async function agentFix(page, ctx, field, list, filled) {
+  const key = `${ctx.step}:agent|${field.kind}|${field.question}|${field.position || 1}`;
+  ctx.agentTried ||= new Set();
+  if (ctx.agentTried.has(key) || [...ctx.agentTried].filter((k) => k.startsWith(`${ctx.step}:`)).length >= AGENT_FIELDS) return false;
+  ctx.agentTried.add(key);
+  const options = await optionsOf(page, field).catch(() => field.options || []);
+  const policy = agentPolicy(field, options, ctx.bank);
+  if (!policy) return false;
+  const e = journal(ctx, field);
+  e.eligible = true; e.ineligible = '';
+  ctx.log(`Field agent: ${field.question.slice(0, 60)}`);
+  const r = await fieldAgent(page, field, { ask: ctx.agent, policy, log: ctx.log, url: ctx.url || '' }).catch(() => ({ ok: false, why: 'the field agent failed', history: [] }));
+  const attempt = { action: 'agent', value: String(r.value || '').slice(0, 80), verdict: r.ok ? 'accepted' : 'refused', verified: !!r.ok,
+    reason: r.ok ? (r.how === 'fallback' ? `the filler picked "${String(policy.fallback).slice(0, 60)}" itself (${policy.mode === 'race' ? 'your race fallback' : 'the known option, retried'})` : `the AI settled it in ${r.rounds} round(s)`) : r.why };
+  e.attempts.push(attempt);
+  ctx.audit.repair(ctx.pageLabel, field.question, attempt);
+  if (r.aiCheck) { ctx.aiCheck = aiCheckReason(field.question); return false; }
+  if (!r.ok) { ctx.log(`Field agent could not settle "${field.question.slice(0, 60)}": ${r.why}`); return false; }
+  // The failure it fixed comes off the list Next and Submit check.
+  for (const [k, u] of [...unresolved]) {
+    const now = await u.locate().catch(() => null);
+    if ((now && now.id === field.id) || (u.kind === field.kind && u.question === field.question)) unresolved.delete(k);
+  }
+  const blocker = list.find((b) => b.id === field.id);
+  repaired.set(field.id, { value: String(r.value), signal: signalOf(blocker) });
+  const fallback = !!policy.first && shows(r.value, policy.first);
+  filled.push({ question: field.question, answer: r.value, saved: String(policy.saved || '').slice(0, 80), source: 'ai-agent', status: 'filled', required: field.required, review: true,
+    ...(fallback ? { reason: 'No decline was offered: your race fallback picked the first option in the list.' } : {}) });
+  return true;
+}
+
 // Returns what it did: { attempted, resolved, failed, refused } (counts). Navigation never relies on this: it runs the same
 // blocker check as always (see guardedNext), so one repair that worked can't carry another that didn't.
 async function recoverFields(page, state, ctx, filled) {
@@ -1329,6 +1368,14 @@ async function recoverFields(page, state, ctx, filled) {
   // box when it's in one.
   placeFields(state.fields, await boxLabels(page).catch(() => ({})));
   const skip = (field, why) => { const e = journal(ctx, field); if (!e.attempts.length) { e.eligible = false; e.ineligible = why; } else e.stopped = why; };
+  // Workday dropdowns first go to the field agent (agent.js): it sees the field, its open list and a picture, asks the
+  // AI for a few actions at a time, and the filler checks the result. What it settles is off the list below.
+  if (ctx.agent) {
+    for (const f of [...candidates]) {
+      if (!['listbox', 'multiselect'].includes(f.kind) || M_SENSITIVE(f.question)) continue;
+      if (await agentFix(page, ctx, f, list, filled)) { record.resolved++; candidates.splice(candidates.indexOf(f), 1); }
+    }
+  }
   const open = [];
   for (const f of candidates) {
     const e = journal(ctx, f);
@@ -1634,6 +1681,12 @@ export async function fillApplication(page, opts) {
         : /timeout/i.test(message) ? 'a browser operation timed out'
         : 'an unexpected browser or filler error occurred';
       const operation = /^(locator\.\w+|page\.\w+):/.exec(message)?.[1];
+      // The posting is gone ("The page you are looking for doesn't exist"): a closed job, not a filler failure.
+      const body = page.isClosed() ? '' : await page.evaluate(() => document.body?.innerText || '').catch(() => '');
+      if (CLOSED.test(body)) {
+        opts.auditEvent?.({ type: 'run.exception', at: new Date().toISOString(), failure, operation, closed: true });
+        return { status: 'closed', reason: 'The job is no longer open.', pages: [], blockers: [] };
+      }
       opts.auditEvent?.({ type: 'run.exception', at: new Date().toISOString(), failure, operation });
       result = { status: 'failed', reason: `The filler stopped because ${failure}${operation ? ' (' + operation + ')' : ''}.`, pages: [], blockers: [] };
     }
@@ -1705,16 +1758,17 @@ async function recoverNavigation(page, ctx, state) {
   return { state, reason: history.length ? 'the AI action did not advance the page' : '' };
 }
 
-async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, coverLetter = null, jobRegion = '', experience = null, repair = null, choose = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, coverLetter = null, jobRegion = '', experience = null, repair = null, choose = null, agent = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
-  const ctx = { bank, ai, log, resume, coverLetter, jobRegion, experience, repair, choose, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, coverLetter, jobRegion, experience, repair, choose, agent, url, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
   ctx.audit = runAudit((event) => auditEvent?.(event));
   const auditPage = () => ctx.pageLabel;
   ctx.repair = ctx.audit.wrap('repair', repair, auditPage);
   ctx.choose = ctx.audit.wrap('choice', choose, auditPage);
+  ctx.agent = ctx.audit.wrap('agent', agent, auditPage);
   ctx.ai = ctx.audit.wrap('answer', ai, auditPage);
   ctx.audit.emit('run.started');
   let stepLabel = '';

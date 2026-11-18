@@ -29,6 +29,7 @@ function responseOf(kind, response, payload) {
   if (kind === 'choice') return { options: response?.options?.map(({ label, claims }) => ({
     label, claims: claims?.map(({ quote, kind, topic, value, fact }) => ({ quote, kind, topic, value, fact })),
   })) };
+  if (kind === 'agent') return { question: payload.question, steps: (response?.steps || []).map(({ action, ref, key, ms }) => ({ action, ref, key, ms })), reason: response?.reason };
   const { action, target, value, reason } = response || {};
   return { question: payload.question, action, target, value, reason };
 }

@@ -8,7 +8,7 @@ import { copyFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const ENGINE = ['engine.js', 'page.js', 'recovery.js', 'audit.js', 'answers.js'];
+export const ENGINE = ['engine.js', 'page.js', 'recovery.js', 'audit.js', 'answers.js', 'agent.js'];
 export const ACCOUNTS = ['signup.js', 'passwords.js'];
 
 const here = dirname(fileURLToPath(import.meta.url));
