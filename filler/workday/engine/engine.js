@@ -7,7 +7,7 @@ import { ACTION_FOR, STATUS_FACTS, calendarParts, STATUS_Q, disclosureOptOutOpti
 import { readOpenOptions, readPage } from './page.js';
 import { runAudit } from './audit.js';
 import { agentPolicy, fieldAgent, selectLabel, shows } from './agent.js';
-import { acceptOption, bankAnswer, degreeNames, isConsent } from './answers.js';
+import { acceptOption, bankAnswer, degreeNames, isConsent, isPrivateId } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const NEXT = /^(next|continue|save (and|&) continue|save and next)$/i;
@@ -61,7 +61,7 @@ async function fillAriaMultiselect(page, field, answer, choose, ctx) {
       let options = await observeUntil(readOptions, (items) => match(items).ok);
       let choice = match(options);
       let proposedId = null;
-      if (!choice.ok && ctx?.repair && !M_SENSITIVE(field.question) && !isProtected(field) && !isConsent(field)) {
+      if (!choice.ok && ctx?.repair && !isPrivateId(field) && !isProtected(field) && !isConsent(field)) {
         const history = [{ action: 'search', outcome: 'the saved answer did not appear in the list' }];
         for (let attempt = 0; attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
           const before = await look(page);
@@ -259,7 +259,7 @@ const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved
 const AI_PICKS = 12; // per run
 async function aiPick(ctx, field, u, options) {
   const none = (why = '', missing = []) => ({ why, missing });
-  if (!options.length || M_SENSITIVE(field.question) || (ctx.picks || 0) >= AI_PICKS) return none();
+  if (!options.length || isPrivateId(field) || (ctx.picks || 0) >= AI_PICKS) return none();
   const offered = (label) => { const x = String(label ?? '').trim(); return options.find((o) => o === x) || options.find((o) => o.trim().toLowerCase() === x.toLowerCase()) || null; };
   const kind = field.kind === 'multiselect' ? 'listbox' : field.kind;
   const declines = disclosureOptOutOptions(field, u.saved, options).slice(0, 60);
@@ -809,6 +809,16 @@ async function fillPage(page, state, ctx) {
       // give that same answer everywhere else in this application.
       if (alternates && ctx.heard) { answer = ctx.heard; alternates = [ctx.heard, ...alternates]; }
       answer = field.kind === 'text' ? withoutDialCode(answer, field, state.fields) : answer;
+      // "How did you hear" that already shows a job site (Ambient, Nov 18: Workday kept "Indeed" from before, the filler
+      // still clicked the "Job Sites" category and flagged the field): any job site is true, so it stays as it is.
+      if (a.listed && ['listbox', 'multiselect'].includes(field.kind)) {
+        const already = await shownValue(page, field).catch(() => '');
+        if (already && holds(field.kind, already, answer, { alts: alternates || [], listed: true, question: field.question })) {
+          if (!ctx.heard) ctx.heard = already;
+          done.push({ question: field.question, answer: already, source: a.source, status: 'filled', required: field.required, reason: 'The site already showed this job site; left as it was.' });
+          continue;
+        }
+      }
       const ok = await put(page, field, answer, { hints: a.hints, alternates, listed: a.listed, fallback: a.fallback }, { ctx }).catch(() => false);
       // No option says the saved answer: the field is as it was, and the row says why. Required, it stops Next (the
       // blocker list has it); optional, it stays blank and is listed for review.
@@ -1332,7 +1342,7 @@ async function agentFix(page, ctx, field, list, filled) {
   ctx.log(`Field agent: ${field.question.slice(0, 60)}`);
   const r = await fieldAgent(page, field, { ask: ctx.agent, policy, log: ctx.log, url: ctx.url || '' }).catch(() => ({ ok: false, why: 'the field agent failed', history: [] }));
   const attempt = { action: 'agent', value: String(r.value || '').slice(0, 80), verdict: r.ok ? 'accepted' : 'refused', verified: !!r.ok,
-    reason: r.ok ? (r.how === 'fallback' ? `the filler picked "${String(policy.fallback).slice(0, 60)}" itself (${policy.mode === 'race' ? 'your race fallback' : 'the known option, retried'})` : `the AI settled it in ${r.rounds} round(s)`) : r.why };
+    reason: r.ok ? (r.how === 'fallback' ? `the filler picked "${String(policy.fallback).slice(0, 60)}" itself (${policy.mode === 'race' ? 'your race fallback' : 'the known option, retried'})` : r.how === 'preferred' ? 'the filler took the first offered option in your order (saved answer, then Indeed, LinkedIn, ...)' : `the AI settled it in ${r.rounds} round(s)`) : r.why };
   e.attempts.push(attempt);
   ctx.audit.repair(ctx.pageLabel, field.question, attempt);
   if (r.aiCheck) { ctx.aiCheck = aiCheckReason(field.question); return false; }
@@ -1372,7 +1382,7 @@ async function recoverFields(page, state, ctx, filled) {
   // AI for a few actions at a time, and the filler checks the result. What it settles is off the list below.
   if (ctx.agent) {
     for (const f of [...candidates]) {
-      if (!['listbox', 'multiselect'].includes(f.kind) || M_SENSITIVE(f.question)) continue;
+      if (!['listbox', 'multiselect'].includes(f.kind) || isPrivateId(f)) continue;
       if (await agentFix(page, ctx, f, list, filled)) { record.resolved++; candidates.splice(candidates.indexOf(f), 1); }
     }
   }
@@ -1390,7 +1400,7 @@ async function recoverFields(page, state, ctx, filled) {
   if (!ctx.repair) { for (const f of open) skip(f, 'AI repair is off for this run'); return record; }
   for (const [i, field] of open.entries()) {
     if (i >= 6) { skip(field, 'more than six fields needed repair on this page'); continue; }
-    if (M_SENSITIVE(field.question)) { skip(field, 'a private ID field is never sent to the AI'); continue; }
+    if (isPrivateId(field)) { skip(field, 'a private ID field is never sent to the AI'); continue; }
     if (!ACTION_FOR[field.kind]) { skip(field, `a ${field.kind} field is never repaired`); continue; }
     const evidence = await at(page, field.id).evaluate(fieldEvidence).catch(() => ({ error: '', constraints: {} }));
     const previous = [...filled].reverse().find(x => x.question.endsWith(field.question) && x.answer);

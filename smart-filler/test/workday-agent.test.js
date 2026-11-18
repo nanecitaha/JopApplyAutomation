@@ -6,7 +6,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { agentPolicy, difference, fieldAgent, shows } from '../src/agent.js';
+import { agentPolicy, difference, fieldAgent, preferred, shows } from '../src/agent.js';
+import { isConsent, isPrivateId } from '../src/answers.js';
+import { holds } from '../src/engine.js';
 import { fillApplication } from '../src/engine.js';
 
 const bank = (entries) => Object.fromEntries(Object.entries(entries).map(([q, answer], i) => [`k${i}`, { q, answer }]));
@@ -42,8 +44,11 @@ test('policy: gender and work authorization are never guessed', () => {
 });
 
 test('policy: an ordinary question takes any offered option, and must end with one', () => {
-  const p = agentPolicy({ question: 'How Did You Hear About Us?', kind: 'multiselect' }, ['Career Fair', 'Job Board'], bank({ 'How did you hear about us?': 'Other Job Board' }));
+  const p = agentPolicy({ question: 'Field of Study', kind: 'multiselect' }, ['Career Fair', 'Job Board'], bank({ 'Field of study': 'Applied Physics' }));
   assert.equal(p.mode, 'ordinary');
+  const s = agentPolicy({ question: 'How Did You Hear About Us?', kind: 'multiselect' }, ['Career Fair', 'Job Board'], bank({ 'How did you hear about us?': 'Other Job Board' }));
+  assert.equal(s.mode, 'source');
+  assert.deepEqual(s.prefer.slice(0, 3), ['Other Job Board', 'Indeed', 'LinkedIn']);
   assert.equal(p.allows('Career Fair'), true);
   assert.equal(p.accepts('Select One'), false);
   assert.equal(p.accepts('LinkedIn'), true);
@@ -73,7 +78,7 @@ function render(list) {
   l.innerHTML = '';
   for (const o of list) {
     const li = document.createElement('li'); li.setAttribute('role', 'option'); li.tabIndex = -1; li.textContent = o.label; li.className = 'css-x1'; li.id = 'u' + Math.random();
-    if (o.children) { const s = document.createElement('span'); s.setAttribute('data-automation-id', 'promptParentNode'); li.appendChild(s); }
+    if (o.children && !o.unmarked) { const s = document.createElement('span'); s.setAttribute('data-automation-id', 'promptParentNode'); li.appendChild(s); }
     const pick = () => { if (o.children) return setTimeout(render, 300, o.children); if (ignore > 0) { ignore--; return; } setTimeout(() => { btn.textContent = o.label; close(); }, 500); };
     li.onclick = pick; li.onkeydown = (e) => { if (e.key === 'Enter') pick(); };
     l.appendChild(li);
@@ -136,19 +141,66 @@ test('race with no decline offered: the first real option, by the filler', async
   });
 });
 
-test('SHI: a category opens a sub-list; the AI goes one level deeper and the child is verified', async () => {
-  const opts = [{ label: 'Career Fair' }, { label: 'Job Board', children: [{ label: 'Indeed' }, { label: 'LinkedIn' }, { label: 'Other' }] }, { label: 'Word of Mouth' }];
+const I9 = 'I agree to submit the Employment Verification Form (I-9) within three business days of employment, providing documentation for identity and eligibility. A valid social security number is required for reporting wages to state and federal governments.';
+test('Pennant I-9: an agreement that mentions the SSN is a consent to pick, not a private ID box', () => {
+  assert.equal(isPrivateId({ question: I9, kind: 'listbox' }), false);
+  assert.equal(isConsent({ question: I9, kind: 'listbox', options: ['I Acknowledge'] }), true);
+  assert.equal(isPrivateId({ question: 'Social Security Number', kind: 'text' }), true);
+  assert.equal(isPrivateId({ question: I9, kind: 'text' }), true);
+  assert.equal(isPrivateId({ question: 'Social Security Number', kind: 'listbox' }), true);
+});
+
+test('preferred: the first preference that is offered, whole words only', () => {
+  const o = (...l) => l.map((label, i) => ({ ref: String(i), label }));
+  assert.equal(preferred(o('Craigslist', 'Indeed', 'LinkedIn'), ['Other Job Board', 'Indeed', 'LinkedIn'])?.label, 'Indeed');
+  assert.equal(preferred(o('Agency', 'Job Boards', 'Other'), ['Other Job Board', 'Indeed', 'LinkedIn', 'Job Board', 'Job Boards'])?.label, 'Job Boards');
+  assert.equal(preferred(o('Indeed/Glassdoor'), ['Indeed'])?.label, 'Indeed/Glassdoor');
+  assert.equal(preferred(o('Indeedx'), ['Indeed']), null);
+});
+
+test('Pennant: "Job Boards" opens a sub-list Workday does not mark; the filler takes Indeed, not Craigslist, without the AI', async () => {
+  const top = ['Agency', 'Career Site', 'College/University', 'Job Boards', 'Networking Event', 'Other', 'Referral', 'Social Media'];
+  const opts = top.map((label) => label === 'Job Boards' ? { label, unmarked: true, children: [{ label: 'Craigslist' }, { label: 'Dice' }, { label: 'Indeed' }, { label: 'LinkedIn' }] } : { label });
   await on(widget('How Did You Hear About Us?', 'Select One', opts), async (page) => {
-    const policy = agentPolicy(field('How Did You Hear About Us?'), ['Career Fair', 'Job Board', 'Word of Mouth'], bank({ 'How did you hear about us?': 'Other Job Board' }));
+    const policy = agentPolicy(field('How Did You Hear About Us?', 'multiselect'), top, bank({ 'How did you hear about us?': 'Other Job Board' }));
+    assert.equal(policy.mode, 'source');
+    const b = brain((p) => [{ action: 'click', ref: ref(p, 'Craigslist') || p.options[0].ref }]);
+    const r = await fieldAgent(page, field('How Did You Hear About Us?', 'multiselect'), { ask: b.ask, policy });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.value, 'Indeed');
+    assert.equal(r.how, 'preferred');
+    assert.equal(b.packets.length, 0, 'the AI was not needed');
+  });
+});
+
+test('Ambient: a field that already shows Indeed is kept, and nothing is clicked (a click would remove the chip)', async () => {
+  assert.equal(holds('multiselect', 'Indeed', 'Other Job Board', { alts: ['Other Job Board', 'Indeed', 'LinkedIn', 'Job Sites'], listed: true, question: 'How Did You Hear About Us?' }), true);
+  const top = ['Agency', 'Job Sites', 'Other'];
+  const opts = top.map((label) => label === 'Job Sites' ? { label, unmarked: true, children: [{ label: 'Craigslist' }, { label: 'Indeed' }] } : { label });
+  await on(widget('How Did You Hear About Us?', 'Indeed', opts), async (page) => {
+    const policy = agentPolicy(field('How Did You Hear About Us?', 'multiselect'), top, bank({ 'How did you hear about us?': 'Other Job Board' }));
+    const b = brain(() => [{ action: 'stop' }]);
+    const r = await fieldAgent(page, field('How Did You Hear About Us?', 'multiselect'), { ask: b.ask, policy });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.value, 'Indeed');
+    assert.equal(r.history.length, 0, 'nothing was clicked');
+    assert.equal(b.packets.length, 0);
+  });
+});
+
+test('a nested list on an ordinary question: the AI goes one level deeper and the child is verified', async () => {
+  const opts = [{ label: 'Engineering' }, { label: 'Science', children: [{ label: 'Physics' }, { label: 'Biology' }, { label: 'Chemistry' }] }, { label: 'Arts' }];
+  await on(widget('Field of Study', 'Select One', opts), async (page) => {
+    const policy = agentPolicy(field('Field of Study'), ['Engineering', 'Science', 'Arts'], bank({ 'Field of study': 'Applied Physics' }));
     const b = brain((p) => {
       if (!p.open) return [{ action: 'open' }, { action: 'wait', ms: 500 }];
       const parent = p.options.find((o) => o.parent);
       if (parent) return [{ action: 'click', ref: parent.ref }, { action: 'wait', ms: 500 }];
-      return [{ action: 'click', ref: ref(p, 'Other') }, { action: 'wait', ms: 900 }, { action: 'done' }];
+      return [{ action: 'click', ref: ref(p, 'Physics') }, { action: 'wait', ms: 900 }, { action: 'done' }];
     });
-    const r = await fieldAgent(page, field('How Did You Hear About Us?'), { ask: b.ask, policy });
+    const r = await fieldAgent(page, field('Field of Study'), { ask: b.ask, policy });
     assert.equal(r.ok, true, JSON.stringify(r));
-    assert.equal(r.value, 'Other');
+    assert.equal(r.value, 'Physics');
     assert.ok(b.packets.some((p) => /the list changed/.test(p.result)), 'the AI was told the list changed');
   });
 });

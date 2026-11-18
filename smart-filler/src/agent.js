@@ -9,7 +9,7 @@
 // Whether the result counts is decided here (policy.accepts), never by the AI saying "done".
 
 import { STATUS_Q, isOptOut, isProtected, resolveChoice } from './recovery.js';
-import { bankAnswer, isConsent } from './answers.js';
+import { bankAnswer, isConsent, isPrivateId, isSourceQuestion } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const AGENT_ROUNDS = 6;
@@ -20,7 +20,6 @@ const plain = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '
 export const RACE_Q = /\b(race|racial|ethnic(ity)?|hispanic|latin[oax])\b/i;
 // Other identity questions: your answer or an equal decline, never a guess.
 const IDENTITY_Q = /\b(gender|sex|sexual orientation|transgender|pronouns?|disabilit(y|ies)|disabled|veteran|military service)\b/i;
-const SENSITIVE = /social security|passport|national id|password|credit card/i;
 
 // Does what the field shows say this label? Workday cuts long labels with an ellipsis and shows a category path or
 // only the leaf on a chip, so a shown value that starts the label, or a label that ends the shown path, counts too.
@@ -43,7 +42,7 @@ export function shows(selected, label) {
 //   rules     what the AI is told about this question
 export function agentPolicy(field, options, bank) {
   const q = String(field.question || '');
-  if (SENSITIVE.test(q) || isConsent({ ...field, options })) return null;
+  if (isPrivateId(field) || isConsent({ ...field, options })) return null;
   const real = (options || []).map(String).filter((o) => !PLACEHOLDER.test(o.trim()));
   const a = bankAnswer({ ...field, options: real }, bank);
   const saved = a && !a.skip ? String(a.answer || '') : '';
@@ -74,6 +73,14 @@ export function agentPolicy(field, options, bank) {
   if (isProtected({ question: q, options: real }) || STATUS_Q.test(q)) {
     // Work authorization, sponsorship, consent: only the option that says the saved answer, as everywhere else.
     return exact.ok ? fixed(exact.label) : null;
+  }
+  if (isSourceQuestion(q)) {
+    // "How did you hear about us?": your answer, then Indeed, LinkedIn, Job Board ... in that order (answers.js SOURCES).
+    // Pennant, Nov 18: the AI went into "Job Boards" and took Craigslist with Indeed on the screen. The filler now walks
+    // this order itself, opening a category on the way (prefer), and the AI is told the same order if that fails.
+    const prefer = [...new Set([saved, ...alternates].filter(Boolean))];
+    return { mode: 'source', allowed: null, allows: () => true, accepts: (s) => !PLACEHOLDER.test(String(s).trim()), fallback: null, saved, alternates, prefer,
+      rules: `Where the person found the job. Pick the first of these that is offered, in this order: ${prefer.map((p) => `"${p}"`).join(', ')}. A category such as "Job Boards" opens a sub-list: open it and pick inside by the same order. Only when none of them is offered, pick the closest.` };
   }
   return { mode: 'ordinary', allowed: null, allows: () => true, accepts: (s) => !PLACEHOLDER.test(String(s).trim()), fallback: null, saved, alternates,
     rules: 'An ordinary question: you must leave the field holding the offered option closest in meaning to the saved answer.' };
@@ -232,14 +239,67 @@ async function settled(page, field, label) {
   return now && shows(now.selected, label) ? now : null;
 }
 
+// The first option, in the policy's preference order, that is offered and not yet tried. An option "says" a preference
+// when it is the same words or holds them whole ("Indeed/Glassdoor" says Indeed; "Job Boards" says Job Boards).
+export function preferred(options, prefer, tried = new Set()) {
+  for (const p of prefer || []) {
+    const want = plain(p);
+    if (!want) continue;
+    const o = (options || []).find((x) => !x.disabled && !x.selected && !tried.has(x.label) && (plain(x.label) === want || ` ${plain(x.label)} `.includes(` ${want} `)));
+    if (o) return o;
+  }
+  return null;
+}
+
+// The filler's own walk through policy.prefer: open the list, click the first preferred option; a category redraws the
+// list with its children, so look again and go on. Returns the kept value, or null (the AI takes over, with the history).
+async function preferPick(page, field, policy, history) {
+  const tried = new Set();
+  let view = await observe(page, field);
+  // Already one of your answers (a chip from an earlier application): keep it. A second click would remove it.
+  if (view && policy.accepts(view.selected) && (policy.prefer || []).some((p) => shows(view.selected, p) || plain(view.selected).includes(plain(p)))) return view.selected;
+  for (let depth = 0; depth < 4 && view; depth++) {
+    if (!view.open) {
+      await el(page, field.id).click({ timeout: 3000 }).catch(() => {});
+      for (let w = 0; w < 10 && view && !view.open; w++) { await sleep(200); view = await observe(page, field); }
+      if (!view?.open) return null;
+    }
+    const o = preferred(view.options, policy.prefer, tried);
+    if (!o) return null;
+    tried.add(o.label);
+    await intoView(page, o.ref);
+    await el(page, o.ref).click({ timeout: 3000 }).catch(() => {});
+    let now = view;
+    for (let w = 0; w < 10; w++) {
+      await sleep(200);
+      now = await observe(page, field);
+      if (!now || (plain(now.selected) !== plain(view.selected) && policy.accepts(now.selected)) || (now.open && /the list changed/.test(difference(view, now)))) break;
+    }
+    history.push({ action: 'click', ref: o.ref, text: o.label.slice(0, 60), key: '', result: `filler, preferred order: ${now ? difference(view, now) : 'the field is gone'}`.slice(0, 160) });
+    if (!now) return null;
+    if (plain(now.selected) !== plain(view.selected) && policy.accepts(now.selected)) {
+      await page.keyboard.press('Escape').catch(() => {});
+      await sleep(500); // React can still put the old value back
+      const end = await observe(page, field);
+      return end && policy.accepts(end.selected) ? end.selected : null;
+    }
+    view = now;
+  }
+  return null;
+}
+
 // The loop. ask(packet) is the server call (/ai/workday-step); it returns { steps, reason }.
 // Returns { ok, value, how, rounds, history, why }.
 export async function fieldAgent(page, field, { ask, policy, log = () => {}, url = '' }) {
   const history = [];
   const words = [policy.saved, ...policy.alternates].map(plain).join(' ');
+  if (policy.prefer?.length) {
+    const kept = await preferPick(page, field, policy, history);
+    if (kept) { log(`Field agent: "${String(field.question).slice(0, 50)}" now shows "${kept.slice(0, 50)}" (your order)`); return { ok: true, value: kept, how: 'preferred', rounds: 0, history }; }
+  }
   let view = await observe(page, field);
   const typedOk = (t) => { const p = plain(t); return !!p && (words.includes(p) || (view?.options || []).some((o) => plain(o.label).includes(p))); };
-  let result = 'first look';
+  let result = history.length ? `the filler tried your order first: ${history[history.length - 1].result}` : 'first look';
   let rounds = 0;
   const finish = async (ok, why = '') => { await page.keyboard.press('Escape').catch(() => {}); await sleep(150); const end = await observe(page, field); return { ok: ok && !!end && policy.accepts(end.selected), value: end?.selected || '', rounds, history, why }; };
   while (ask && rounds < AGENT_ROUNDS) {

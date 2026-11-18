@@ -61,6 +61,18 @@ and Enter, checking the field after each.
 - Gateway: `/ai/field-step` (the non-Workday field agent, missing until now) and `/ai/workday-step` are allowed
   through `/ext/`.
 
+## Nov 18 fixes (3.5.1)
+
+- **Pennant, How did you hear**: the AI opened "Job Boards" and took Craigslist with Indeed on screen. "How did you hear"
+  now has its own mode: the filler itself walks your order (saved answer, then Indeed, LinkedIn, Job Board, ...),
+  opening a category on the way, before the AI is asked; the AI is told the same order if that fails. Workday's real
+  categories carry no `promptParentNode`, so the walk goes by what the list does after a click, not by a marker.
+- **Ambient**: the field already showed "Indeed" (kept from before), yet the filler clicked the "Job Sites" category and
+  flagged it. A job site already shown is kept, and the filler never clicks an option that is already selected (in a
+  multiselect a second click removes it).
+- **Pennant, I-9**: "I agree to submit the I-9 ... a valid social security number is required" was treated as a private
+  ID field. An agreement on a choice field is a consent ("I Acknowledge"); a field that asks for the number stays private.
+
 ## Tests
 
 `smart-filler/test/workday-agent.test.js`: policy units, and mock Workday dropdowns that draw late, set the value late,

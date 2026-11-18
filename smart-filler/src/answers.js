@@ -35,7 +35,7 @@ export function loadBank(db) {
 export function bankAnswer(field, entries) {
   const q = field.question;
   if (!q) return { skip: 'The field has no label.' };
-  if (M.SENSITIVE.test(q)) return { skip: 'Private ID field: never filled automatically.' };
+  if (isPrivateId(field)) return { skip: 'Private ID field: never filled automatically.' };
   if ((field.kind === 'text' || field.kind === 'date') && TODAY.test(q.trim())) return { answer: today(), source: 'today', kind: 'exact' };
   if (M.isDatePart(q)) return { skip: 'A date part with no context.' };
   const options = field.options || [];
@@ -176,6 +176,14 @@ const CONSENT = /\b(agree|accept|acknowledge|consent|certify|attest|i understand
 const FACT = /\b(have you|were you|are you|do you have|did you|convicted|terminated|fired|violat|felony|years of)\b/i;
 const AFFIRM = /^(yes\b|i (agree|accept|acknowledge|consent|understand|certify|attest|confirm)|agree|accept|acknowledge|consent|confirm|i have read)/i;
 const DENY = /\b(not|no|decline|disagree|don.?t|do not|refuse|reject)\b/i;
-export const isConsent = (field) => !M.SENSITIVE.test(field.question) && CONSENT.test(field.question) && !FACT.test(field.question);
+// A private ID field asks for the number. An agreement on a choice field only mentions one: "I agree to submit the I-9
+// ... a valid social security number is required" (Pennant, Nov 18) has "I Acknowledge" to pick, not an SSN box.
+const CHOICE_KINDS = new Set(['listbox', 'multiselect', 'radio', 'select', 'checkbox', 'checkgroup']);
+export const isPrivateId = (field) => {
+  const q = String(field?.question || '');
+  return M.SENSITIVE.test(q) && !(CHOICE_KINDS.has(field?.kind) && CONSENT.test(q) && !FACT.test(q));
+};
+export const isSourceQuestion = (q) => SOURCE_Q.test(String(q || ''));
+export const isConsent = (field) => !isPrivateId(field) && CONSENT.test(field.question) && !FACT.test(field.question);
 // The option that accepts, or -1. For a box with no options, accepting is ticking it.
 export const acceptOption = (options = []) => options.findIndex((o) => AFFIRM.test(String(o).trim()) && !DENY.test(String(o)));
