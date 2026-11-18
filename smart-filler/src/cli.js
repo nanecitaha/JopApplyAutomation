@@ -19,11 +19,12 @@ import { LIKELY_EXISTS, VERIFY_EMAIL_WAIT_MS, likelyExisting, needsEmailVerifica
 import { DONE, MAX_AI_CALLS, fillApplication, signInWith } from './engine.js';
 import { readPage } from './page.js';
 import { offlineReview } from './review-export.js';
+import { startRunObserver } from './run-observer.js';
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
   resume: { type: 'string' }, 'job-region': { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
-  'application-id': { type: 'string' },
+  'application-id': { type: 'string' }, observe: { type: 'boolean', default: false },
 } });
 const [command, inputUrl] = positionals;
 const url = plainUrl(inputUrl);
@@ -45,9 +46,15 @@ const progress = (fields) => {
 };
 const say = (t) => { console.log(`  ${t}`); progress({ state: 'running', message: t.trim() }); };
 
+let observer;
+
 async function fill() {
   progress({ state: 'running', message: 'Starting…' });
   if (!url) throw new Error('Give the job or apply page address.');
+  if (values.observe && !URL.canParse(url)) throw new Error('--observe requires an absolute job URL.');
+  if (values.observe && (values.submit || values.headless || values['application-id'])) {
+    throw new Error('--observe requires visible Chrome and cannot be used with --submit or --application-id.');
+  }
   const config = loadConfig();
   const app = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
   let resume = resolve(values.resume || resolve(ROOT, app.backup_resume_path || 'private/resume-backup.pdf'));
@@ -117,7 +124,13 @@ async function fill() {
       }
       say('The site wants the account verified: looking in Gmail for its email (up to 3 minutes)…');
       const since = new Date(new Date(saved.created_at).getTime() - 10 * 60_000);
-      const mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: VERIFY_EMAIL_WAIT_MS, expectedHost: siteKey });
+      let mail;
+      try {
+        mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: VERIFY_EMAIL_WAIT_MS, expectedHost: siteKey });
+      } catch {
+        auditEvent({ type: 'account.verification_unavailable', at: new Date().toISOString() });
+        return { ok: false, status: 'needs_human', reason: 'The configured email verification service is unavailable. Reconnect Gmail or verify the Workday account using its email, then retry.' };
+      }
       if (!mail?.link) return likelyExisting(saved, r) ? exists() : { ok: false, reason: 'Sign-in was refused; no matching verification email was found. Account creation is unconfirmed; a wrong password or lock cannot be ruled out.' };
       say(`Opening the link in "${mail.subject}"`);
       await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
@@ -187,6 +200,12 @@ async function fill() {
   const { chromium } = await import('playwright-core');
   const ctx = await chromium.launchPersistentContext(config.profileDir, { channel: 'chrome', headless: values.headless, viewport: { width: 1280, height: 900 } });
   const page = ctx.pages()[0] || (await ctx.newPage());
+  if (values.observe) {
+    observer = await startRunObserver(reportsDir, page, url, console.warn);
+    console.log(`Browser session: ${observer.id} (${observer.browser})`);
+    console.log(`Run monitor: ${observer.url}`);
+    console.log(`Browser diagnostics: ${observer.folder}`);
+  }
   // A field that doesn't respond (Workday redraws them) is given up on after 5 seconds, not Playwright's 30: it's
   // marked failed and the run moves on. Page loads keep their longer limit.
   page.setDefaultTimeout(5000);
@@ -204,6 +223,7 @@ async function fill() {
     mkdirSync(pagesDir, { recursive: true });
     const stem = `${String(++pageNo).padStart(2, '0')}-${label.replace(/[^\w]+/g, '-')}`;
     writeFileSync(join(pagesDir, `${stem}.html`), await page.content().catch(() => ''));
+    await observer?.screenshot();
     if (/^review$/i.test(label.trim())) {
       const offline = await page.evaluate(offlineReview).catch(() => null);
       if (offline) writeFileSync(join(pagesDir, `${stem}-Offline.html`), offline, { mode: 0o600 });
@@ -233,6 +253,7 @@ async function fill() {
   const auditPath = join(reportsDir, `${run}-audit.jsonl`);
   let auditWriteFailed = false;
   const auditEvent = (event) => {
+    observer?.audit(event);
     try { appendFileSync(auditPath, JSON.stringify(event) + '\n', { mode: 0o600 }); }
     catch { if (!auditWriteFailed) say('Could not write the audit timeline.'); auditWriteFailed = true; }
   };
@@ -252,6 +273,9 @@ async function fill() {
     ai: values['no-ai'] ? null : (questions) => api.aiAnswer(questions, url),
     jobCheck: (questions) => api.jobCheck(questions),
     log: say });
+
+  observer?.stop(r.status, r.blockers, r.pages.at(-1)?.step);
+  await observer?.screenshot();
 
   if (!auditWriteFailed) console.log(`Audit timeline: ${auditPath}`);
   for (const p of r.pages) {
@@ -301,13 +325,19 @@ async function fill() {
   // draft). Manual, and the Fill button, leave the window open so you can finish it there.
   const autoBatch = values.submit && !!values['application-id'];
   if (autoBatch && r.status !== 'submitted') say(`Needs you: ${r.reason} The window is closed; Workday keeps the draft.`);
-  if (!values.headless && !autoBatch && !['submitted', 'account_issue'].includes(r.status)) {
-    console.log('The window stays open so you can look it over or finish it. Close it when you are done.');
+  if (values.observe || (!values.headless && !autoBatch && !['submitted', 'account_issue'].includes(r.status))) {
+    console.log(values.observe ? 'Diagnostic paused. Close the filler window when finished inspecting.' :
+      'The window stays open so you can look it over or finish it. Close it when you are done.');
     // Optional choices left blank (no option said the saved answer) are named, so they're looked at before Submit.
     const blank = (r.review || []).filter((v) => !v.required).map((v) => v.question.slice(0, 50));
     const look = blank.length ? ` Left blank for you to choose: ${blank.slice(0, 4).join('; ')}${blank.length > 4 ? `; and ${blank.length - 4} more` : ''}.` : '';
     const checkThese = status.length ? ` Check these answers the AI worded for you: ${status.slice(0, 3).map((c) => `${c.question.slice(0, 40)} = ${c.chose.slice(0, 40)}`).join('; ')}.` : '';
-    progress({ state: 'waiting', ...final, message: r.status === 'ready' ? `Filled to Review.${look}${checkThese} Check it and click Submit in the filler window, or close the window to leave it.` : `Needs you: ${r.reason}` });
+    const message = values.observe
+      ? `Diagnostic stopped (${r.status}). Close the filler window when finished inspecting.`
+      : r.status === 'ready'
+        ? `Filled to Review.${look}${checkThese} Check it and click Submit in the filler window, or close the window to leave it.`
+        : `Needs you: ${r.reason}`;
+    progress({ state: 'waiting', ...final, message });
     // Watch the window: a confirmation page means you submitted it; a closed window means you left it.
     // Every way out clears both timers: a timer left running keeps this process alive, and the server then refuses
     // every later job as "already filling a job".
@@ -322,15 +352,24 @@ async function fill() {
       }, 2000);
     });
     if (submitted) Object.assign(final, { status: 'submitted', reason: 'You submitted it in the filler window.' });
-    else if (r.status === 'ready') Object.assign(final, { status: 'needs_human', reason: 'Filled to Review; the window was closed without submitting.' });
+    else if (!values.observe && r.status === 'ready') Object.assign(final, { status: 'needs_human', reason: 'Filled to Review; the window was closed without submitting.' });
   }
   progress({ state: 'done', ...final, message: final.reason });
   await ctx.close().catch(() => {});
 }
 
 async function main() {
-  if (command === 'fill') return fill();
-  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X] [--application-id N]');
+  if (command === 'fill') {
+    try { return await fill(); }
+    catch (error) {
+      observer?.stop('failed');
+      await observer?.screenshot();
+      throw error;
+    } finally {
+      await observer?.close();
+    }
+  }
+  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X] [--application-id N] [--observe]');
 }
 
 // Once the run has said it's done, the process ends, whatever handles are still open (Gmail, timers).

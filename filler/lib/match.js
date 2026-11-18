@@ -36,6 +36,7 @@
       .replace(/\((e\.?g\.?|i\.?e\.?|such as|for example|ex\.?)[^)]*\)/g, ' ')
       .replace(/\b(role|position|opportunity|opening|posting)\b/g, 'job')
       .replace(/\bneed\b/g, 'require')
+      .replace(/\bzipcode\b/g, 'zip code')
       .replace(/\bunited states of america\b|\bunited states\b|\bu\.s\.a\.?|\bu\.s\.?(?=\W|$)|\busa\b/g, ' us ')
       .replace(/[^a-z0-9#+.\s'/-]/g, ' ')
       .replace(/(^|\s)[.'/-]+|[.'/-]+(?=\s|$)/g, ' ')
@@ -269,7 +270,7 @@
     ['address', 'Street address', ['address', 'street address', 'address line 1', 'street']],
     ['city', 'City', ['city']],
     ['state', 'State', ['state', 'state province', 'province']],
-    ['zip', 'ZIP code', ['zip', 'zip code', 'postal code', 'zip postal code']],
+    ['zip', 'ZIP code', ['zip', 'zip code', 'zipcode', 'postal code', 'postcode', 'zip postal code']],
     ['country', 'Country', ['country', 'country of residence'], 'United States'],
     ['location', 'Location (City, State)', ['location', 'current location', 'city state', 'where are you located',
       'location city', 'where are you currently located']],

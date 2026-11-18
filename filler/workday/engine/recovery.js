@@ -31,7 +31,8 @@ export const ACTION_FOR = { text: 'fill', textarea: 'fill', date: 'fill', select
 // Questions where only the owner's own saved answer may be chosen: identity (EEO), legal status, and consent. The AI
 // can help read the control, but its judgment alone never picks the answer.
 export const PROTECTED = /\b(race|racial|ethnic|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit|disabled|veteran|military service|armed forces|work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|sponsor|visa|consent|i agree|i acknowledge|terms (and|&) conditions|terms of (use|service)|privacy (policy|notice))/i;
-export const isProtected = (field) => PROTECTED.test(`${field.question || ''} ${(field.options || []).join(' ')}`);
+export const SOURCE_Q = /how did you (first )?(hear|find|learn|come across)|where did you (hear|find|see|learn)|how were you (referred|introduced)|(referral|recruiting|candidate|job|application) source|^source$|hear about (us|this)/i;
+export const isProtected = (field) => !SOURCE_Q.test(field.question || '') && PROTECTED.test(`${field.question || ''} ${(field.options || []).join(' ')}`);
 
 const RYES = /^(yes|y|true|on|checked)$/i;
 const RNO = /^(no|n|false|off|unchecked)$/i;
@@ -358,6 +359,15 @@ function linkedInProfile(value) {
   } catch {
     return null;
   }
+}
+
+export function canonicalProfile(value, field) {
+  if (!/\blinkedin\b/i.test(field.question || '')) return '';
+  const url = linkedInProfile(value);
+  if (!url) return '';
+  url.protocol = 'https:';
+  url.hostname = 'www.linkedin.com';
+  return url.href;
 }
 
 // Does a new value say the same as the saved answer?

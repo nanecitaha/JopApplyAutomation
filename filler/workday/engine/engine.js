@@ -3,14 +3,14 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, STATUS_FACTS, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
+import { ACTION_FOR, STATUS_FACTS, canonicalProfile, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, sameAnswer, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { runAudit } from './audit.js';
 import { agentPolicy, fieldAgent, selectLabel, shows } from './agent.js';
-import { acceptOption, bankAnswer, degreeNames, isConsent, isPrivateId } from './answers.js';
+import { M, acceptOption, bankAnswer, degreeNames, isConsent, isPrivateId } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const NEXT = /^(next|continue|save (and|&) continue|save and next)$/i;
+const NEXT = /^(next|continue|continue to application|save (and|&) continue|save and next)$/i;
 const SUBMIT = /^(submit( application)?|send application)$/i;
 // "Continue Application": Workday's button once a draft of this application is saved.
 const APPLY = /^(apply( now| for (this )?job)?|continue (my |your )?application)$/i;
@@ -151,6 +151,7 @@ async function shownValue(page, field) {
     const value = await chosenIn(page, field);
     return field.controlledList ? value : value.split(/\s*;\s*/)[0];
   }
+  if (field.searchable) return (await current(page, field))?.value || '';
   return at(page, field.id).evaluate((e) => (e.tagName === 'SELECT' ? e.options[e.selectedIndex]?.textContent : e.innerText || '').trim());
 }
 
@@ -159,21 +160,46 @@ async function shownValue(page, field) {
 // so the box is found anew by its own id, or by its label, rather than by the mark the page reader left on it; and
 // React sets the tick a moment after the click, so it is checked after a short wait, never clicked twice in a row.
 async function tick(page, id, label = '', on = true) {
-  const domId = await page.evaluate(({ sf, label }) => {
+  const identity = await page.evaluate(({ sf, label }) => {
     let el = document.querySelector(`[data-sf="${sf}"]`);
     const clean = (t) => String(t || '').replace(/\s+/g, ' ').replace(/\s*\*\s*$/, '').trim();
     if (!el && label) {
       const l = [...document.querySelectorAll('label[for]')].find((x) => clean(x.textContent) === label);
       el = l && document.getElementById(l.htmlFor);
     }
-    return el && el.id ? el.id : '';
-  }, { sf: id, label }).catch(() => '');
-  const el = domId ? page.locator(`[id="${domId}"]`).first() : at(page, id);
-  const right = async () => (await el.isChecked({ timeout: 2000 }).catch(() => !on)) === on;
+    if (!el) return null;
+    if (el.type === 'radio' && el.name) {
+      const selector = 'input[type="radio"][name="' + CSS.escape(el.name) + '"]';
+      const peers = [...document.querySelectorAll(selector)];
+      return { selector, index: peers.indexOf(el), count: peers.length };
+    }
+    return { domId: el.id || '' };
+  }, { sf: id, label }).catch(() => null);
+  const domId = identity?.domId;
+  // A radio is found again by its group name and place (a redraw gives it a new id), checked to be the same choice by
+  // its label, and marked so the click goes to it. Marking, rather than Playwright's nth(), also works in the
+  // extension's page wrapper (filler/workday/cdp-page.js).
+  const mark = `sf-radio-${id}`;
+  const el = identity?.selector ? page.locator(`[data-sf-radio="${mark}"]`).first() : domId ? page.locator(`[id="${domId}"]`).first() : at(page, id);
+  const sameTarget = async () => !identity?.selector || page.evaluate(({ selector, index, count, label, mark }) => {
+    const peers = [...document.querySelectorAll(selector)];
+    const input = peers[index];
+    if (peers.length !== count || !input) return false;
+    const clean = value => String(value || '').replace(/\s+/g, ' ').replace(/\s*[*✱]\s*$/, '').trim();
+    const labels = [...(input.labels || [])].map(node => clean(node.textContent));
+    const named = (input.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent).filter(Boolean).join(' ');
+    if (label && ![...labels, clean(named), clean(input.getAttribute('aria-label'))].includes(clean(label))) return false;
+    document.querySelectorAll(`[data-sf-radio="${mark}"]`).forEach(node => { if (node !== input) node.removeAttribute('data-sf-radio'); });
+    input.setAttribute('data-sf-radio', mark);
+    return true;
+  }, { ...identity, label, mark }).catch(() => false);
+  if (!await sameTarget()) return false;
+  const right = async () => await sameTarget() && (await el.isChecked({ timeout: 2000 }).catch(() => !on)) === on;
   if (await right()) return true;
   await el.setChecked(on, { force: true, timeout: 2000 }).catch(() => {});
   await sleep(400);
   if (await right()) return true;
+  if (!await sameTarget()) return false;
   await el.evaluate((e) => { const l = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (l || e).click(); }, null, { timeout: 2000 }).catch(() => {});
   await sleep(400);
   return right();
@@ -226,7 +252,15 @@ async function put(page, field, answer, choice = {}, { refind = null, key = null
     }
     await sleep(attempt ? 700 : 120);
     const now = await locate().catch(() => null);
-    if (now && holds(field.kind, now.value, answer, { hints: choice.hints, alts: choice.alternates, listed: choice.listed, fallback: choice.fallback, expect, question: field.question, type: field.type, maxLength: now.maxLength })) {
+    if (now && expect.phoneValue && samePhoneDigits(now.value, expect.phoneValue) && now.invalid) {
+      // Retention is not validation. Leave the actual validation error to blockersOf.
+      unresolved.delete(k);
+      audit('failed', 'the page retained the national number but marked it invalid');
+      return false;
+    }
+    const kept = now && (expect.textValue ? squash1(now.value) === squash1(expect.textValue) : expect.phoneValue ? samePhoneDigits(now.value, expect.phoneValue) :
+      holds(field.kind, now.value, answer, { hints: choice.hints, alts: choice.alternates, listed: choice.listed, fallback: choice.fallback, expect, question: field.question, type: field.type, maxLength: now.maxLength }));
+    if (kept) {
       unresolved.delete(k);
       audit('verified');
       return true;
@@ -260,6 +294,9 @@ const AI_PICKS = 12; // per run
 async function aiPick(ctx, field, u, options) {
   const none = (why = '', missing = []) => ({ why, missing });
   if (!options.length || isPrivateId(field) || (ctx.picks || 0) >= AI_PICKS) return none();
+  // A recognized degree already has explicit aliases. A model cannot add a specialization
+  // to a saved level (Bachelor's -> B.A.) when none of those aliases matched.
+  if (/\bdegree\b/i.test(field.question) && degreeNames(u.saved).length) return none('No offered degree preserves the saved degree type or level.');
   const offered = (label) => { const x = String(label ?? '').trim(); return options.find((o) => o === x) || options.find((o) => o.trim().toLowerCase() === x.toLowerCase()) || null; };
   const kind = field.kind === 'multiselect' ? 'listbox' : field.kind;
   const declines = disclosureOptOutOptions(field, u.saved, options).slice(0, 60);
@@ -355,7 +392,7 @@ function errorsOnPage(ids) {
     if (!el) continue;
     const described = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean).map((x) => document.getElementById(x))
       .filter((d) => d && visible(d) && text(d) && (d.matches(ALERT) || /^error/i.test(d.id)));
-    const box = el.closest('[data-automation-id^="formField-"]');
+    const box = el.closest('[data-automation-id^="formField-"], fieldset, .application-question, [role="group"]');
     const mine = [...new Set([...described, ...alerts.filter((a) => box && box.contains(a))])];
     mine.forEach((a) => owned.add(a));
     if (mine.length) fields[id] = [...new Set(mine.map(text))].join(' ').slice(0, 300);
@@ -477,7 +514,94 @@ export function withoutDialCode(answer, field, fields = []) {
   return m ? s.slice(m[0].length).trim() : s;
 }
 
+const PHONE_TEXT = /^[+\d().\s-]+$/;
+const phoneDigits = (value) => String(value).replace(/\D/g, '');
+const samePhoneDigits = (value, expected) => PHONE_TEXT.test(value) && phoneDigits(value) === expected;
 const squash1 = (x) => String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// Pair a phone input with its selected calling code by the widget's shared ID prefix or its own field group. Next to
+// such a box the number goes in as national digits only: the saved "+44 7700 900123", or what withoutDialCode left of
+// it ("7700 900123"), becomes "7700900123". A number with another country's code is left alone ('').
+async function nationalPhoneValue(el, field, answer) {
+  const text = String(answer).trim();
+  if (field.kind !== 'text' || !(field.type === 'tel' || PHONE_Q.test(field.question)) ||
+    /extension|device type|country code|calling code/i.test(field.question) || !/^\+?[1-9(]/.test(text) || !PHONE_TEXT.test(text)) return '';
+  const code = await el.evaluate(input => {
+    const group = input.closest('fieldset, [role="group"]');
+    const prefix = input.id.includes('--') ? input.id.split('--')[0] + '--' : '';
+    const controls = [...document.querySelectorAll('input[id], select[id], button[id]')].filter(control => {
+      if (control === input || !(group?.contains(control) || (prefix && control.id.startsWith(prefix)))) return false;
+      const label = [...(control.labels || [])].map(node => node.textContent).join(' ') || control.getAttribute('aria-label') || '';
+      return /\b(?:country\s+(?:phone\s+)?code|calling code|dial(?:ing)? code)\b/i.test(label);
+    });
+    if (controls.length !== 1) return '';
+    const control = controls[0];
+    const widget = control.closest('[data-automation-id="multiSelectContainer"]');
+    const selected = widget ? [...widget.querySelectorAll('[data-automation-id="selectedItem"]')].map(node => node.textContent) :
+      [control.selectedOptions?.[0]?.textContent || control.value || control.textContent];
+    return selected.length === 1 ? /\+(\d{1,3})(?!\d)/.exec(selected[0])?.[1] || '' : '';
+  }).catch(() => '');
+  const digits = phoneDigits(text);
+  if (!code || digits.length > 15) return '';
+  if (text.startsWith('+') && !text.startsWith(`+${code}`)) return '';
+  const national = text.startsWith('+') ? digits.slice(code.length) : digits;
+  return (code === '1' ? national.length === 10 : national.length >= 6) ? national : '';
+}
+
+// A location box with its own suggestion list (Lever's "Current location"): the saved place is typed and the suggestion
+// that names every part of it ("Example City, CA" -> "Example City, CA, USA") is clicked. Only location questions: any
+// other text box, and a location no suggestion names in full, is filled as plain text as before (null).
+const LOCATION_Q = /\b(location|city|town|where (are )?you (currently )?(located|live|based))\b/i;
+async function fillSuggestion(page, el, field, answer) {
+  if (!LOCATION_Q.test(field.question || '') || PHONE_Q.test(field.question || '')) return null;
+  const selector = '[class*="dropdown-results" i], [class*="suggestion-list" i], [class*="suggestions" i], [class*="autocomplete-results" i]';
+  const hasList = await el.evaluate((input, selector) => {
+    let ancestor = input.parentElement;
+    for (let depth = 0; ancestor && depth < 3; depth++, ancestor = ancestor.parentElement) {
+      if (ancestor.querySelectorAll('input:not([type="hidden"]), select, textarea').length > 1) return false;
+      if (ancestor.querySelector(selector)) return true;
+    }
+    return false;
+  }, selector);
+  if (!hasList) return null;
+  await el.fill(String(answer));
+  await el.evaluate((input, answer) => {
+    for (const type of ['keydown', 'keyup']) input.dispatchEvent(new KeyboardEvent(type, { key: answer.slice(-1) || 'a', bubbles: true }));
+  }, String(answer));
+  let options = [];
+  for (let wait = 0; wait < 24 && !options.length; wait++) {
+    await sleep(250);
+    options = await el.evaluate((input, selector) => {
+      let ancestor = input.parentElement;
+      for (let depth = 0; ancestor && depth < 3; depth++, ancestor = ancestor.parentElement) {
+        const list = ancestor.querySelector(selector);
+        if (!list) continue;
+        return [...list.children].filter(node => node.getBoundingClientRect().width > 0 && node.innerText.trim())
+          .map((node, index) => {
+            const id = input.dataset.sf + '-' + index;
+            node.setAttribute('data-sf-suggestion', id);
+            return { id, text: node.innerText.trim() };
+          });
+      }
+      return [];
+    }, selector);
+  }
+  // Every part of the saved place must be in the suggestion: "Arlington, VA" never takes "Arlington, TX".
+  const parts = String(answer).split(',').map((part) => M.normalize(part)).filter(Boolean);
+  const names = (text) => { const t = ` ${M.normalize(text)} `; return parts.every((part) => t.includes(` ${part} `)); };
+  const fitting = options.filter((option) => names(option.text));
+  const index = fitting.length ? M.bestOption(fitting.map((option) => option.text), String(answer), []) : -1;
+  if (index < 0) {
+    await el.fill('');
+    return null;
+  }
+  const label = fitting[index].text;
+  const option = page.locator(`[data-sf-suggestion="${fitting[index].id}"]`);
+  if (await page.evaluate((id) => document.querySelectorAll(`[data-sf-suggestion="${id}"]`).length, fitting[index].id) !== 1) { await el.fill(''); return null; }
+  await option.click();
+  await el.blur();
+  return { textValue: label };
+}
 
 // Whether a field's value (as the page reader reads it) is what was put in.
 // expect: what the fill did, when it knows: { picked: [option labels clicked] } or { checked: true/false }.
@@ -490,6 +614,7 @@ export function holds(kind, value, answer, { hints = [], alts = [], listed = fal
     case 'textarea': {
       if (!want) return true;
       if (v === want) return true;
+      if (canonicalProfile(answer, { question }) && canonicalProfile(value, { question }) === canonicalProfile(answer, { question })) return true;
       // A phone number the site formats its own way, (555) 555-0123 or +1 555 555 0123: only in a phone field.
       // The whole number must match; the only difference allowed is the US/Canada country code 1 added or dropped.
       if (type === 'tel' || PHONE_Q.test(question)) {
@@ -522,7 +647,7 @@ export function holds(kind, value, answer, { hints = [], alts = [], listed = fal
       const shown = String(value).split(/\s*;\s*/).map(squash1).filter(Boolean);
       // Every option the fill clicked is what the field now shows.
       if (expect?.picked?.length) {
-        if (expect.picked.every((p) => shown.includes(squash1(p)))) return true;
+        if (expect.picked.every((p) => shown.includes(squash1(p)) || shown.some((value) => sameAnswer(value, p, { question })))) return true;
         // "How did you hear" (listed): any job site is true, so a site that ends up showing another job site than the
         // one clicked (Workday's "Job Board" list settling on "Indeed") still holds a true answer. Checked below by the
         // same rule as the fill. Every other question needs exactly what was clicked.
@@ -542,11 +667,17 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
   const choose = (options, said) => resolveChoice(options, said, field, choice);
   switch (field.kind) {
     case 'text':
-    case 'textarea':
-      await el.fill(String(answer));
+    case 'textarea': {
+      if (field.kind === 'text') {
+        const suggestion = await fillSuggestion(page, el, field, answer);
+        if (suggestion !== null) return suggestion;
+      }
+      const phoneValue = await nationalPhoneValue(el, field, answer);
+      await el.fill(phoneValue || canonicalProfile(answer, field) || String(answer));
       await el.evaluate((e) => e.dispatchEvent(new Event('blur', { bubbles: true })));
       await el.blur().catch(() => {});
-      return {};
+      return phoneValue ? { phoneValue } : {};
+    }
     case 'select': {
       const c = choose(field.options, answer);
       if (!c.ok) return { unresolved: c.reason };
@@ -597,8 +728,17 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
       return picked.length ? { picked } : false;
     }
     case 'listbox': {
-      const options = await openOptions(page, field);
-      const c = choose(options.map((o) => o.label), answer);
+      let options = await openOptions(page, field);
+      let c = choose(options.map((o) => o.label), answer);
+      if (!c.ok && field.searchable) {
+        await el.fill(String(answer));
+        for (let wait = 0; wait < 15; wait++) {
+          await sleep(200);
+          options = await page.evaluate(readOpenOptions);
+          c = choose(options.map(option => option.label), answer);
+          if (c.ok) break;
+        }
+      }
       if (!c.ok) { await closePopup(page); return { unresolved: c.reason }; }
       await at(page, options.find((o) => o.label === c.label).id).click();
       await sleep(300);
@@ -663,7 +803,25 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
             const said2 = added.length ? choose(added, said) : null;
             return said2?.ok ? said2.label : null;
           };
-          const picked = await observeUntil(() => chosenIn(page, field), (value) => !!keptAs(value));
+          // Workday can redraw the clicked entry as a radio button with the same label that must be clicked to commit
+          // it: that radio, and only that one, is clicked once while waiting for the chip.
+          let confirmed = false;
+          const picked = await observeUntil(async () => {
+            const value = await chosenIn(page, field);
+            if (!keptAs(value) && !confirmed) {
+              const confirm = (await page.evaluate(readOpenOptions)).find((o) => o.radio && o.label === selected);
+              if (confirm) {
+                confirmed = true;
+                const marked = await at(page, confirm.id).evaluate((row) => {
+                  const radio = row.querySelector('[data-automation-id="radioBtn"], input[type="radio"], [role="radio"]');
+                  if (radio) radio.setAttribute('data-sf-confirm', row.dataset.sf);
+                  return !!radio;
+                }).catch(() => false);
+                if (marked) await page.locator(`[data-sf-confirm="${confirm.id}"]`).first().click().catch(() => {});
+              }
+            }
+            return value;
+          }, (value) => !!keptAs(value));
           await closePopup(page);
           const kept = keptAs(picked);
           if (kept) return { picked: [kept] };
@@ -876,6 +1034,10 @@ const RESUME_BOX = /resume|résumé|\bcv\b/i;
 // failed upload. what: 'resume' or 'cover letter'.
 async function attach(page, upload, file, what) {
   const name = file.split(/[\\/]/).pop(); // a Windows path has backslashes
+  await at(page, upload.id).evaluate((input, sf) => {
+    const box = input.closest('[data-automation-id^="formField-"], .file-upload, .application-question, [role="group"], fieldset') || input.parentElement?.parentElement;
+    if (box) box.setAttribute('data-sf-upload', sf);
+  }, upload.id).catch(() => {});
   let state = 'selected';
   for (let attempt = 0; attempt < 2 && state !== 'accepted' && !state.startsWith('rejected'); attempt++) {
     await at(page, upload.id).setInputFiles(file).catch(() => {});
@@ -899,9 +1061,9 @@ async function attach(page, upload, file, what) {
 async function uploadState(page, field, name) {
   return page.evaluate(({ sf, name }) => {
     let input = document.querySelector(`[data-sf="${sf}"]`);
-    if (!input) { const all = [...document.querySelectorAll('input[type="file"]')]; if (all.length === 1) [input] = all; }
-    if (!input) return 'lost';
-    const box = input.closest('[data-automation-id^="formField-"]') || input.parentElement;
+    const marked = document.querySelector(`[data-sf-upload="${sf}"]`);
+    if (!input && !marked) return 'lost';
+    const box = marked || input.closest('[data-automation-id^="formField-"], .file-upload, .application-question, [role="group"]') || input.parentElement;
     const text = String(box.innerText || '');
     const error = [...box.querySelectorAll('[role="alert"], [data-automation-id*="rror"], [aria-invalid="true"]')].map((e) => e.innerText || '').join(' ').trim();
     if (error && /error|fail|too large|size|not supported|invalid|could not|unable/i.test(error)) return `rejected: ${error.slice(0, 140)}`;
@@ -1611,12 +1773,12 @@ async function safeNext(page, id) {
   if (/^review$/i.test(current.step.name) || (current.step.of && current.step.n === current.step.of)) return false;
   const button = current.buttons.find(b => b.id === id);
   if (!button || !NEXT.test(button.label) || SUBMIT.test(button.label)) return false;
-  return at(page, id).evaluate(el => {
+  return at(page, id).evaluate((el, nextPattern) => {
     const label = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim();
-    if (!/^(next|continue|save (and|&) continue|save and next)$/i.test(label)) return false;
+    if (!new RegExp(nextPattern, 'i').test(label)) return false;
     window.__sfNextClick = true;
     try { el.click(); return true; } finally { window.__sfNextClick = false; }
-  });
+  }, NEXT.source);
 }
 
 function guardSubmission() {
@@ -1711,6 +1873,19 @@ export async function fillApplication(page, opts) {
 
 const emailSignIn = (button) => /^sign in with email$/i.test(button.label.trim());
 
+// Where a page is, without its query string or #hash: a site that rejects Next can still change those (Paycom adds
+// ?attempt=...), so only a new route counts as moving on.
+const routeOf = (url) => { try { const u = new URL(url); return u.origin + u.pathname; } catch { return String(url || ''); } };
+// A single-address application (Paycom) shows its next step in place: the form counts as new only when most of the
+// questions that were there are gone. One question added or taken away (a failed Next showing "If yes, explain") is not.
+function newForm(before, after) {
+  const asked = (s) => (s.fields || []).map((f) => `${f.kind}|${f.question}`);
+  const was = asked(before);
+  if (!was.length) return asked(after).length > 0;
+  const now = new Set(asked(after));
+  return was.filter((q) => now.has(q)).length < was.length / 2;
+}
+
 async function recoverNavigation(page, ctx, state) {
   const history = [];
   const outcome = (status, control) => ctx.audit.navigation(state.step.name, status, control);
@@ -1719,7 +1894,7 @@ async function recoverNavigation(page, ctx, state) {
       && !NEXT.test(button.label));
   const buttonShape = (s) => s.buttons.map((button) => [button.label, button.disclosure]).join('|');
   const advanced = (before, after) => after.captcha || after.passwords.length > before.passwords.length
-    || after.step.n !== before.step.n || after.step.name !== before.step.name || after.url !== before.url
+    || after.step.n !== before.step.n || after.step.name !== before.step.name || routeOf(after.url) !== routeOf(before.url)
     || after.fields.map((field) => field.question).join('\n') !== before.fields.map((field) => field.question).join('\n')
     || after.buttons.some((button) => NEXT.test(button.label));
   for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
@@ -2019,7 +2194,9 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (SUBMIT.test(next.label)) return result('needs_human', `${label}: refusing to click "${next.label}" as Next.`);
     const before = state;
     log(`${label}: Next`);
-    const movedOn = (s) => s.step.n !== before.step.n || s.url !== before.url || s.step.name !== before.step.name;
+    // Tracking and request parameters can change when a site rejects Next. Verify a route, step, or form change.
+    const movedOn = (s) => s.step.n !== before.step.n || s.step.name !== before.step.name ||
+      routeOf(s.url) !== routeOf(before.url) || newForm(before, s);
     // Every Next, first try and each retry, goes through the same blocker check (guardedNext).
     const go = await guardedNext(page, next.id, label, ctx);
     if (go.blocked) return result('needs_human', go.blocked);

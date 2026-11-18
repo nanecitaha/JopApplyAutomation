@@ -10,6 +10,15 @@ const bank = () => {
   return b;
 };
 
+test('an explicit instruction to enter today’s date uses today without inferring applicant dates', () => {
+  const question = "Acknowledgement: If there are any changes in the responses provided herein, you will promptly share those updates with your assigned recruiter. Please acknowledge this by entering today's date.";
+  const d = new Date();
+  const expected = `${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}/${d.getFullYear()}`;
+  assert.deepEqual(bankAnswer({ question, kind:'text' }, {}), { answer:expected, source:'today', kind:'exact' });
+  assert.equal(bankAnswer({ question:'Were you employed as of today’s date?', kind:'text' }, {}), null);
+  assert.equal(bankAnswer({ question:'Please provide your graduation date.', kind:'date' }, {}), null);
+});
+
 test('a phone extension, middle name or second address line never takes a look-alike answer', () => {
   for (const question of ['Phone Extension', 'Middle Name', 'Address Line 2']) assert.equal(bankAnswer({ question, kind: 'text' }, bank()), null, question);
   assert.equal(bankAnswer({ question: 'Phone Number', kind: 'text' }, bank()).answer, '(555) 555-0123');

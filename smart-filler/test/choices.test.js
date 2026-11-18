@@ -228,7 +228,7 @@ writeFileSync(resume, '%PDF-1.4 test');
 const DEGREES = ['High School Diploma', 'Bachelor of Arts (B.A)', 'Bachelor of Science (B.S)', 'Master of Science (M.S)'];
 const FIELDS = ['Computer and Information Science', 'Mathematics'];
 // My Experience only, stopped before Next (a dry run): what the page holds is read back from it.
-async function school(education, { degrees = DEGREES, fields = FIELDS, optionalDegree = false, shows = '' } = {}) {
+async function school(education, { degrees = DEGREES, fields = FIELDS, optionalDegree = false, shows = '', repair = null, ai = null } = {}) {
   const mock = await startMock();
   const page = await browser.newPage();
   try {
@@ -237,11 +237,24 @@ async function school(education, { degrees = DEGREES, fields = FIELDS, optionalD
         // shows: Field of Study already holds a choice when its box appears (a saved draft of the application).
         + (shows ? `<script>new MutationObserver(() => { const list = document.querySelector('[data-automation-id="formField-edu-1-field"] [data-automation-id="selectedItemList"]'); if (list && !list.dataset.preset) { list.dataset.preset = 1; list.innerHTML = '<li><div role="option" data-automation-id="selectedItem">${shows}</div></li>'; } }).observe(document.body, { childList: true, subtree: true })</script>` : '') }));
     const experience = { jobs: [{ title: 'Engineer', company: 'Acme', from: '07/2023', current: true }], education: [education] };
-    const r = await fillApplication(page, { url: `${mock.base}/step/1`, bank: bank({}, { linkedin: 'https://linkedin.com/in/testy' }), resume, experience, dryRun: true });
+    const r = await fillApplication(page, { url: `${mock.base}/step/1`, bank: bank({}, { linkedin: 'https://linkedin.com/in/testy' }), resume, experience, dryRun: true, repair, ai });
     const v = await page.evaluate(() => values());
     return { r, rows: r.pages.flatMap((p) => p.fields), v, log: mock.log };
   } finally { await page.close(); mock.server.close(); }
 }
+
+test('an AI fallback cannot specialize a saved degree level into B.A.', async () => {
+  let degreeCalls = 0;
+  const repair = async field => {
+    if (/degree/i.test(field.question)) degreeCalls++;
+    return { action:'select',target:field.target,value:'Bachelor of Arts (B.A)' };
+  };
+  const { r, v } = await school({ school:'Test University',degree:"Bachelor's",field:'Mathematics' }, { repair });
+  assert.equal(v['edu-1-degree'], '');
+  assert.equal(r.status, 'needs_human');
+  assert.equal(degreeCalls, 0);
+  assert(!r.aiChoices.some(field=>/degree/i.test(field.question)));
+});
 
 test('experience.json: "B.S." and a Field of Study the list has are chosen', async () => {
   const { r, rows, v } = await school({ school: 'Test University', degree: 'B.S.', field: 'Mathematics' });

@@ -1,4 +1,4 @@
-import { resolveChoice } from './recovery.js';
+import { resolveChoice, SOURCE_Q } from './recovery.js';
 
 // This file also runs inside Smart Filler (a copy in filler/workday/engine/, docs/phase-3-workday.md), where the
 // extension has loaded match.js already and the server's key travels in headers the extension gives. Only under Node
@@ -20,6 +20,7 @@ const THRESHOLD = 0.6;
 const today = () => { const d = new Date(); return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}/${d.getFullYear()}`; };
 // "Date" alone, beside a signature or a self-identification form, is today's date.
 const TODAY = /^(today'?s date|date( signed)?|signature date)$/i;
+const ENTER_TODAY = /\b(?:enter|entering|provide|providing|write|writing)\s+(?:today['’]?s date)\b/i;
 const CHOICE = new Set(['listbox', 'select', 'radio', 'checkgroup', 'multiselect']);
 
 // The person's answer bank, read straight from the database (read-only).
@@ -36,7 +37,7 @@ export function bankAnswer(field, entries) {
   const q = field.question;
   if (!q) return { skip: 'The field has no label.' };
   if (isPrivateId(field)) return { skip: 'Private ID field: never filled automatically.' };
-  if ((field.kind === 'text' || field.kind === 'date') && TODAY.test(q.trim())) return { answer: today(), source: 'today', kind: 'exact' };
+  if ((field.kind === 'text' || field.kind === 'date') && (TODAY.test(q.trim()) || ENTER_TODAY.test(q))) return { answer: today(), source: 'today', kind: 'exact' };
   if (M.isDatePart(q)) return { skip: 'A date part with no context.' };
   const options = field.options || [];
   // "How did you hear about us?": we found the job on a job site, so any job-site answer is true. Your saved answer
@@ -164,7 +165,6 @@ export function degreeNames(saved) {
   return [];
 }
 
-const SOURCE_Q = /how did you (first )?(hear|find|learn|come across)|where did you (hear|find|see|learn)|how were you (referred|introduced)|(referral|recruiting|candidate|job|application) source|^source$|hear about (us|this)/i;
 // Job sites first (that's where the jobs come from), then the company's own site, then Other.
 const SOURCES = ['Indeed', 'LinkedIn', 'Job Board', 'Job Boards', 'Job Sites', 'Job Site', 'Online Job Board', 'Internet Job Board', 'Job Posting',
   'Career Site', 'Careers Site', 'Company Career Site', 'Careers Page', 'Company Website', 'Website', 'Internet', 'Online', 'Other'];
@@ -172,8 +172,9 @@ const SOURCES = ['Indeed', 'LinkedIn', 'Job Board', 'Job Boards', 'Job Sites', '
 // Required consent questions ("I have read and agree to the terms", "I acknowledge the privacy notice", "I certify
 // this is true") are accepted: not accepting ends the application. Only consents, never facts about you: a question
 // that asks what you have done ("Have you ever been convicted...") is not a consent, whatever words it uses.
-const CONSENT = /\b(agree|accept|acknowledge|consent|certify|attest|i understand|i have read|read and understand|terms (and|&) conditions|terms of (use|service)|privacy (notice|policy|statement))\b/i;
+const CONSENT = /\b(agree|accept|acknowledge|consent|certify|attest|i understand|i have read|read and understand|terms (and|&) conditions|terms of (use|service)|privacy (notice|policy|statement)|allow us to process your personal information)\b/i;
 const FACT = /\b(have you|were you|are you|do you have|did you|convicted|terminated|fired|violat|felony|years of)\b/i;
+const COMMUNICATION_PREFERENCE = /\bsms\b|text (messages?|communications?|messaging)|marketing|newsletter|subscribe/i;
 const AFFIRM = /^(yes\b|i (agree|accept|acknowledge|consent|understand|certify|attest|confirm)|agree|accept|acknowledge|consent|confirm|i have read)/i;
 const DENY = /\b(not|no|decline|disagree|don.?t|do not|refuse|reject)\b/i;
 // A private ID field asks for the number. An agreement on a choice field only mentions one: "I agree to submit the I-9
@@ -184,6 +185,7 @@ export const isPrivateId = (field) => {
   return M.SENSITIVE.test(q) && !(CHOICE_KINDS.has(field?.kind) && CONSENT.test(q) && !FACT.test(q));
 };
 export const isSourceQuestion = (q) => SOURCE_Q.test(String(q || ''));
-export const isConsent = (field) => !isPrivateId(field) && CONSENT.test(field.question) && !FACT.test(field.question);
+// A text-message or marketing opt-in is a preference, not a consent the application needs: it takes the saved answer.
+export const isConsent = (field) => !isPrivateId(field) && CONSENT.test(field.question) && !FACT.test(field.question) && !COMMUNICATION_PREFERENCE.test(field.question);
 // The option that accepts, or -1. For a box with no options, accepting is ticking it.
 export const acceptOption = (options = []) => options.findIndex((o) => AFFIRM.test(String(o).trim()) && !DENY.test(String(o)));

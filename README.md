@@ -233,6 +233,20 @@ node --no-warnings filler/test-harness/e2e-batch.js
 - Ashby and Lever have no keyword search; companies are added one at a time.
 - Move the Node code to Python.
 
+### Observe a Smart Filler run in Chrome
+
+```bash
+node smart-filler/src/cli.js fill "<job or apply URL>" --observe
+```
+
+Smart Filler launches visible Chrome with its configured filler profile and prints a session ID, a loopback monitor URL, and the local diagnostics directory. Open the monitor URL in the official Codex or Claude Chrome integration on the same machine. Match the session ID in the page to the one printed by the CLI. Close the filler window when inspection is complete. The monitor also exits with the filler process and the local artifacts remain available.
+
+The monitor is read-only. It shows main-page transitions, browser error categories, filler action outcomes, and the final status. It publishes no page HTML, console message text, live tab URLs, screenshots, or form values. The private diagnostics directory under `data/smart-filler/diagnostics/` contains the full ordered event timeline in `events.jsonl` and screenshots at page checkpoints and when filling stops. Screenshots mask inputs, editable fields, comboboxes, and iframes. Other rendered content can still contain applicant information, so review screenshots locally before sharing. Existing Smart Filler audit and report files are separate and can also contain applicant information.
+
+Observation mode rejects `--headless`, `--submit`, and `--application-id`. It uses the existing fill-only workflow and does not alter authentication, access challenges, field filling, or Review behavior. The existing CLI and server entry points behave as before when observation mode is omitted. The Chrome integration sees the monitor rather than the filler tab. It cannot inspect that tab's DOM, interact with the form, or transfer its browser session to the filler. The event timeline is a structured trace; native Playwright trace archives and raw console or network payload capture are excluded from this mode.
+
+The local integration check used the real CLI in visible Chrome with a temporary profile, an empty test database, and a two-step loopback fixture. Codex Chrome displayed the running timeline, browser errors, and the stop at Review. The fixture counted zero submission requests. Direct access to the separate filler tab was unavailable through the connected extension. Claude Chrome and live Workday were outside this check.
+
 ### Automatic field recovery
 
 The smart filler asks `/ai/repair` only after ordinary filling fails, a required field stays blank, or Next reports a validation error. It sends the affected field's label, current and original answer, constraints, related error text, choices (up to 60), and prior failed corrections. It does not send full-page HTML or screenshots. The AI returns only `set` with a replacement value, or `stop`; browser code executes the existing field interaction and checks progress by retrying Next. Corrections stay in the run report, not the answer bank.

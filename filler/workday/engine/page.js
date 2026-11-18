@@ -18,7 +18,7 @@ export function readPage() {
     const r = el.getBoundingClientRect();
     return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 2 && r.height > 2;
   };
-  const clean = (t) => String(t || '').replace(/\s+/g, ' ').replace(/\s*\*\s*$/, '').trim();
+  const clean = (t) => String(t || '').replace(/\s+/g, ' ').replace(/\s*[*✱]\s*$/, '').trim();
   const text = (el) => clean(el ? el.innerText || el.textContent : '');
   const starred = (el) => !!el && /\*\s*$/.test(String(el.innerText || el.textContent || '').trim());
   const labelEl = (el) => {
@@ -26,14 +26,16 @@ export function readPage() {
     const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((x) => document.getElementById(x)).find((x) => x && text(x));
     if (by) return by;
     const wrap = el.closest('label');
-    if (wrap && text(wrap)) return wrap;
+    if (wrap && text(wrap)) return wrap.querySelector('.application-label') || wrap;
+    const applicationQuestion = el.closest('.application-question');
+    if (applicationQuestion?.querySelector('.application-label')) return applicationQuestion.querySelector('.application-label');
     const field = el.closest('[data-automation-id^="formField-"]');
     const fl = field && field.querySelector('label, legend');
     return fl && text(fl) ? fl : null;
   };
   const labelOf = (el) => { const l = labelEl(el); return l ? text(l) : clean(el.getAttribute('aria-label') || el.placeholder || el.name || ''); };
   const isRequired = (el, label) => el.required || el.getAttribute('aria-required') === 'true' || starred(label);
-  const PLACEHOLDER = /^(select one|select|choose one|choose|please select|--.*--|)$/i;
+  const PLACEHOLDER = /^(select one|select|choose one|choose|please select|--.*--|)(?:\s*(?:\.{3}|…))?$/i;
   const heading = (el) => {
     const steps = document.querySelector('[data-automation-id="progressBarActiveStep"]');
     if (steps) return text(steps.querySelectorAll('label')[1] || steps);
@@ -66,28 +68,36 @@ export function readPage() {
     if (el.tagName === 'INPUT' && ['hidden', 'submit', 'button', 'image', 'reset', 'password'].includes(type)) continue;
     const base = { section: heading(el) };
     if (type === 'file') {
-      const box = el.closest('[data-automation-id^="formField-"]') || el.parentElement;
+      const box = el.closest('[data-automation-id^="formField-"], .file-upload, .application-question, [role="group"]') || el.parentElement;
       if (!visible(box)) continue;
       const files = [...box.querySelectorAll('[data-automation-id="file-upload-item"], [data-automation-id="file-upload-successful"], [data-automation-id="fileName"]')].map(text).filter(Boolean);
       const label = labelEl(el) || (box.querySelector('label, legend'));
-      fields.push({ ...base, id: id(el), kind: 'file', question: label ? text(label) : 'Resume', required: isRequired(el, label), value: files.join('; ') || (el.files && el.files.length ? el.files[0].name : '') });
+      const named = /cover[ _-]?letter/i.test(el.id + ' ' + el.name) ? 'Cover Letter' : /resume|\bcv\b/i.test(el.id + ' ' + el.name) ? 'Resume' : '';
+      fields.push({ ...base, id: id(el), kind: 'file', question: named || (label ? text(label) : 'Resume'), required: isRequired(el, label), value: files.join('; ') || (el.files && el.files.length ? el.files[0].name : '') });
       continue;
     }
     const styled = type === 'radio' || type === 'checkbox' || el.dataset.uxiWidgetType === 'selectinput' || !!el.closest('[data-automation-id="multiselectInputContainer"]');
-    if (!(styled ? present(el) : visible(el))) continue;
+    const comboContainer = el.getAttribute('role') === 'combobox' && el.closest('[class*="value-container"]');
+    if (!(comboContainer ? visible(comboContainer) : styled ? present(el) : visible(el))) continue;
     // Workday keeps a hidden-looking text input beside each dropdown button; the button is the field.
     if (el.tagName === 'INPUT' && el.parentElement && el.parentElement.querySelector(':scope > button[aria-haspopup="listbox"]')) continue;
     if (type === 'radio' || type === 'checkbox') {
-      const group = el.parentElement.closest('[role="radiogroup"], [role="group"], fieldset, [aria-labelledby]');
-      const peers = group ? [...group.querySelectorAll(`input[type="${type}"]`)].filter(present) : [el];
+      const group = el.parentElement.closest('[role="radiogroup"], fieldset, .application-question') ||
+        el.parentElement.closest('[role="group"], [aria-labelledby]');
+      const peers = group ? [...group.querySelectorAll(`input[type="${type}"]`)].filter(p => present(p) && (type !== 'radio' || !el.name || p.name === el.name)) : el.name && type === 'radio' ? [...document.querySelectorAll('input[type="radio"]')].filter(p => p.name === el.name && present(p)) : [el];
       if (type === 'radio' || peers.length > 1) {
-        const key = group ? id(group) : el.name;
+        const key = group ? id(group) + (type === 'radio' ? ':' + el.name : '') : el.name;
         if (seenGroups.has(key)) continue;
         seenGroups.add(key);
         // Workday can put the boxes in an inner fieldset with no legend (Alkami's ethnicity, Slate's disability): the
         // question is then the legend of the form field around it, never the first box's label.
         const outer = () => { const ff = group.closest('[data-automation-id^="formField-"]'); return ff && ff.querySelector('legend'); };
-        const qEl = group && ((group.tagName === 'FIELDSET' ? group.querySelector('legend') : labelEl(group)) || outer());
+        const owner = el.name && document.getElementById(el.name);
+        let preceding = owner && Node.prototype.contains.call(owner, el) ? owner.previousElementSibling : null;
+        while (preceding?.matches('script, style')) preceding = preceding.previousElementSibling;
+        const externalLabel = preceding?.matches('p, label, legend, h2, h3') ? preceding : null;
+        const legend = group?.querySelector('legend');
+        const qEl = group && ((legend && text(legend) ? legend : group.querySelector('.application-label') || labelEl(group)) || outer() || externalLabel);
         const question = qEl ? text(qEl) : labelOf(el);
         const options = peers.map((p) => labelOf(p));
         fields.push({ ...base, id: id(el), kind: type === 'radio' ? 'radio' : 'checkgroup', question, options, ids: peers.map(id),
@@ -123,10 +133,20 @@ export function readPage() {
         ...(ariaMulti ? { controlledList: controlled.id } : {}) });
       continue;
     }
+    if (el.getAttribute('role') === 'combobox') {
+      const container = el.closest('[class*="value-container"]');
+      const selected = container && [...container.querySelectorAll('[class*="single-value"], [class*="multi-value__label"]')].map(node => {
+        const flag = node.querySelector('.iti__flag');
+        const region = flag && [...flag.classList].map(name => /^iti__([a-z]{2})$/.exec(name)?.[1]).find(Boolean);
+        return region ? new Intl.DisplayNames(['en'], { type: 'region' }).of(region.toUpperCase()) : text(node);
+      }).filter(Boolean);
+      fields.push({ ...base, id: id(el), kind: 'listbox', question, required: isRequired(el, label), value: selected?.length ? selected.join('; ') : '', searchable: true });
+      continue;
+    }
     if (type === 'search') continue;
     fields.push({ ...base, id: id(el), kind: el.tagName === 'TEXTAREA' ? 'textarea' : 'text', type, question, required: isRequired(el, label), value: el.value || '',
       maxLength: el.maxLength > 0 ? el.maxLength : 0,
-      invalid: el.getAttribute('aria-invalid') === 'true' });
+      invalid: el.getAttribute('aria-invalid') === 'true' || !!(el.value && el.validity?.patternMismatch) });
   }
 
   const buttons = [...document.querySelectorAll('button, a[role="button"], [role="button"], input[type="submit"], a[href]')].filter(visible)
@@ -154,6 +174,10 @@ export function readOpenOptions(listId) {
   const visible = (el) => { const s = getComputedStyle(el); const r = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 2 && r.height > 2; };
   return [...document.querySelectorAll('[role="listbox"]')].filter((l) => (!listId || l.id === listId) && visible(l) && l.getAttribute('data-automation-id') !== 'selectedItemList')
     .flatMap((l) => [...l.querySelectorAll('[role="option"]')]).filter(visible)
-    .map((o) => ({ id: id(o), label: String(o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim(), parent: !!o.querySelector('[data-automation-id="promptParentNode"]') || o.getAttribute('aria-haspopup') === 'true' }))
+    .map((o) => ({
+      id: id(o), label: String(o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim(),
+      parent: !!o.querySelector('[data-automation-id="promptParentNode"]') || (o.hasAttribute('aria-haspopup') && o.getAttribute('aria-haspopup') !== 'false'),
+      radio: !!o.querySelector('[data-automation-id="radioBtn"], input[type="radio"], [role="radio"]'),
+    }))
     .filter((o) => o.label);
 }
