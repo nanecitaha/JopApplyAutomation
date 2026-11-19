@@ -176,7 +176,9 @@ export function readOpenOptions(listId) {
     .flatMap((l) => [...l.querySelectorAll('[role="option"]')]).filter(visible)
     .map((o) => ({
       id: id(o), label: String(o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim(),
-      parent: !!o.querySelector('[data-automation-id="promptParentNode"]') || (o.hasAttribute('aria-haspopup') && o.getAttribute('aria-haspopup') !== 'false'),
+      // A category opens its own list. Some Workday sites mark it only with the side arrow (Starr, Nov 18: "Job Sites"
+      // is a promptLeafNode with data-uxi-multiselectlistitem-hassidecharm="true"; its entries say "false").
+      parent: !!o.querySelector('[data-automation-id="promptParentNode"], [data-uxi-multiselectlistitem-hassidecharm="true"]') || (o.hasAttribute('aria-haspopup') && o.getAttribute('aria-haspopup') !== 'false'),
       radio: !!o.querySelector('[data-automation-id="radioBtn"], input[type="radio"], [role="radio"]'),
     }))
     .filter((o) => o.label);

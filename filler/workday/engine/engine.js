@@ -2137,7 +2137,9 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       // rounds end as soon as nothing is left to try or nothing blocks.
       for (let round = 0; round < REPAIR_TRIES; round++) {
         const repairResult = await recoverFields(page, state, ctx, filled);
-        if (repairResult.attempted) ({ list, state } = await blockersOf(page));
+        // A field the field agent settled counts as resolved, not attempted: read the list again after either, or Next
+        // is refused on the old one (Starr, Nov 18: the agent chose Indeed and the run still said the field was empty).
+        if (repairResult.attempted || repairResult.resolved) ({ list, state } = await blockersOf(page));
         if (!state || (!repairResult.attempted && !repairResult.repeated)) break;
         if (!stopsNext(list).length && !repairResult.failed) break;
       }
@@ -2147,7 +2149,10 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (list.some((b) => b.code === 'required_empty')) {
       await sleep(2000);
       ({ list, state } = await blockersOf(page));
-      if (list.some((b) => b.code === 'required_empty') && (await recoverFields(page, state, ctx, filled)).attempted) ({ list, state } = await blockersOf(page));
+      if (list.some((b) => b.code === 'required_empty')) {
+        const again = await recoverFields(page, state, ctx, filled);
+        if (again.attempted || again.resolved) ({ list, state } = await blockersOf(page));
+      }
     }
     ctx.blockers = list;
     if (!state) return result('needs_human', describe(label, list));
