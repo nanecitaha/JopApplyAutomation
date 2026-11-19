@@ -37,6 +37,8 @@ test('a saved answer that says permanent U.S. status supports "permanently": the
     { status: { q: 'Citizenship status', answer: 'Permanent resident (green card holder)' } },
     { citizen: { q: 'Are you a U.S. citizen?', answer: 'Yes' } },
     { status: { q: 'Work status', answer: 'Authorized to work in the United States without restriction' } },
+    { either: { q: 'Are you a U.S. citizen or permanent resident?', answer: 'Yes' } },
+    { holder: { q: 'Are you a green card holder?', answer: 'Yes, I am' } },
   ]) {
     const facts = statusFacts(saved(extra));
     assert.equal(facts.permanent_us, 'yes', JSON.stringify(extra));
@@ -45,7 +47,8 @@ test('a saved answer that says permanent U.S. status supports "permanently": the
 });
 
 test('no saved evidence, a negated one, or one about another country does not support "permanently"', () => {
-  for (const extra of [{}, { status: { q: 'Citizenship status', answer: 'I am not a permanent resident' } }, { citizen: { q: 'Are you a citizen of Canada?', answer: 'Yes' } }]) {
+  for (const extra of [{}, { status: { q: 'Citizenship status', answer: 'I am not a permanent resident' } }, { citizen: { q: 'Are you a citizen of Canada?', answer: 'Yes' } },
+    { holder: { q: 'Are you a green card holder?', answer: 'Yes, but not yet issued' } }]) {
     assert.equal(statusFacts(saved(extra)).permanent_us, undefined, JSON.stringify(extra));
   }
   // Authorized "no": evidence of a green card does not make the U.S. option true.

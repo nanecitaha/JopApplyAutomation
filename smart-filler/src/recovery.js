@@ -255,7 +255,9 @@ function permanentEvidence(bank) {
     const a = String(entry?.answer ?? '').trim();
     if (!a || countryNamed(`${q} ${a}`).kind === 'other') continue;
     if (PERMANENT_US.test(a) && !NEGATED_STATUS.test(a)) return true;
-    if (ASKS_PERMANENT.test(q) && canon(a) === 'yes') return true;
+    // A Yes to the question: "Yes", or a Yes that only goes on to say it ("Yes, I am", "Yes - green card holder"); never
+    // one that also says no or not.
+    if (ASKS_PERMANENT.test(q) && (canon(a) === 'yes' || (/^yes\b/i.test(a) && !/\b(no|not|never|n't)\b/i.test(a.replace(/^yes\b/i, ''))))) return true;
   }
   return false;
 }
