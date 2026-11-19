@@ -1,4 +1,5 @@
 import { resolveChoice, SOURCE_Q } from './recovery.js';
+import { AiCallError, refusal } from './audit.js';
 
 // This file also runs inside Smart Filler (a copy in filler/workday/engine/, docs/phase-3-workday.md), where the
 // extension has loaded match.js already and the server's key travels in headers the extension gives. Only under Node
@@ -80,10 +81,16 @@ export function serverApi(base, { budget = null, onUsage = () => {}, headers = n
     if (metered && path !== '/ai/workday-step' && budget && (usage.requests >= budget.calls || (budget.tokens != null && usage.inputTokens + usage.outputTokens >= budget.tokens))) {
       usage.blockedRequests++;
       onUsage({ type: 'ai.budget_exhausted', path });
-      throw new Error('The AI call limit for this job was reached.');
+      throw new AiCallError('limit', 'call_limit', false);
     }
     if (metered && path !== '/ai/workday-step') usage.requests++;
-    const r = await fetch(base + path, { method: 'POST', headers: await (headers || keyHeaders)({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });
+    let r;
+    try {
+      r = await fetch(base + path, { method: 'POST', headers: await (headers || keyHeaders)({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), ...(metered ? { signal: AbortSignal.timeout(45000) } : {}) });
+    } catch (e) {
+      if (!metered) throw e;
+      throw /TimeoutError|AbortError/.test(e?.name || '') ? new AiCallError('timeout', 'timeout', true) : new AiCallError('network', 'network', true);
+    }
     if (metered) {
       const header = r.headers.get('X-Filler-AI-Usage');
       let rows;
@@ -102,30 +109,32 @@ export function serverApi(base, { budget = null, onUsage = () => {}, headers = n
         onUsage({ type: 'ai.usage', purpose, model: row.model, inputTokens: row.inputTokens, outputTokens: row.outputTokens, estimatedUsd: row.estimatedUsd });
       }
     }
-    return r.json();
+    if (!metered) return r.json();
+    if (!r.ok) throw new AiCallError('http', `http_${r.status}`, r.status >= 500 || r.status === 429, `the server answered with an error (${r.status})`);
+    try { return await r.json(); } catch { throw new AiCallError('invalid', 'unreadable_reply', false); }
   };
   return {
     usage: () => ({ ...usage, byPurpose }),
     async aiAnswer(questions, url) {
       const r = await post('/ai/answer', { url, questions: questions.map((q) => ({ ...q, kind: AI_KIND[q.kind] || q.kind })) });
-      if (r.ok === false) throw new Error(r.message || 'The AI could not be asked.');
+      if (r.ok === false) throw refusal(r.message);
       return r.answers || {};
     },
     async repair(field) {
       const r = await post('/ai/repair', { field });
-      if (!r.ok) throw new Error(r.message || 'Repair unavailable');
+      if (!r.ok) throw refusal(r.message);
       return r.repair;
     },
     // The Workday field agent: up to four actions for one dropdown (agent.js, server /ai/workday-step).
     async agentStep(packet) {
       const r = await post('/ai/workday-step', packet);
-      if (!r.ok) throw new Error(r.message || 'Field agent unavailable');
+      if (!r.ok) throw refusal(r.message);
       return r.step;
     },
     // What each option of a work-authorization or sponsorship question claims (the filler checks the claims itself).
     async choose(choice) {
       const r = await post('/ai/choose', { choice });
-      if (!r.ok) throw new Error(r.message || 'Choice reading unavailable');
+      if (!r.ok) throw refusal(r.message);
       return r.choice;
     },
     async jobCheck(questions) {

@@ -243,17 +243,14 @@ async function school(education, { degrees = DEGREES, fields = FIELDS, optionalD
   } finally { await page.close(); mock.server.close(); }
 }
 
-test('an AI fallback cannot specialize a saved degree level into B.A.', async () => {
-  let degreeCalls = 0;
-  const repair = async field => {
-    if (/degree/i.test(field.question)) degreeCalls++;
-    return { action:'select',target:field.target,value:'Bachelor of Arts (B.A)' };
-  };
-  const { r, v } = await school({ school:'Test University',degree:"Bachelor's",field:'Mathematics' }, { repair });
-  assert.equal(v['edu-1-degree'], '');
-  assert.equal(r.status, 'needs_human');
-  assert.equal(degreeCalls, 0);
-  assert(!r.aiChoices.some(field=>/degree/i.test(field.question)));
+test('a Degree the list words its own way: the AI reads it with the whole saved education entry, and the pick is listed for review', async () => {
+  const packets = [];
+  const repair = async (p) => { packets.push(p); return { action: 'select', target: p.target, value: /degree/i.test(p.question) ? 'Bachelor of Arts (B.A)' : p.original }; };
+  const { r, v } = await school({ school: 'Test University', degree: "Bachelor's", field: 'Mathematics', from: '2016', to: '2020' }, { repair });
+  assert.equal(v['edu-1-degree'], 'Bachelor of Arts (B.A)');
+  const asked = packets.find((p) => /degree/i.test(p.question));
+  for (const part of ['Test University', "Bachelor's", 'Mathematics', '2016', '2020']) assert(asked.original.includes(part), asked.original);
+  assert(r.aiChoices.some((c) => /Degree/.test(c.question) && c.saved === "Bachelor's" && c.chose === 'Bachelor of Arts (B.A)'), JSON.stringify(r.aiChoices));
 });
 
 test('experience.json: "B.S." and a Field of Study the list has are chosen', async () => {

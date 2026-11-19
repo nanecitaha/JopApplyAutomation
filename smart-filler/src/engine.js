@@ -5,7 +5,7 @@
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
 import { ACTION_FOR, STATUS_FACTS, canonicalProfile, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, sameAnswer, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
-import { runAudit } from './audit.js';
+import { aiErrorOf, runAudit } from './audit.js';
 import { agentPolicy, fieldAgent, selectLabel, shows } from './agent.js';
 import { M, acceptOption, bankAnswer, degreeNames, isConsent, isPrivateId } from './answers.js';
 
@@ -294,9 +294,6 @@ const AI_PICKS = 12; // per run
 async function aiPick(ctx, field, u, options) {
   const none = (why = '', missing = []) => ({ why, missing });
   if (!options.length || isPrivateId(field) || (ctx.picks || 0) >= AI_PICKS) return none();
-  // A recognized degree already has explicit aliases. A model cannot add a specialization
-  // to a saved level (Bachelor's -> B.A.) when none of those aliases matched.
-  if (/\bdegree\b/i.test(field.question) && degreeNames(u.saved).length) return none('No offered degree preserves the saved degree type or level.');
   const offered = (label) => { const x = String(label ?? '').trim(); return options.find((o) => o === x) || options.find((o) => o.trim().toLowerCase() === x.toLowerCase()) || null; };
   const kind = field.kind === 'multiselect' ? 'listbox' : field.kind;
   const declines = disclosureOptOutOptions(field, u.saved, options).slice(0, 60);
@@ -330,8 +327,14 @@ async function aiPick(ctx, field, u, options) {
   if (ctx.repair) {
     try {
       ctx.log(`Asking the AI to choose: ${field.question.slice(0, 60)}`);
-      const r = await ctx.repair({ target: field.id, action: 'select', question: field.question.slice(0, 400), kind, value: '', original: u.saved.slice(0, 2000), options: options.slice(0, 60),
-        error: 'No offered option has the same words as the saved answer. Choose the one offered option that means the same.', constraints: {}, history: [] });
+      // A school's Degree or Field of Study goes with the whole saved education entry (school, degree, field, years), so
+      // a saved "Bachelor's" in Computer Science can be read as the site's "Bachelor of Science" (Taha, Nov 18). The
+      // choice is the AI's inference: it is in the run's AI choices, for review before Submit.
+      const original = field.education ? `${u.saved} (saved education: ${field.education})` : u.saved;
+      const r = await ctx.repair({ target: field.id, action: 'select', question: field.question.slice(0, 400), kind, value: '', original: original.slice(0, 2000), options: options.slice(0, 60),
+        error: field.education
+          ? 'No offered option has the same words as the saved answer. Using the whole saved education entry, choose the one offered option it supports; if none fits, return stop.'
+          : 'No offered option has the same words as the saved answer. Choose the one offered option that means the same.', constraints: {}, history: [] });
       const label = r && ['select', 'set'].includes(r.action) && String(r.target) === String(field.id) ? offered(r.value) : null;
       if (label) return { label, how: 'the option that means the same as your saved answer' };
     } catch { /* the next try */ }
@@ -1319,7 +1322,11 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
       // A list with no option that says the saved value (a Degree list of "Bachelor of Science", "Bachelor of Arts"
       // for a saved "Bachelor's"): nothing is chosen. A required one stops Next through the blocker list.
       const none = ok ? null : unchosen(key);
-      if (none) { done.push(await pickOrLeave(page, ctx, field, key, `${name}: ${field.question}`, 'experience', refind)); continue; }
+      if (none) {
+        const education = parts === SCHOOL_PARTS ? ['school', 'degree', 'field', 'from', 'to'].filter((k) => item[k]).map((k) => `${k}: ${String(item[k]).slice(0, 120)}`).join('; ') : '';
+        done.push(await pickOrLeave(page, ctx, education ? { ...field, education } : field, key, `${name}: ${field.question}`, 'experience', refind));
+        continue;
+      }
       done.push({ question: `${name}: ${field.question}`, answer: String(answer).slice(0, 80), source: 'experience', status: ok ? 'filled' : (parts === SCHOOL_PARTS && !field.required ? 'left' : 'failed'), ...(ok ? {} : { reason: 'Could not fill the saved experience value; review this field.' }), required: field.required });
     }
   }
@@ -1634,10 +1641,11 @@ async function recoverFields(page, state, ctx, filled) {
       if (!ok) attempt.reason = unresolved.get((await identityOf(now)).key)?.reason || 'the page did not keep it';
       ctx.audit.repair(ctx.pageLabel, field.question, attempt);
       if (ok) { record.resolved++; const after = await current(page, now).catch(() => null); if (after) repaired.set(after.id, { value: String(after.value || ''), signal }); } else record.failed++;
-    } catch {
-      // What the AI service says when it fails is its own text: neither the log nor the report repeats it.
-      ctx.log(`Repair unavailable: ${field.question.slice(0, 60)}: the AI service did not answer`);
-      story.attempts.push({ action: '', verdict: 'unavailable', reason: 'the AI service did not answer', verified: false });
+    } catch (error) {
+      // Why it failed, as a safe category (audit.js aiErrorOf): never the service's own text, which can hold request data.
+      const why = aiErrorOf(error);
+      ctx.log(`Repair unavailable: ${field.question.slice(0, 60)}: ${why.message}`);
+      story.attempts.push({ action: '', stage: 'repair', verdict: 'unavailable', reason: why.message, category: why.category, code: why.code, retry: why.retry, verified: false });
     }
   }
   return record;
@@ -1688,7 +1696,7 @@ function todo(b, e) {
   const more = !e ? '' : e.eligible === false ? ` (Not sent to the AI: ${e.ineligible}.)`
     : last?.verdict === 'refused' ? ` (The AI's fix was refused: ${last.reason}.)`
       : last?.verdict === 'accepted' && !last.verified ? ` (The AI's fix "${last.value.slice(0, 40)}" didn't stay.)`
-        : last?.verdict === 'unavailable' ? ' (The AI could not be reached.)' : '';
+        : last?.verdict === 'unavailable' ? ` (The AI repair failed: ${last.reason || 'the AI service did not answer'}${last.retry ? '; trying again later may work' : ''}.)` : '';
   return base + more;
 }
 

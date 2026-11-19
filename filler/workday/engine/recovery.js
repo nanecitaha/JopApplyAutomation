@@ -219,7 +219,14 @@ export function statusScope(question, options = [], jobText = '', jobRegion = ''
   if (!STATUS_Q.test(q) && !AUTH_Q.test(q)) return { ok: true };
   const asksAuth = AUTH_Q.test(q);
   const what = asksAuth ? 'Are you authorized to work in' : 'Do you need sponsorship to work in';
-  const named = countryNamed(`${q} ${(options || []).join(' ')}`);
+  // A country the question itself names decides. When only the options name countries, a list that also offers the
+  // United States is a "which country" list (Starr, Nov 18: "...permanently in the United States", "...in the Canada"):
+  // the U.S. answers may be used, and each option is still checked against them (vetChoiceClaims), so one about another
+  // country is never chosen from them. A list that names other countries and not the United States still stops.
+  const inQuestion = countryNamed(q);
+  if (inQuestion.kind === 'other') return { ok: false, fact: `${what} ${inQuestion.name}? (Your saved answer is for the United States.)` };
+  const offersUs = (options || []).some((o) => countryNamed(o).kind === 'us');
+  const named = inQuestion.kind === 'us' ? inQuestion : countryNamed(`${q} ${(options || []).filter((o) => !offersUs || countryNamed(o).kind !== 'other').join(' ')}`);
   if (named.kind === 'other') return { ok: false, fact: `${what} ${named.name}? (Your saved answer is for the United States.)` };
   if (named.kind === 'us' || !asksAuth) return { ok: true };
   const posted = postingCountry(jobText);
@@ -232,7 +239,25 @@ export function statusScope(question, options = [], jobText = '', jobRegion = ''
 export function statusFacts(bank) {
   const facts = {};
   for (const f of STATUS_FACTS) { const v = canon(bank?.[f.bankId]?.answer); if (v === 'yes' || v === 'no') facts[f.topic] = v; }
+  if (facts.work_authorized === 'yes' && permanentEvidence(bank)) facts.permanent_us = 'yes';
   return facts;
+}
+// Saved evidence that the person may work in the United States permanently, without a visa: an answer that says so
+// ("U.S. citizen", "Permanent resident (green card)", "authorized to work in the US without restriction"), or a Yes to
+// a saved question that asks it ("Are you a U.S. citizen?"). Not a question about another country, and not a
+// negated statement ("not a permanent resident").
+const PERMANENT_US = /\b(?:(?:u\.?s\.?a?\.?|united states|american) citizen(?:ship)?|citizen of the (?:u\.?s\.?a?|united states)|(?:lawful )?permanent resident|green ?card(?: holder)?|unrestricted|without (?:any )?(?:restriction|limitation|sponsorship))\b/i;
+const NEGATED_STATUS = /\b(not|no|never|isn'?t|aren'?t|don'?t|do not|without a)\b[^.;]{0,30}\b(citizen|permanent|green|resident)/i;
+const ASKS_PERMANENT = /\b(citizen(ship)?|permanent resident|green ?card|lawful permanent)\b/i;
+function permanentEvidence(bank) {
+  for (const entry of Object.values(bank || {})) {
+    const q = String(entry?.q || entry?.question || '');
+    const a = String(entry?.answer ?? '').trim();
+    if (!a || countryNamed(`${q} ${a}`).kind === 'other') continue;
+    if (PERMANENT_US.test(a) && !NEGATED_STATUS.test(a)) return true;
+    if (ASKS_PERMANENT.test(q) && canon(a) === 'yes') return true;
+  }
+  return false;
 }
 // Which protected topic a piece of text is about, by its own words. Used to catch a claim filed under another topic,
 // or called an acknowledgement.
@@ -242,6 +267,7 @@ const MENTIONS = [
   ['other', /\b(citizen\w*|permanent resident\w*|green ?card|national of|asylee|refugee)\b/i],
 ];
 const mentions = (text) => MENTIONS.filter(([, re]) => re.test(text)).map(([topic]) => topic);
+const PERMANENCE = /\b(permanent(ly)?|indefinite(ly)?|without (any )?(restriction|limitation|time limit)|unrestricted|no expiration)\b/i;
 
 // reply    what the AI returned: { options: [{ label, claims: [{ quote, kind: fact|acknowledgement, topic, value, fact }] }] }
 // options  the labels the page offers now
@@ -282,6 +308,10 @@ export function vetChoiceClaims(reply, options, facts, question = '') {
       if (!STATUS_FACTS.some((f) => f.topic === c.topic)) { if (state !== 'contradicted') state = 'missing'; missing.push(String(c.fact || c.quote).slice(0, 120)); continue; }
       if (c.value !== 'yes' && c.value !== 'no') return no(`the AI's reading of "${option.slice(0, 50)}" has no yes or no`);
       if (!facts[c.topic]) { if (state !== 'contradicted') state = 'missing'; missing.push(STATUS_FACTS.find((f) => f.topic === c.topic).question); continue; }
+      // "Permanently", "permanent resident", "without restriction": how long or how freely the person may work goes beyond
+      // "authorized in the U.S." and "needs sponsorship".
+      // Supported only by saved evidence (permanentEvidence); without it, a fact that isn't saved.
+      if (c.topic === 'work_authorized' && PERMANENCE.test(c.quote) && facts.permanent_us !== 'yes') { if (state !== 'contradicted') state = 'missing'; missing.push('Are you authorized to work in the United States permanently (U.S. citizen or permanent resident)?'); continue; }
       // A claim about another country than the saved fact's (the United States) is a fact that isn't saved.
       const where = countryNamed(c.quote);
       if (where.kind === 'other') { if (state !== 'contradicted') state = 'missing'; missing.push(`${c.topic === 'work_authorized' ? 'Are you authorized to work in' : 'Do you need sponsorship to work in'} ${where.name}?`); continue; }

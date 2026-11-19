@@ -1,3 +1,42 @@
+// ---- Why an AI call failed (Starr, Nov 18: every failure read "The AI could not be reached") -------------------------
+// A failed call keeps a category, a code and whether another try can help. Never the raw error: exception text can hold
+// personal details or request data. A server refusal keeps its message only when it is one of the server's own fixed
+// ones (server/ai.py raises them); anything else is "server_refused" with no text.
+const SERVER_CODES = {
+  'Invalid field request.': 'invalid_request', 'Invalid field evidence.': 'invalid_request', 'Invalid choice request.': 'invalid_request',
+  'Invalid navigation controls.': 'invalid_request', 'Field evidence too large.': 'too_large', 'Navigation evidence too large.': 'too_large',
+  'Private field cannot be repaired.': 'private_field', 'Private field cannot be operated.': 'private_field', 'Private field cannot be read.': 'private_field',
+  'Invalid repair response.': 'invalid_ai_reply', 'Invalid repair action.': 'invalid_ai_reply', 'Invalid navigation response.': 'invalid_ai_reply',
+  'Invalid choice response.': 'invalid_ai_reply', 'The AI is rate limited right now.': 'rate_limited', 'Could not reach the AI service.': 'ai_service_unreachable',
+  'No Anthropic API key found. Add it to private/.env.': 'no_api_key', 'The Anthropic API key is missing or invalid. Add it to private/.env.': 'no_api_key',
+};
+const SAY = {
+  limit: 'the AI call limit for this job was reached', timeout: 'the AI request timed out', network: 'the server could not be reached',
+  http: 'the server answered with an error', refused: 'the server refused the request', invalid: 'the server sent an answer the filler could not read',
+  unknown: 'the AI service did not answer',
+};
+export class AiCallError extends Error {
+  constructor(category, code = category, retry = false, said = '') {
+    super(said || SAY[category] || SAY.unknown);
+    this.name = 'AiCallError';
+    Object.assign(this, { category, code, retry });
+  }
+}
+// A server's { ok: false, message } as an AiCallError: its fixed message is kept, any other text is not.
+export function refusal(message) {
+  const text = String(message || '');
+  const http = /^The AI returned an error \((\d{3})\)\.$/.exec(text);
+  if (http) return new AiCallError('refused', `ai_http_${http[1]}`, Number(http[1]) >= 500 || http[1] === '429', `the AI service answered with an error (${http[1]})`);
+  const code = SERVER_CODES[text];
+  if (!code) return new AiCallError('refused', 'server_refused', false);
+  return new AiCallError('refused', code, ['rate_limited', 'ai_service_unreachable'].includes(code), `the server refused it: ${text.replace(/\.$/, '')}`);
+}
+// { category, code, retry, message } for any thrown value; only AiCallError's own fields are trusted.
+export function aiErrorOf(error) {
+  if (error instanceof AiCallError || error?.name === 'AiCallError') return { category: error.category, code: error.code, retry: !!error.retry, message: error.message };
+  return { category: 'unknown', code: 'unknown', retry: false, message: SAY.unknown };
+}
+
 const privateField = /social security|\bssn\b|passport|national id|password|credential|credit card|bank account|routing number|date of birth|driver.?s license/i;
 
 function safe(value) {
@@ -55,7 +94,7 @@ export function runAudit(write = () => {}) {
         emit('ai.request', { id, step, kind, retry, request: requestOf(kind, payload) });
         let response;
         try { response = await fn(payload); }
-        catch (error) { counts.aiErrors++; emit('ai.error', { id, step, kind }); throw error; }
+        catch (error) { counts.aiErrors++; const { category, code, retry } = aiErrorOf(error); emit('ai.error', { id, step, kind, category, code, retry }); throw error; }
         try { emit('ai.response', { id, step, kind, response: responseOf(kind, response, payload) }); }
         catch { emit('ai.response', { id, step, kind, status: 'unrecognized response shape' }); }
         return response;
