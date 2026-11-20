@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { M, bankAnswer, degreeNames } from '../src/answers.js';
 import { fillApplication } from '../src/engine.js';
-import { countryNamed, isOptOut, postingCountry, resolveChoice, statusFacts, statusScope, vetChoiceClaims, vetRepair } from '../src/recovery.js';
+import { countryNamed, isOptOut, isProtected, postingCountry, resolveChoice, statusFacts, statusScope, vetChoiceClaims, vetRepair } from '../src/recovery.js';
 import { stepPage, startMock } from '../mock/mock-workday.js';
 
 let browser;
@@ -220,6 +220,39 @@ test('an AI repair is checked by the same rule, with the same other answers the 
   const auth = { id: '3', kind: 'select', question: AUTH_Q, options: ['Yes (requires sponsorship)', 'No'] };
   assert.equal(vet('Yes (requires sponsorship)', auth, { original: 'Yes (does not require sponsorship)', choice: { alternates: ['Yes (requires sponsorship)'] } }).ok, false);
   assert.equal(resolveChoice(auth.options, 'Yes (does not require sponsorship)', auth, { alternates: ['Yes (requires sponsorship)'] }).ok, false);
+});
+
+// NCR Atleos, Nov 18: a source list with a "Military/Veteran" recruiting event was taken for a protected question, so
+// the source alternates were dropped and the run stopped with no_match although "Other" was offered (fixed in dd8e8e1).
+const NCR_SOURCES = ['Campus Event University Recruiting', 'Current Contractor at the company', 'Job Posting on BetterTeam', 'Job Posting on Indeed',
+  'Job Posting on OCC Mexico', 'LinkedIn Job Posting', 'My Computer Career', 'Company Careers Site', 'Company Recruiter contacted me on Indeed',
+  'Company Recruiter contacted me on LinkedIn', 'nPower Canada', 'Other', 'Previously worked at the company', 'Recruiting Event: DeVry University',
+  'Recruiting Event: Military/Veteran', 'Referred by employee of the company'];
+
+test('a source question is not protected because one option names a veteran recruiting event', () => {
+  assert.equal(isProtected({ question: 'How Did You Hear About Us?', options: NCR_SOURCES }), false);
+  assert.equal(isProtected({ question: 'Referral source', options: ['Recruiting Event: Military/Veteran', 'Other'] }), false);
+});
+
+test('an NCR-style source list resolves to "Other" through the source alternates', () => {
+  const field = { question: 'How Did You Hear About Us?', kind: 'listbox', required: true, options: NCR_SOURCES };
+  const a = bankAnswer(field, bank({}, { how_heard: 'Other Job Board' }));
+  assert.equal(a.listed, true);
+  assert.ok(a.alternates.includes('Other'));
+  // The saved answer alone is not offered: without the alternates nothing is chosen.
+  assert.equal(resolveChoice(NCR_SOURCES, a.answer, field).ok, false);
+  const c = resolveChoice(NCR_SOURCES, a.answer, field, { alternates: a.alternates, listed: a.listed });
+  assert.deepEqual({ ok: c.ok, label: c.label, via: c.via }, { ok: true, label: 'Other', via: 'alternate' });
+});
+
+test('a real veteran-status question stays protected and never takes alternates', () => {
+  const vet = { question: 'Veteran Status', kind: 'listbox', options: ['I am a protected veteran', 'I am not a protected veteran', 'Other', 'I decline to self-identify'] };
+  assert.equal(isProtected(vet), true);
+  assert.equal(isProtected({ question: 'Are you a protected veteran?', options: ['Yes', 'No'] }), true);
+  // The source list's alternates ("Other" among them) never reach a protected question.
+  const c = resolveChoice(vet.options, 'I identify as one or more of the classifications of protected veteran', vet, { alternates: ['Other', 'Indeed'], listed: true });
+  assert.equal(c.ok, false);
+  assert.equal(resolveChoice(vet.options, 'I am not a protected veteran', vet, { alternates: ['Other'] }).label, 'I am not a protected veteran');
 });
 
 // ---- Degree and Field of Study, from experience.json, on the mock Workday (its own server on a free local port).
