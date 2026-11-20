@@ -1504,7 +1504,7 @@ async function agentFix(page, ctx, field, list, filled) {
   if (ctx.agentTried.has(key) || [...ctx.agentTried].filter((k) => k.startsWith(`${ctx.step}:`)).length >= AGENT_FIELDS) return false;
   ctx.agentTried.add(key);
   const options = await optionsOf(page, field).catch(() => field.options || []);
-  const policy = agentPolicy(field, options, ctx.bank);
+  const policy = agentPolicy(field, options, ctx.bank, { jobText: ctx.jobText || '', jobRegion: ctx.jobRegion });
   if (!policy) return false;
   const e = journal(ctx, field);
   e.eligible = true; e.ineligible = '';

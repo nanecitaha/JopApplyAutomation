@@ -7,11 +7,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { agentPolicy, difference, fieldAgent, preferred, shows } from '../src/agent.js';
-import { isConsent, isPrivateId } from '../src/answers.js';
+import { M, isConsent, isPrivateId } from '../src/answers.js';
 import { holds } from '../src/engine.js';
 import { fillApplication } from '../src/engine.js';
 
 const bank = (entries) => Object.fromEntries(Object.entries(entries).map(([q, answer], i) => [`k${i}`, { q, answer }]));
+// A saved answer as the bank keeps one (with its alias), so it reaches the policy even when no top-level option
+// resembles it (a nested Field of Study list). Without the alias the loose match is dropped and nothing is saved.
+const savedEntry = (q, answer) => ({ s0: { id: 's0', q, aliases: [M.normalize(q)], notAliases: [], answer, hints: [], options: [] } });
 const NO_DECLINE = ['Asian (Not Hispanic or Latino)', 'Black or African American (Not Hispanic or Latino)'];
 const ETHNICITY = ['American Indian or Alaska Native (Not Hispanic or Latino) (United States of America)', 'Asian (Not Hispanic or Latino) (United States of America)',
   "I don't want to disclose. (United States of America)", 'White (Not Hispanic or Latino) (United States of America)'];
@@ -44,7 +47,7 @@ test('policy: gender and work authorization are never guessed', () => {
 });
 
 test('policy: an ordinary question takes any offered option, and must end with one', () => {
-  const p = agentPolicy({ question: 'Field of Study', kind: 'multiselect' }, ['Career Fair', 'Job Board'], bank({ 'Field of study': 'Applied Physics' }));
+  const p = agentPolicy({ question: 'Field of Study', kind: 'multiselect' }, ['Career Fair', 'Job Board'], savedEntry('Field of study', 'Applied Physics'));
   assert.equal(p.mode, 'ordinary');
   const s = agentPolicy({ question: 'How Did You Hear About Us?', kind: 'multiselect' }, ['Career Fair', 'Job Board'], bank({ 'How did you hear about us?': 'Other Job Board' }));
   assert.equal(s.mode, 'source');
@@ -52,6 +55,52 @@ test('policy: an ordinary question takes any offered option, and must end with o
   assert.equal(p.allows('Career Fair'), true);
   assert.equal(p.accepts('Select One'), false);
   assert.equal(p.accepts('LinkedIn'), true);
+});
+
+// NCR Atleos, Nov 20 (live): with no saved answer the agent chose "No, the most common default" for two family-member
+// questions, and it clicked the saved US "Yes" on "country of hire" after the fill had refused it as out of scope.
+const YN = ['Select One', 'Yes', 'No'];
+const FAMILY_GOV = 'Is any Family member currently employed by any department, agency or instrumentality of any national, regional, state or local government?';
+const FAMILY_CO = 'Do you have any family members who are currently employed by NCR Atleos?';
+const HIRE = 'Are you authorized to work in the country of hire?';
+
+test('policy: an ordinary Yes/No question with no saved answer is never given to the AI', () => {
+  assert.equal(agentPolicy({ question: 'Are you willing to work weekends?', kind: 'listbox' }, YN, {}), null);
+  assert.equal(agentPolicy({ question: 'Are you willing to work weekends?', kind: 'listbox' }, YN, bank({ 'Are you willing to work weekends?': '' })), null);
+});
+
+test('policy: family-member questions with no saved answer are left for the person', () => {
+  assert.equal(agentPolicy({ question: FAMILY_GOV, kind: 'listbox' }, YN, bank({ 'What is your notice period?': '2 weeks' })), null);
+  assert.equal(agentPolicy({ question: FAMILY_CO, kind: 'listbox' }, YN, bank({ 'What is your notice period?': '2 weeks' })), null);
+});
+
+test('policy: an out-of-scope work-authorization answer is not revived by the agent', () => {
+  const saved = bank({ 'Are you legally authorized to work in the United States?': 'Yes' });
+  assert.equal(agentPolicy({ question: HIRE, kind: 'listbox' }, YN, saved), null, 'no posting text: the country of hire is unknown');
+  assert.equal(agentPolicy({ question: HIRE, kind: 'listbox' }, YN, saved, { jobText: 'Software Engineer. Toronto, Ontario, Canada.' }), null, 'a Canadian posting');
+  assert.equal(agentPolicy({ question: 'Are you eligible to work in Freedonia?', kind: 'listbox' }, YN, saved), null);
+});
+
+test('policy: an in-scope work-authorization answer still allows only the saved option', () => {
+  const saved = bank({ 'Are you legally authorized to work in the United States?': 'Yes' });
+  const p = agentPolicy({ question: HIRE, kind: 'listbox' }, YN, saved, { jobText: 'PS Software Engineer IV. Atlanta, GA, USA. Apply now.' });
+  assert.equal(p?.mode, 'fixed');
+  assert.deepEqual(p.allowed, ['Yes']);
+  assert.equal(p.accepts('No'), false);
+  assert.deepEqual(agentPolicy({ question: 'Are you legally authorized to work in the United States?', kind: 'listbox' }, YN, saved).allowed, ['Yes']);
+});
+
+test('policy: deterministic fallbacks with no saved answer are unchanged (source order, race, identity decline)', () => {
+  const s = agentPolicy({ question: 'How Did You Hear About Us?', kind: 'listbox' }, ['Select One', 'Indeed', 'Other'], {});
+  assert.equal(s.mode, 'source');
+  assert.deepEqual(s.prefer.slice(0, 2), ['Indeed', 'LinkedIn']);
+  const r = agentPolicy({ question: 'Race', kind: 'listbox' }, ['Select One', ...NO_DECLINE], {});
+  assert.equal(r.mode, 'race');
+  assert.equal(r.fallback, 'Asian (Not Hispanic or Latino)');
+  const v = agentPolicy({ question: 'Please confirm your veteran status:', kind: 'listbox' }, ['Select One', 'I am a protected veteran', 'I am not a protected veteran', 'I do not wish to self-identify'], {});
+  assert.equal(v.mode, 'identity');
+  assert.deepEqual(v.allowed, ['I do not wish to self-identify']);
+  assert.equal(agentPolicy({ question: 'Please confirm your veteran status:', kind: 'listbox' }, ['Select One', 'I am a protected veteran', 'I am not a protected veteran'], {}), null, 'no decline offered and nothing saved: left for you');
 });
 
 test('shows: Workday cut labels, chips with only the leaf, whole labels', () => {
@@ -191,7 +240,7 @@ test('Ambient: a field that already shows Indeed is kept, and nothing is clicked
 test('a nested list on an ordinary question: the AI goes one level deeper and the child is verified', async () => {
   const opts = [{ label: 'Engineering' }, { label: 'Science', children: [{ label: 'Physics' }, { label: 'Biology' }, { label: 'Chemistry' }] }, { label: 'Arts' }];
   await on(widget('Field of Study', 'Select One', opts), async (page) => {
-    const policy = agentPolicy(field('Field of Study'), ['Engineering', 'Science', 'Arts'], bank({ 'Field of study': 'Applied Physics' }));
+    const policy = agentPolicy(field('Field of Study'), ['Engineering', 'Science', 'Arts'], savedEntry('Field of study', 'Applied Physics'));
     const b = brain((p) => {
       if (!p.open) return [{ action: 'open' }, { action: 'wait', ms: 500 }];
       const parent = p.options.find((o) => o.parent);

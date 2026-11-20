@@ -8,7 +8,7 @@
 // redraw that drops a ref stops the chain and the AI gets a fresh view. The AI never runs code or names a selector.
 // Whether the result counts is decided here (policy.accepts), never by the AI saying "done".
 
-import { STATUS_Q, isOptOut, isProtected, resolveChoice } from './recovery.js';
+import { STATUS_Q, isOptOut, isProtected, resolveChoice, statusScope } from './recovery.js';
 import { bankAnswer, isConsent, isPrivateId, isSourceQuestion } from './answers.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -40,10 +40,13 @@ export function shows(selected, label) {
 //   accepts(selected)  does what the field now shows count as done
 //   fallback  the race rule's first real option, picked by the filler itself when the AI doesn't settle
 //   rules     what the AI is told about this question
-export function agentPolicy(field, options, bank) {
+export function agentPolicy(field, options, bank, { jobText = '', jobRegion = '' } = {}) {
   const q = String(field.question || '');
   if (isPrivateId(field) || isConsent({ ...field, options })) return null;
   const real = (options || []).map(String).filter((o) => !PLACEHOLDER.test(o.trim()));
+  // Work authorization and sponsorship: the same country check the fill made (statusScope). An answer the fill refused
+  // as out of scope (NCR Atleos, Nov 20: "country of hire" with no posting text) is never revived here.
+  if (!statusScope(q, real, jobText, jobRegion).ok) return null;
   const a = bankAnswer({ ...field, options: real }, bank);
   const saved = a && !a.skip ? String(a.answer || '') : '';
   const alternates = (a?.alternates || []).map(String);
@@ -82,6 +85,9 @@ export function agentPolicy(field, options, bank) {
     return { mode: 'source', allowed: null, allows: () => true, accepts: (s) => !PLACEHOLDER.test(String(s).trim()), fallback: null, saved, alternates, prefer,
       rules: `Where the person found the job. Pick the first of these that is offered, in this order: ${prefer.map((p) => `"${p}"`).join(', ')}. A category such as "Job Boards" opens a sub-list: open it and pick inside by the same order. Only when none of them is offered, pick the closest.` };
   }
+  // No saved answer: nothing to be close to, so the AI would only guess (NCR Atleos, Nov 20: "No, the most common
+  // default" for family members in government). The field is left for the person.
+  if (!saved.trim()) return null;
   return { mode: 'ordinary', allowed: null, allows: () => true, accepts: (s) => !PLACEHOLDER.test(String(s).trim()), fallback: null, saved, alternates,
     rules: 'An ordinary question: you must leave the field holding the offered option closest in meaning to the saved answer.' };
 }
