@@ -32,12 +32,17 @@ would:
 The owner still wants it.
 
 ## Proposed outcome
-1. Workday tests run against real Workday job URLs, including making an account and signing back in.
-2. A run on a real URL never submits. It stops at Review, and the test checks that it stopped there.
-3. Every account a test makes is recorded (company, site, email, date), so the owner can see and clean them up.
+1. Workday is tested only against real Workday job URLs. The mock Workday site and the saved Workday pages are
+   replaced, not kept alongside (owner's choice, 2026-11-23).
+2. The tests make an account on each real site with a new email used only for testing, or sign back in with the
+   saved password if the account already exists.
+3. Verification emails are read automatically from that test email. CAPTCHAs still stop for a person.
+4. Each run may submit the application (owner's choice, 2026-11-23; see the concern under *Constraints*).
+5. Every account a test makes is recorded (company, site, email, date) and reused on later runs, so the owner can see
+   and clean them up.
 
 How the owner will check it: run the Workday tests and see, for each real URL, that the account was made or signed
-into, the form was filled, and the run stopped at Review with nothing submitted.
+into, the email was verified, and the form was filled through to the end.
 
 ## Affected users and systems
 - The owner: their email, their name on real employers' Workday sites, and their inbox.
@@ -60,25 +65,36 @@ into, the form was filled, and the run stopped at Review with nothing submitted.
 
 ## Out of scope
 - Real URLs for other sites (Greenhouse, Lever, Ashby).
-- Submitting an application. Tests always stop at Review.
-- Reading verification emails or codes automatically, unless the owner chooses it below.
 - Solving CAPTCHAs. They always stop for a person.
 
-## Open questions (for the owner)
-1. **Which email account does testing use?** Suggested: a separate email made only for testing, not the owner's main
-   or job-site email, so that real applications are never mixed up with test accounts.
-2. **Which employers' Workday sites, and how many accounts may it make?** Suggested: a short fixed list the owner
-   picks (for example 2–3 companies the owner would not apply to for real), at most one account per site, and a cap on
-   new accounts per test run.
-3. **Never submits, stops at Review:** confirm this is a hard rule, checked by the test, with no exception.
-   Suggested: yes.
-4. **Verification emails and CAPTCHAs:** who handles them? Suggested: the run pauses and the owner handles them by
-   hand (as in `20261123-workday-account-creator`), so these tests only run when the owner is at the computer and are
-   not part of the normal `npm test`.
-5. **What happens to the accounts it makes?** Suggested: they are kept and reused on later runs (sign back in, no
-   second account), and listed in one place so the owner can delete them on the employer's site later.
-6. **Replace or add?** Does this replace the mock Workday site and the saved pages in `smart-filler/test/fixtures/`,
-   or add to them? The owner said "only" and "always". Suggested: add to them. The mock and saved pages stay for fast,
-   everyday tests that make no accounts, and the real-URL tests are a separate, slower set the owner starts.
-7. **The rule in `CLAUDE.md` and `README.md`:** should it be rewritten to allow real Workday URLs (never submitting),
-   or should real-URL testing be a written exception just for Workday?
+## Owner decisions (2026-11-23)
+Asked in the intent session; answers recorded as given.
+1. **Email account:** a new email made only for testing. Not the owner's main or job-site email.
+2. **Employers and number of accounts:** the builder picks 2–3 public Workday job postings and lists them in the spec
+   for the owner's OK. At most one account per site.
+3. **Submitting:** the owner chose "Allow submitting". Tests may submit real applications. See the concern below.
+4. **Verification emails and CAPTCHAs:** verification emails are read automatically from the test email. CAPTCHAs
+   still stop for a person.
+5. **Accounts it makes:** kept, reused on later runs, and listed so the owner can delete them on the employer's site.
+6. **Replace or add:** replace. The mock Workday site and the saved Workday pages are no longer used for Workday
+   tests.
+7. **The rule in `CLAUDE.md` and `README.md`:** rewrite the rule itself, rather than adding a Workday-only exception.
+
+## Concerns the spec must flag
+- **Real submissions in tests.** Choosing "Allow submitting" means a test run sends real applications, in a test
+  persona's name, to real employers. That is close to fraud toward those employers, can get the owner's computer or IP
+  blocked by Workday, and cannot be undone. The rewrite option was described to the owner as "allowed as long as
+  nothing is submitted", which contradicts "Allow submitting". **The spec writer must confirm with the owner which one
+  they meant before writing requirements.** Suggested: never submit; stop at Review.
+- **Replacing the mock and saved pages.** Every Workday test run then needs the internet, a working test email, live
+  employer sites that change or disappear, and no CAPTCHA. The normal `npm test` would become slow and flaky, and
+  could not run unattended. Suggested to raise once more: keep the mock for fast tests.
+- **Reading email automatically** needs access to the test mailbox. That may need a new library or a mail connection,
+  which needs the owner's approval.
+- **Accepting terms in a test persona's name** on real employers' sites.
+
+## Open questions
+- Which email provider for the test-only email, and who creates it (the owner, since making accounts is theirs to do).
+- How the tests get into that mailbox (the existing Gmail reading in batch runs, or something new).
+- What a test does when a CAPTCHA appears: fail, skip that site, or wait for a person.
+- Whether tests run on a schedule or only when the owner starts them.
