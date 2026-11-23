@@ -280,18 +280,6 @@ const unchosen = (key) => { const u = unresolved.get(key); return u && u.code ==
 const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved.slice(0, 80), source, status: 'left', reason: `Not chosen: ${u.reason}.`, required: field.required, review: true,
   kind: field.kind, options: (field.options || []).slice(0, 30) });
 
-// When no option says the saved answer, the AI helps before the field is left for the person. It can interpret an
-// answer; it can't override a known fact. What it may do depends on the question:
-//   work authorization, sponsorship   the AI reads what each option claims (ctx.choose); the filler checks every claim
-//                                     against the saved facts and selects only when exactly one option is fully
-//                                     supported (vetChoiceClaims). A contradiction or a fact not saved stops.
-//   other protected questions         no AI: voluntary disclosures take the saved answer or a complete opt-out phrase
-//                                     (resolveChoice already decided), and consent has its own rule.
-//   ordinary questions                the repair model picks the option that means the same as the saved answer; failing
-//                                     that the answer model picks from the resume and the bank.
-// Only a label the page offers is ever used. Every pick is in the report (source 'ai-choice', aiChoices). With the AI
-// off, the field is left as before.
-// Returns { label, how, protected } or { why, missing } (nothing chosen).
 const NOT_COVERED = "Nothing you've written covers this: add your position on it to Standard answers on the dashboard.";
 // An AI answer to a work-authorization or sponsorship question, from your Standard answers: the claim check a saved
 // answer gets. The AI reads what each option claims; the answer is kept only when the one option your stated position
@@ -308,6 +296,19 @@ async function statusClaimCheck(ctx, field, a) {
   if (verdict.label !== a.answer) return { ok: false, why: `the AI's answer "${String(a.answer).slice(0, 40)}" is not the option your stated position supports ("${verdict.label.slice(0, 40)}")` };
   return { ok: true };
 }
+
+// When no option says the saved answer, the AI helps before the field is left for the person. It can interpret an
+// answer; it can't override a known fact. What it may do depends on the question:
+//   work authorization, sponsorship   the AI reads what each option claims (ctx.choose); the filler checks every claim
+//                                     against the saved facts and selects only when exactly one option is fully
+//                                     supported (vetChoiceClaims). A contradiction or a fact not saved stops.
+//   other protected questions         no AI: voluntary disclosures take the saved answer or a complete opt-out phrase
+//                                     (resolveChoice already decided), and consent has its own rule.
+//   ordinary questions                the repair model picks the option that means the same as the saved answer; failing
+//                                     that the answer model picks from the resume and the bank.
+// Only a label the page offers is ever used. Every pick is in the report (source 'ai-choice', aiChoices). With the AI
+// off, the field is left as before.
+// Returns { label, how, protected } or { why, missing } (nothing chosen).
 const AI_PICKS = 12; // per run
 async function aiPick(ctx, field, u, options) {
   const none = (why = '', missing = []) => ({ why, missing });
