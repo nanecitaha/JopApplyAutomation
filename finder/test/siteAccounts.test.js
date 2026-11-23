@@ -51,9 +51,11 @@ async function app() {
   return { mine, theirs, key, other: as(OTHER_KEY), admin: as(KEY), close: () => server.close() };
 }
 
-test('off by default: no password is handed out and none can be saved', async () => {
+// On by default since work item 20261123-workday-account-creator (the owner's decision): off is what the person saved.
+test('off when the person saved it off: no password is handed out and none can be saved', async () => {
   const f = await app();
   try {
+    saveFillerSettings(f.theirs, { siteAccounts: false });
     const r = await f.other(`/ext/accounts/site?site=${SITE}`);
     assert.deepEqual(r.data, { enabled: false, email: 'other@example.test', password: null, status: null, site: SITE });
     assert.equal((await f.other('/ext/accounts/save', { site: SITE, password: 'Abcdef12!x', status: 'created' })).status, 409);
