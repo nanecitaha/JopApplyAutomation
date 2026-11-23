@@ -2,7 +2,7 @@
 id: 20261122-unnamed-company-limit
 title: Jobs from companies with no name share one per-company daily limit
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-11-22
 ---
