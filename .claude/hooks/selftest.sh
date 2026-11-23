@@ -300,6 +300,37 @@ Owner-approved test change: the owner agreed AC-2 was misread"
   printf -- '# Bug hunt 20261122\n\n| # | Bug | Severity |\n|---|---|---|\n| 1 | crash on empty file | high |\n' > "$E/work/_reports/bug-hunt-20261122.md"
   e add work && e commit -q -m "bug hunt: 20261122, 1 bugs"
   ev pass "a bug-hunt PR (ready bug items plus a report)"
+
+  # Another PR merges into main while this item is being built. CI checks a merge of this branch
+  # into main's newest commit, and the other PR's changes must not count against this one, even
+  # where both touched the same test file.
+  sw main
+  mkdir -p "$E/tests"
+  printf 'a\nb\nc\nd\ne\nf\ng\n' > "$E/tests/test_shared.py"
+  e add tests && e commit -q -m "shared tests"
+  sw -c work/late main
+  new_item late bugfix
+  e add work/late && e commit -q -m "plan: late"
+  passing_tests late
+  echo "# late's failing test" >> "$E/tests/test_shared.py"
+  e add tests && e commit -q -m "test: failing test for late"
+  mkdir -p "$E/src" && echo "print(5)" > "$E/src/late.py"
+  e add src && e commit -q -m "fix: late"
+  ver late "$(rows late)"
+  e add work/late && e commit -q -m "verify: late"
+  sw main
+  mkdir -p "$E/lib" && echo "print(6)" > "$E/lib/other.py"
+  sed 's/^a$/a changed by another PR/' "$E/tests/test_shared.py" > "$E/tests/t" && mv "$E/tests/t" "$E/tests/test_shared.py"
+  e add -A && e commit -q -m "another PR, merged first"
+  sw -c ci-merge main
+  e merge -q --no-ff --no-edit work/late >/dev/null
+  ev pass "main moved on after the branch started (CI's merged checkout)"
+  sw work/late
+  echo "# loosened" >> "$E/tests/acceptance/test_late.py"
+  e commit -q -am "loosen late's test"
+  sw -C ci-merge main
+  e merge -q --no-ff --no-edit work/late >/dev/null
+  ev fail "a locked test changed on the branch, seen through CI's merged checkout"
 fi
 
 echo

@@ -107,6 +107,8 @@ for id in $ids; do
   fi
 
   # 3 and 4: the tests came first, and they stayed locked.
+  # Both look only at this branch's own commits (`--not "$BASE"`). In CI the checkout is this
+  # branch merged into main's newest commit, and PRs that merged meanwhile must not count here.
   case "$type" in
     feature) want="test: acceptance tests for $id" ;;
     bugfix) want="test: failing test for $id" ;;
@@ -124,13 +126,13 @@ for id in $ids; do
       problem "$id" "the '$subject' commit contains no test files"
       continue
     fi
-    early="$(git diff --name-only "$MB" "$sha^" | grep -v -e '^work/' -e '^$')"
+    early="$(git log --format= --name-only "$sha^" --not "$BASE" | grep -v -e '^work/' -e '^$' | sort -u)"
     if [ -n "$early" ]; then
       problem "$id" "code was committed before '$subject': $(oneline "$early")"
     fi
     set -f
     # shellcheck disable=SC2086
-    changed="$(git diff --name-only "$sha" HEAD -- $files)"
+    changed="$(git log --format= --name-only "$sha..HEAD" --not "$BASE" -- $files | grep -v '^$' | sort -u)"
     set +f
     if [ -z "$changed" ]; then
       ok "$id" "locked tests unchanged since '$subject'"
