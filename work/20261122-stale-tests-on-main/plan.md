@@ -96,3 +96,4 @@ Revert the PR on GitHub. Only tests, help text and one migration line change.
 - 2026-11-23 Checks: server test files all OK, finder pass 152 fail 0, syntax-check exit 0; dashboard help screenshot in evidence/. Smart Filler full suite running.
 - 2026-11-23 Verify round 1: PASS
 - 2026-11-23 Simplifier: no changes. evidence-check: all evidence holds up. Intent status: done.
+- 2026-11-23 Smart Filler full suite: tests 259 pass 259 fail 0. Opening PR.
