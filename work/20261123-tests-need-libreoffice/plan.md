@@ -88,3 +88,6 @@ Revert the PR on GitHub. Only test setup changes.
 - 2026-11-23 Verify round 2: FAIL (INCOMPLETE, no failures): AC-2, AC-3, AC-4, AC-5 PASS. AC-1 UNVERIFIED because
   the PR's "Python tests" job hadn't finished when the verifier read it. On the first CI run, the "Evidence check"
   job re-ran the four tests one at a time on GitHub's machine and each passed.
+- 2026-11-23 CI run 45240266765 (commit dfc9d2c), "Python tests" job: success. Every file OK, `server/test_server.py`
+  `Ran 146 tests … OK`, no FAIL or ERROR line, and no "LibreOffice was not found" line. Saved as
+  `evidence/pr-12-ci-python-tests.png`, rendered from the job's log.
