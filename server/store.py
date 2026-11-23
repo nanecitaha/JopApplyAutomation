@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlsplit
 
@@ -173,6 +174,18 @@ def person(conn, user_id):
 def admin_without_key(conn):
     """The admin, when they have no key fingerprint yet (just after the migration): their copy's key becomes theirs."""
     return conn.execute("SELECT id FROM users WHERE role = 'admin' AND status = 'approved' AND key_hash IS NULL ORDER BY created_at LIMIT 1").fetchone()
+
+
+def first_admin(conn, name, email):
+    """A new install's admin, made the way the migration tool makes one (their password is set later with gateway
+    set-password). Returns the new id, or None when the database already has an admin: it never gets a second."""
+    admin_id = str(uuid.uuid4())
+    added = conn.execute("""INSERT INTO users (id, name, email, role, status, password_hash, created_at, decided_at, folder)
+                            SELECT ?, ?, ?, 'admin', 'approved', '!', ?, ?, '.'
+                            WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')""",
+                         (admin_id, name, email, now(), now())).rowcount
+    conn.commit()
+    return admin_id if added else None
 
 
 def set_key_hash(conn, user_id, key_hash):
