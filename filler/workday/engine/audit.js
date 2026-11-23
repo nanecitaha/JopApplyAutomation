@@ -62,8 +62,8 @@ function requestOf(kind, payload) {
 
 function responseOf(kind, response, payload) {
   if (kind === 'answer') return payload.map(({ id, question }) => {
-    const { answer, status, reason } = response?.[id] || {};
-    return { id, question, answer, status, reason };
+    const { answer, status, reason, basis } = response?.[id] || {};
+    return { id, question, answer, status, reason, basis };
   });
   if (kind === 'choice') return { options: response?.options?.map(({ label, claims }) => ({
     label, claims: claims?.map(({ quote, kind, topic, value, fact }) => ({ quote, kind, topic, value, fact })),
@@ -109,9 +109,9 @@ export function runAudit(write = () => {}) {
     },
     recordPage(step, fields) {
       counts.pagesRecorded++;
-      for (const { question, kind, status, source, answer, saved, options, reason, review } of fields) {
+      for (const { question, kind, status, source, answer, saved, options, reason, review, basis } of fields) {
         if (['failed', 'unknown', 'refused'].includes(status) || review) counts.fieldFailures++;
-        emit('field.outcome', { step, field: { question, kind, status, source, answer, saved, options, reason } });
+        emit('field.outcome', { step, field: { question, kind, status, source, answer, saved, options, reason, basis } });
       }
       emit('page.recorded', { step });
     },

@@ -236,9 +236,17 @@ export function statusScope(question, options = [], jobText = '', jobRegion = ''
   return { ok: false, fact: `${what} the country of this job? The question doesn't name it and the posting doesn't make it plain.` };
 }
 
-export function statusFacts(bank) {
+// A work-authorization or sponsorship question.
+export const isWorkStatus = (question) => STATUS_Q.test(String(question || '')) || AUTH_Q.test(String(question || ''));
+
+// stated: the facts the server read from your Standard answers (server/ai.py stated_status). The bank's come first.
+export function statusFacts(bank, stated = {}) {
   const facts = {};
-  for (const f of STATUS_FACTS) { const v = canon(bank?.[f.bankId]?.answer); if (v === 'yes' || v === 'no') facts[f.topic] = v; }
+  for (const f of STATUS_FACTS) {
+    const v = canon(bank?.[f.bankId]?.answer);
+    if (v === 'yes' || v === 'no') facts[f.topic] = v;
+    else if (['yes', 'no'].includes(stated?.[f.topic])) facts[f.topic] = stated[f.topic];
+  }
   if (facts.work_authorized === 'yes' && permanentEvidence(bank)) facts.permanent_us = 'yes';
   return facts;
 }

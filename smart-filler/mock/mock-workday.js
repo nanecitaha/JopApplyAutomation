@@ -67,7 +67,16 @@ const PAGES = [
     + `<h3>Education</h3><div id="edu"></div><button type="button" data-automation-id="add-button" aria-label="Add Education" onclick="addEdu()">Add</button>`
     + `<h3>Skills</h3>` + multiselect('skills', 'Type to Add Skills', ['C', 'C Sharp (Programming Language)', 'C# Programming', 'C# Unit Testing', 'C++ (Programming Language)', '.NET', 'ASP.NET Core', 'JavaScript', 'React.js', 'SQL', 'Amazon Web Services (AWS)', 'Python'], false, true)
     + upload() + text('linkedin', 'LinkedIn'),
-  () => dropdown('auth', 'Are you legally authorized to work in the United States?', ['Yes', 'No'], true)
+  // ncr: the seven NCR Atleos questions, real wording (live run, Nov 20). Their option lists are made up: the run didn't
+  // record them.
+  (o = {}) => o.ncr ? dropdown('ncrSponsor', 'Do you now, or will you in the future, require sponsorship?', ['Yes', 'No'], true)
+    + dropdown('ncrNotice', 'What is your notice period?', ['Immediately', 'Two weeks', 'One month', 'More than one month'], true)
+    + dropdown('ncrYears', 'How many years of related job experience do you have in the applied role?', ['Less than 1 year', '1-3 years', '4-6 years', '7-10 years', 'More than 10 years'], true)
+    + radio('ncrGovernment', 'Are you currently employed by any department, agency or instrumentality of any national, regional, state or local government?', ['Yes', 'No'], true)
+    + radio('ncrRelations', 'Do you now, or have you in the past, have any personal relationships, such as friendships or family relationships, with an NCR Atleos employee?', ['Yes', 'No'], true)
+    + radio('ncrBoard', 'Do you have any Board of Director commitments and/or business relationships that may pose a competing interest?', ['Yes', 'No'], true)
+    + radio('ncrNoncompete', 'Are you subject to a non-compete agreement, a non-solicitation agreement, or any other potential restriction?', ['Yes', 'No'], true)
+    : dropdown('auth', 'Are you legally authorized to work in the United States?', ['Yes', 'No'], true)
     + dropdown('sponsor', 'Will you now or in the future require sponsorship for employment visa status?', ['Yes', 'No'], true)
     + dropdown('heard2', 'Where did you learn about this position?', ['Employee Referral', 'Career Site', 'Other'], true)
     + text('salary', 'What are your salary expectations?', true)

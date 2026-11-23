@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, STATUS_FACTS, canonicalProfile, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, sameAnswer, savedOption, statusFacts, statusScope, vetChoiceClaims, vetRepair } from './recovery.js';
+import { ACTION_FOR, STATUS_FACTS, canonicalProfile, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, sameAnswer, savedOption, statusFacts, statusScope, isWorkStatus, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { aiErrorOf, runAudit } from './audit.js';
 import { agentPolicy, fieldAgent, selectLabel, shows } from './agent.js';
@@ -222,6 +222,8 @@ let tracer = () => {};
 // code 'no_match': a choice the filler never made, because no offered option says the saved answer (resolveChoice). The
 // field was left as it was. Required, it stops Next like any failure; optional and empty, it is only reported.
 const unresolved = new Map();
+// Why a field was left empty for you (by its question), for the stop message and the to-do. Cleared with unresolved.
+const leftWhy = new Map();
 // Fields a repair fixed on this page: in-page id -> { value: the verified value, signal: the flag the repair was
 // answering } (see waiting in blockersOf).
 const repaired = new Map();
@@ -290,6 +292,22 @@ const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved
 // Only a label the page offers is ever used. Every pick is in the report (source 'ai-choice', aiChoices). With the AI
 // off, the field is left as before.
 // Returns { label, how, protected } or { why, missing } (nothing chosen).
+const NOT_COVERED = "Nothing you've written covers this: add your position on it to Standard answers on the dashboard.";
+// An AI answer to a work-authorization or sponsorship question, from your Standard answers: the claim check a saved
+// answer gets. The AI reads what each option claims; the answer is kept only when the one option your stated position
+// fully supports (vetChoiceClaims, with statusFacts(bank, the server's reading of your Standard answers)) is the AI's
+// own answer. Returns { ok } or { ok: false, why, missing }.
+async function statusClaimCheck(ctx, field, a) {
+  const options = (field.options || []).slice(0, 12);
+  if (!ctx.choose) return { ok: false, why: 'its options could not be checked against your stated work status' };
+  let reply;
+  try { reply = await ctx.choose({ question: field.question.slice(0, 600), options, facts: STATUS_FACTS.map(({ topic, question }) => ({ topic, question })) }); }
+  catch { return { ok: false, why: 'the AI could not be asked what each option claims' }; }
+  const verdict = vetChoiceClaims(reply, options, statusFacts(ctx.bank, a.stated), field.question);
+  if (!verdict.ok) return { ok: false, why: verdict.reason, missing: verdict.missing };
+  if (verdict.label !== a.answer) return { ok: false, why: `the AI's answer "${String(a.answer).slice(0, 40)}" is not the option your stated position supports ("${verdict.label.slice(0, 40)}")` };
+  return { ok: true };
+}
 const AI_PICKS = 12; // per run
 async function aiPick(ctx, field, u, options) {
   const none = (why = '', missing = []) => ({ why, missing });
@@ -454,7 +472,7 @@ async function blockersOf(page, state = null) {
         last.why += ' (repaired; waiting for the site to check it again)';
       }
     }
-    else if (f.required && !f.value) add('required_empty', f, 'required, and nothing is in it');
+    else if (f.required && !f.value) { add('required_empty', f, 'required, and nothing is in it'); if (leftWhy.has(f.question)) list[list.length - 1].left = leftWhy.get(f.question); }
   }
   if (errs.page) list.push({ code: 'page_error', question: '', kind: '', shows: '', why: errs.page });
   return { list, state };
@@ -470,7 +488,7 @@ function describe(label, list) {
   const parts = [];
   const of = (...codes) => list.filter((b) => codes.includes(b.code));
   if (of('unreadable').length) parts.push('the page could not be read');
-  if (of('required_empty').length) parts.push(`required field(s) left for you: ${of('required_empty').map(q).join('; ')}`);
+  if (of('required_empty').length) parts.push(`required field(s) left for you: ${of('required_empty').map((b) => `${q(b)}${b.left ? ` (${b.left.replace(/\.$/, '')})` : ''}`).join('; ')}`);
   if (of('conflict').length) parts.push(`already on the page and not your saved answer: ${of('conflict').map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
   if (of('no_match').length) parts.push(`left for you to choose: ${of('no_match').map((b) => `${q(b)}: ${b.why}`).join('; ')}`);
   const bad = of('not_kept', 'not_found', 'upload_failed', 'incomplete_selection');
@@ -1000,21 +1018,35 @@ async function fillPage(page, state, ctx) {
     forAi.push(field);
   }
   if (forAi.length && ctx.ai) {
+    // Left for you, with why: the row, and the stop message and to-do if it is required.
+    const leave = (field, reason, missing = []) => {
+      leftWhy.set(field.question, reason);
+      done.push({ question: field.question, status: 'unknown', reason, required: field.required, kind: field.kind, options: field.options || [], ...(missing.length ? { missing } : {}) });
+    };
+    // Work authorization and sponsorship: the country check a saved answer gets, before the AI is asked.
+    const asked = forAi.filter((field) => {
+      const scope = isWorkStatus(field.question) ? statusScope(field.question, field.options || [], ctx.jobText || '', ctx.jobRegion) : { ok: true };
+      if (!scope.ok) leave(field, `Not answered: your answers are for the United States, and this needs a fact you have not given: ${scope.fact}`, [scope.fact]);
+      return scope.ok;
+    });
     let answers = {};
     try {
-      answers = await ctx.ai(forAi.map((f) => ({ id: f.id, question: f.question, kind: f.kind === 'checkbox' ? 'check1' : f.kind, options: f.options || [], section: f.section })));
+      if (asked.length) answers = await ctx.ai(asked.map((f) => ({ id: f.id, question: f.question, kind: f.kind === 'checkbox' ? 'check1' : f.kind, options: f.options || [], section: f.section })));
     } catch (e) {
       ctx.log(`AI: ${e.message}`);
     }
     // An AI check (docs/no-stop-filler.md, rule 6): none of these answers go in, and the run stops (see run()).
-    const trap = forAi.find((field) => answers[field.id]?.status === 'ai_check');
+    const trap = asked.find((field) => answers[field.id]?.status === 'ai_check');
     if (trap) { ctx.aiCheck = aiCheckReason(trap.question); return done; }
-    for (const field of forAi) {
+    for (const field of asked) {
       const a = answers[field.id];
+      if (a?.status === 'needs_standard') { leave(field, NOT_COVERED); continue; }
       if (!a || a.status !== 'answered') { done.push({ question: field.question, status: 'unknown', reason: a ? a.reason : 'No AI answer.', required: field.required, kind: field.kind, options: field.options || [] }); continue; }
+      const claims = isWorkStatus(field.question) && (field.options || []).length ? await statusClaimCheck(ctx, field, a) : { ok: true };
+      if (!claims.ok) { leave(field, `Not answered: ${claims.why}.`, claims.missing || []); continue; }
       const ok = await put(page, field, a.answer).catch(() => false);
       const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
-      done.push(none ? leftUnchosen(field.question, field, 'ai', none) : { question: field.question, answer: a.answer, source: a.source || 'ai', status: ok ? 'filled' : 'failed', required: field.required });
+      done.push(none ? leftUnchosen(field.question, field, 'ai', none) : { question: field.question, answer: a.answer, source: a.source || 'ai', status: ok ? 'filled' : 'failed', required: field.required, ...(a.basis ? { basis: a.basis } : {}) });
     }
   } else {
     for (const field of forAi) done.push({ question: field.question, status: 'unknown', reason: ctx.ai ? '' : 'The AI is off.', required: field.required });
@@ -1680,7 +1712,7 @@ function todo(b, e) {
   const where = [b.of > 1 ? `${b.position} of ${b.of}` : '', b.entry || ''].filter(Boolean).join(', ');
   const q = b.question ? `"${b.question.slice(0, 60)}"${where ? ` (${where})` : ''}` : '';
   const base = {
-    required_empty: `Fill in ${q}: it's required and nothing is in it.`,
+    required_empty: `Fill in ${q}: it's required and nothing is in it.${b.left ? ` ${b.left}` : ''}`,
     not_kept: `Check ${q}: the page didn't keep the answer${b.shows ? ` and shows "${b.shows.slice(0, 40)}"` : ''}. Set it by hand.`,
     conflict: `Check ${q}: ${String(b.why).slice(0, 200)}. Set it yourself if it is wrong.`,
     no_match: `Choose ${q} yourself: ${String(b.why).slice(0, 200)}. To have it filled next time, save the site's own wording as your answer.`,
@@ -1956,6 +1988,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
   repaired.clear();
+  leftWhy.clear();
   const ctx = { bank, ai, log, resume, coverLetter, jobRegion, experience, repair, choose, agent, url, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
   ctx.audit = runAudit((event) => auditEvent?.(event));
   const auditPage = () => ctx.pageLabel;
@@ -2098,7 +2131,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     const label = state.step.name || `page ${turn + 1}`;
     // Failures belong to their page: a new page starts with an empty list (the same page again keeps it).
     const pageKey = `${state.step.n}:${state.step.name}:${state.url}`;
-    if (pageKey !== ctx.pageKey) { unresolved.clear(); repaired.clear(); ctx.blockers = []; ctx.pageKey = pageKey; }
+    if (pageKey !== ctx.pageKey) { unresolved.clear(); repaired.clear(); leftWhy.clear(); ctx.blockers = []; ctx.pageKey = pageKey; }
     stepLabel = label;
     ctx.pageLabel = label;
     if (jobCheck) {
