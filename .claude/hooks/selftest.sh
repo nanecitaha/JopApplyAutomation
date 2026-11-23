@@ -333,6 +333,119 @@ Owner-approved test change: the owner agreed AC-2 was misread"
   ev fail "a locked test changed on the branch, seen through CI's merged checkout"
 fi
 
+# ---------------------------------------------------------------------------------------------
+echo "== merge-if-ready =="
+if [ -z "$SCRIPTS" ] || [ ! -f "$SCRIPTS/merge-if-ready.sh" ]; then
+  report present missing merge-if-ready "script found next to the hooks" "expected it in .claude/scripts/"
+elif ! command -v jq >/dev/null 2>&1; then
+  echo "skip  merge-if-ready: jq isn't installed, so the stand-in for gh can't run. (The script itself doesn't need jq.)"
+else
+  M="$T/automerge"
+  mkdir -p "$M/.claude/hooks" "$M/.claude/scripts" "$M/bin" "$M/fx" "$M/work/am" "$M/src"
+  cp "$SCRIPTS/merge-if-ready.sh" "$M/.claude/scripts/"
+  cat > "$M/.claude/hooks/kit.conf" <<'EOF'
+MAIN_BRANCHES="main"
+PROTECTED_ASK="CLAUDE.md .claude/*"
+AUTOMERGE_RISK="low"
+AUTOMERGE_NEVER="prompts/*"
+OVERSIZE_FACTOR=2
+EOF
+  # A stand-in for gh. It answers from the JSON files in fx/, and records merges and comments.
+  cat > "$M/bin/gh" <<'EOF'
+#!/bin/bash
+FX="$(cd "$(dirname "$0")/../fx" && pwd)"
+expr="" prev=""
+for a in "$@"; do [ "$prev" = --jq ] && expr="$a"; prev="$a"; done
+case "$1 $2" in
+  "pr view") jq -r "$expr" "$FX/pr.json" ;;
+  "api "*) jq -r "$expr" "$FX/main-checks.json" ;;
+  "pr merge") echo "$*" >> "$FX/merged" ;;
+  "pr comment") echo "$*" >> "$FX/commented" ;;
+  *) echo "stand-in gh: unexpected call: $*" >&2; exit 1 ;;
+esac
+EOF
+  chmod +x "$M/bin/gh"
+  m() { git -C "$M" -c user.email=selftest@example.invalid -c user.name=selftest "$@"; }
+  spec_am() { # spec_am <risk> <flagged concerns>: commit work/am/spec.md on main
+    printf -- '---\nid: am\nrisk: %s   # low | medium | high\n---\n\n# Spec\n\n## Acceptance criteria\n- AC-1: x\n\n## Flagged concerns\n%s\n\n## Risk\nLow.\n' "$1" "$2" > "$M/work/am/spec.md"
+    m add work && m commit -q -m "spec: am ($1)"
+  }
+  m init -q
+  m symbolic-ref HEAD refs/heads/main
+  spec_am low None
+  m switch -q -c work/am
+  echo "print(1)" > "$M/src/am.py"
+  m add src && m commit -q -m "fix: am"
+  oid="$(m rev-parse HEAD)"
+  m switch -q main
+
+  review_text() {
+    printf '<!-- ai-review -->\n**AI review of #7: am**\n**Verdict for the owner:** %s\n**Size:** %s lines changed vs a budget of ~30 · **New libraries:** none\n\n### Important\n\n### Questions for the owner\n%s\n\n### Passes\nCorrectness ✓\n' \
+      "${P_VERDICT:-Ready for your merge decision}" "${P_ADD:-40}" "${P_QUESTION:-}"
+  }
+  pr_json() { # the PR as gh would describe it. Each P_* variable changes one thing.
+    jq -n --arg head "${P_HEAD:-work/am}" --arg oid "$oid" --argjson add "${P_ADD:-40}" \
+      --arg files "${P_FILES:-src/am.py}" --argjson nfiles "${P_NFILES:-0}" \
+      --arg review "$(review_text)" --arg review_at "${P_REVIEW_AT:-2026-11-23T11:00:00Z}" \
+      --arg noreview "${P_NO_REVIEW:-}" --arg check "${P_CHECK:-SUCCESS}" '
+      ($files | split(" ") | map({path: .})) as $f |
+      {state: "OPEN", isDraft: false, baseRefName: "main", headRefName: $head, headRefOid: $oid,
+       mergeable: "MERGEABLE", additions: $add, deletions: 0,
+       changedFiles: (if $nfiles > 0 then $nfiles else ($f | length) end), files: $f,
+       commits: [{committedDate: "2026-11-23T10:00:00Z"}],
+       comments: ([{createdAt: "2026-11-23T09:00:00Z", body: "what is this for?"}]
+         + (if $noreview == "" then [{createdAt: $review_at, body: $review}] else [] end)),
+       statusCheckRollup: [{name: "tests", status: "COMPLETED", conclusion: $check},
+                           {name: "Evidence check", status: "COMPLETED", conclusion: "SUCCESS"}]}' > "$M/fx/pr.json"
+  }
+  main_checks() { jq -n --arg s "${1:-completed}" --arg c "${2:-success}" '{check_runs: [{name: "tests", status: $s, conclusion: $c}]}' > "$M/fx/main-checks.json"; }
+  main_checks
+  am() { # am <pass|fail> <description> [--merge]
+    local out code got
+    rm -f "$M/fx/merged" "$M/fx/commented"
+    pr_json
+    # shellcheck disable=SC2086
+    out="$(cd "$M" && PATH="$M/bin:$PATH" bash .claude/scripts/merge-if-ready.sh 7 ${3:-} 2>&1)"
+    code=$?
+    if [ "$code" -eq 0 ]; then got=pass; elif [ "$code" -eq 1 ]; then got=fail; else got="error($code)"; fi
+    report "$1" "$got" merge-if-ready "$2" "$out"
+    if [ "$1" = fail ] && [ "$got" = fail ]; then
+      printf '%s\n' "$out" | grep '^FAIL' | head -1 | sed 's/^FAIL  /        because: /'
+    fi
+    if [ "$1" = fail ] && [ -f "$M/fx/merged" ]; then report "not merged" merged merge-if-ready "$2: merged anyway" "$out"; fi
+  }
+
+  am pass "a low-risk PR that meets every rule (check only)"
+  if [ -f "$M/fx/merged" ]; then got=merged; else got="not merged"; fi
+  report "not merged" "$got" merge-if-ready "check only never merges" ""
+  am pass "the same PR with --merge" --merge
+  if [ -f "$M/fx/merged" ] && [ -f "$M/fx/commented" ]; then got=yes; else got=no; fi
+  report yes "$got" merge-if-ready "--merge merged it and left a comment" "$(cat "$M/fx/merged" 2>/dev/null)"
+
+  P_HEAD=docs/am am fail "a spec PR (docs/ branch)" --merge
+  spec_am medium None
+  am fail "a medium-risk spec" --merge
+  spec_am low "- This changes the Auto Submit rules, so the owner must agree."
+  am fail "a spec that flags a concern for the owner" --merge
+  spec_am low "None."
+  am pass "a spec whose concerns say 'None.'"
+  P_NO_REVIEW=1 am fail "no AI review yet" --merge
+  P_VERDICT="Not ready: 1 Important finding(s) open" am fail "the AI review says not ready" --merge
+  P_REVIEW_AT=2026-11-23T09:30:00Z am fail "commits pushed after the AI review" --merge
+  P_QUESTION="1. Should a company with no name count as one company?" am fail "the review asks the owner a question" --merge
+  P_ADD=100 am fail "more than 2x the size budget" --merge
+  P_FILES="src/am.py prompts/answers.md" am fail "a file on the AUTOMERGE_NEVER list" --merge
+  P_FILES="src/am.py .claude/settings.json" am fail "a file on the PROTECTED_ASK list" --merge
+  P_FILES="src/am.py work/am/spec.md" am fail "the PR changes its own spec" --merge
+  P_NFILES=150 am fail "more changed files than GitHub listed" --merge
+  P_CHECK=FAILURE am fail "a failing check on the PR" --merge
+  main_checks completed failure
+  am fail "main itself is red" --merge
+  main_checks in_progress null
+  am fail "main's own checks still running" --merge
+  main_checks
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

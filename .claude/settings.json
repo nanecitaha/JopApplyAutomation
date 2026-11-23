@@ -4,6 +4,7 @@
     "allow": [
       "Bash(.claude/hooks/selftest.sh:*)",
       "Bash(.claude/scripts/evidence-check.sh:*)",
+      "Bash(.claude/scripts/merge-if-ready.sh:*)",
       "Bash(.claude/scripts/run-one-test.sh:*)",
       "Bash(.claude/scripts/syntax-check.sh:*)",
       "Bash(gh pr checkout:*)",
