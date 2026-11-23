@@ -260,3 +260,4 @@ None yet.
 
 ## Progress
 - 2026-11-23 Plan committed
+- 2026-11-23 Baseline: the existing extension account tests pass (`node --test --test-name-pattern="job-site accounts|saved password|link verification|verification return|nobody signs in" test/extension-workday.test.js`: `ℹ pass 7 ℹ fail 0`). Waiting for the owner's approval (risk: high).
