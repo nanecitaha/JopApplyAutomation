@@ -79,3 +79,4 @@ None so far.
 
 ## Progress
 - 2026-11-22 Plan committed. Dependencies installed in the worktree (smart-filler, finder, server/venv). Next: Step 1.
+- 2026-11-22 Step 1 done: three Answers tests check PERSONAL_FACTS (needs_standard, never sent); server/test_server.py Ran 146 tests OK.

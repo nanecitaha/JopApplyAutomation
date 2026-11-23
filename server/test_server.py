@@ -658,11 +658,12 @@ class Answers(Base):
             ai.answer_questions(self.conn, [{'id': '1', 'question': 'Describe your work', 'kind': 'text'}], RESUME, 'jd')
 
     def test_protected_questions_stay_unknown_and_get_no_second_try(self):
+        # Since baeeaae (PERSONAL_FACTS) a non-compete never reaches the AI, so there is no first or second try.
         store.set_setting(self.conn, 'standard_answers', 'Non-compete: it depends.')
         q = {'id': '1', 'question': 'Are you subject to a non-compete?', 'kind': 'select', 'options': ['Yes', 'No']}
         r, client = self.ask([q], ('1', 'unknown', ''))
-        self.assertEqual(r['1']['status'], 'unknown')
-        self.assertEqual(client.messages.create.call_count, 1)
+        self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''))
+        client.messages.create.assert_not_called()
 
     def test_experience_rules_are_in_the_prompt(self):
         self.assertIn('"How many years of X?" is the minimum the job posting asks for X', ai.SYSTEM_TEMPLATE)
@@ -747,19 +748,31 @@ class Answers(Base):
     def test_a_bank_answer_covers_work_and_pay_but_never_legal(self):
         store.upsert_bank(self.conn, [{'id': 's', 'q': 'Do you require sponsorship?', 'answer': 'No'}, {'id': 'p', 'q': 'What is your desired salary?', 'answer': '130000'},
                                       {'id': 'c', 'q': 'I consent to recording at EarnIn', 'answer': 'Yes'}])
+        # Work status: since baeeaae (PERSONAL_FACTS) the AI never answers it, bank answer or not. The filler's bank match fills it.
         q = {'id': '1', 'question': 'Are you on a visa that needs sponsorship (CPT/OPT)?', 'kind': 'select', 'options': ['Yes', 'No']}
         r, client = self.ask([q], ('1', 'answered', 'No'))
-        self.assertEqual(r['1']['answer'], 'No')
+        self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''))
+        client.messages.create.assert_not_called()
+        # Pay still goes to the AI when the bank covers it, marked as a fact it must only apply.
+        pay ={'id': '1', 'question': 'Compensation expectations?', 'kind': 'combo', 'options': ['$100,000-$120,000', '$120,000-$140,000']}
+        r, client = self.ask([pay], ('1', 'answered', '$120,000-$140,000'))
+        self.assertEqual((r['1']['status'], r['1']['answer']), ('answered', '$120,000-$140,000'))
         sent = json.loads(client.messages.create.call_args.kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
         self.assertTrue(sent[0]['must_be_stated'])
-        pay = {'id': '1', 'question': 'Compensation expectations?', 'kind': 'combo', 'options': ['$100,000-$120,000', '$120,000-$140,000']}
-        self.assertEqual(self.ask([pay], ('1', 'answered', '$120,000-$140,000'))[0]['1']['status'], 'answered')
-    def test_standard_answers_cover_legal_and_are_sent(self):
+
+    def test_standard_answers_on_a_non_compete_are_not_sent(self):
+        # Since baeeaae (PERSONAL_FACTS): Standard answers naming a non-compete don't let the AI answer it.
         store.set_setting(self.conn, 'standard_answers', 'Non-compete: I am not under any non-compete.')
         q = {'id': '1', 'question': 'Are you subject to a non-compete?', 'kind': 'select', 'options': ['Yes', 'No']}
         r, client = self.ask([q], ('1', 'answered', 'No'))
-        self.assertEqual(r['1']['answer'], 'No')
-        self.assertIn('I am not under any non-compete', client.messages.create.call_args.kwargs['system'])
+        self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''))
+        client.messages.create.assert_not_called()
+        # Pay from Standard answers still reaches the AI, with the position written down.
+        store.set_setting(self.conn, 'standard_answers', 'Non-compete: I am not under any non-compete.\nTarget salary: 130000')
+        pay = {'id': '1', 'question': 'What is your desired salary?', 'kind': 'text'}
+        r, client = self.ask([pay], ('1', 'answered', '130000'))
+        self.assertEqual((r['1']['status'], r['1']['answer']), ('answered', '130000'))
+        self.assertIn('Target salary: 130000', client.messages.create.call_args.kwargs['system'])
 
     def test_work_authorization_says_nothing_about_citizenship_or_clearance(self):
         store.upsert_bank(self.conn, [{'id': 'a', 'q': 'Are you authorized to work in the US?', 'answer': 'Yes'}])
