@@ -91,3 +91,5 @@ Revert the PR on GitHub. Only test setup changes.
 - 2026-11-23 CI run 45240266765 (commit dfc9d2c), "Python tests" job: success. Every file OK, `server/test_server.py`
   `Ran 146 tests … OK`, no FAIL or ERROR line, and no "LibreOffice was not found" line. Saved as
   `evidence/pr-12-ci-python-tests.png`, rendered from the job's log.
+- 2026-11-23 Verify round 3: PASS (all five criteria). Builder re-check: `evidence-check.sh` "all evidence holds up",
+  `syntax-check.sh` exit 0. Fix mode was never on (chore). Intent set to `status: done`. Next: mark PR #12 ready.
