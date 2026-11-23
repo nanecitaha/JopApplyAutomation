@@ -32,6 +32,9 @@ No new names. Existing tests are updated in place:
 - Files to change: 6 (listed in Steps), plus this plan and verification.md
 - Lines added/removed: ~40
 - New libraries: none
+- **Actual:** 7 code and doc files (6 planned + `server/test_multi_user_migrate.py`'s table count), 30 lines added and 15
+  removed outside `work/` (`git diff --shortstat origin/main...HEAD -- . ':!work/'`), within the ~40-line budget. With
+  the plan, verification and screenshot: 9 files, 136 added, 15 removed.
 
 ## Steps (in order)
 1. `server/test_server.py`: update the three `Answers` tests as in Interface. Each still checks the rule in its
@@ -92,3 +95,4 @@ Revert the PR on GitHub. Only tests, help text and one migration line change.
 - 2026-11-23 Step 4-5 done: README AI safety and setup lists, and the dashboard Standard answers help, name the topics only a saved bank answer fills.
 - 2026-11-23 Checks: server test files all OK, finder pass 152 fail 0, syntax-check exit 0; dashboard help screenshot in evidence/. Smart Filler full suite running.
 - 2026-11-23 Verify round 1: PASS
+- 2026-11-23 Simplifier: no changes. evidence-check: all evidence holds up. Intent status: done.
