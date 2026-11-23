@@ -64,6 +64,7 @@ For each suspected bug:
    - **medium:** a broken secondary flow, or a wrong result in an edge case
    - **low:** cosmetic
 4. If you can't reproduce it within a few tries, it's a **suspicion**. Note what would confirm it, then move on.
+5. **Check which side is wrong when an existing test fails.** Look at the git history (`git log -L` or `git log -p` on the code and the test). Sometimes the code was changed on purpose and the test was never updated. Then the code is right and the **test** is out of date. Write that up as a **stale test**, not a bug.
 
 Stop collecting once you have `BUG_HUNT_MAX` reproduced bugs. Keep the most severe ones.
 
@@ -85,6 +86,13 @@ For each bug, create `work/<YYYYMMDD>-<slug>/` in the scratch worktree with two 
 - a *Real-world check*
 
 The builder's test-writer will turn the reproduction into the locked failing test.
+
+**A stale test is a `chore`, not a `bugfix`.** The work is to change the tests themselves, and
+the bug-fix lock blocks editing tests, so a `bugfix` label would leave the builder stuck. For
+a stale test:
+- Set `type: chore` in the intent.
+- In the spec, name exactly which tests change, and state the intended behaviour they must check.
+- Add a *Flagged concern* asking the owner to confirm that the newer behaviour is what they want. If it isn't, the item becomes a bug fix to the code instead.
 
 Write `work/_reports/bug-hunt-<YYYYMMDD>.md` in plain language, with:
 - a table of the bugs: number, one-line summary, severity, how it was reproduced, work item id

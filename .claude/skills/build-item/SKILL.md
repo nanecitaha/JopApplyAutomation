@@ -52,6 +52,8 @@ an explicit "approve". For low or medium risk, carry on.
 
 ## 3. Tests first (before any code)
 For a `chore`, do this step only when its criteria can be tested. Otherwise skip to step 4.
+For a chore that updates stale tests, skip this step. In step 4, change only the tests the
+spec names, and only so they check the behaviour the spec states.
 1. Ask the `test-writer` subagent to write the tests for `<id>`. Give it only the id, so it works from the spec and not from your ideas about the code.
 2. Check its report:
    - Every criterion has a test.
