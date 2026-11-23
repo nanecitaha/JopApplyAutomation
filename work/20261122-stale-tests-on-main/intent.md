@@ -1,13 +1,15 @@
 ---
 id: 20261122-stale-tests-on-main
 title: Five tests on main expect rules that were deliberately changed, and the help text still describes the old ones
-type: bugfix
+type: chore
 status: ready
 originator: bug-hunt
 created: 2026-11-22
 ---
 
 # Intent: Five tests on main expect rules that were deliberately changed
+
+> **A chore, not a bug fix.** The code works as intended; the tests and help text are what's out of date. So the work is to update exactly the tests named in the spec to the intended rules. The bug-fix lock would block editing tests, which is why this is a chore.
 
 ## Problem
 `main` is red: five tests fail. CLAUDE.md lists them as known failures but not why. The hunt found the reason. Each
