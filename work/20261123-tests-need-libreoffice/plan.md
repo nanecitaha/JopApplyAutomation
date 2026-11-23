@@ -93,3 +93,12 @@ Revert the PR on GitHub. Only test setup changes.
   `evidence/pr-12-ci-python-tests.png`, rendered from the job's log.
 - 2026-11-23 Verify round 3: PASS (all five criteria). Builder re-check: `evidence-check.sh` "all evidence holds up",
   `syntax-check.sh` exit 0. Fix mode was never on (chore). Intent set to `status: done`. Next: mark PR #12 ready.
+- 2026-11-23 PR #12 marked ready for review.
+- 2026-11-23 Review fixes: round 1. Important finding: CI "Python tests" red on aac6a7a (run 45241381603). The failing
+  test is `test_launcher.Services.test_closing_forces_stubborn_processes_and_their_children` (`test_launcher.py:95`),
+  which this PR doesn't touch. In the same job, `server/test_server.py` gave `Ran 146 tests … OK`. Locally that
+  launcher test passed 15 out of 15 times. Re-running only the failed job was refused while the run's Node job was
+  still going ("This workflow is already running"), so this commit starts a fresh CI run on a new head. The launcher
+  test isn't changed here. Nits fixed: re-rendered `evidence/pr-12-files-changed.png` at aac6a7a (6 files). The
+  verifier re-ran the verify step (PASS): AC-2 notes now give the real-lookup check, AC-3 and AC-4 rest on the
+  screenshot, and AC-5 cites the whole `server/test_server.py`.
