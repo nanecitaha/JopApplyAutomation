@@ -60,7 +60,7 @@ class Migration(unittest.TestCase):
         self.assertEqual(conn.execute("SELECT role, status FROM users WHERE id = ?", (ADMIN,)).fetchone(), ('admin', 'approved'))
         self.assertEqual(conn.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")}
-        self.assertEqual(len(tables), 36)  # with user_boards, extension_requests (docs/phase-2-extension.md), onboarding_drafts, _setup, _resume
+        self.assertEqual(len(tables), 37)  # with user_boards, extension_requests (docs/phase-2-extension.md), onboarding_drafts, _setup, _resume, field_recipes
         conn.close()
         # The backup is the database as it was.
         old = sqlite3.connect(backup)

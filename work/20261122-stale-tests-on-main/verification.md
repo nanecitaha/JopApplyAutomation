@@ -1,0 +1,12 @@
+# Verification: 20261122-stale-tests-on-main
+**Result:** PASS
+**Build:** none (no build step) · **Tests:** server files each OK (test_server Ran 146 OK, test_multi_user_migrate Ran 7 OK), finder pass 152 fail 0, Smart Filler AC-2 test pass 1 fail 0 · **Lint:** syntax-check.sh exit 0
+
+| Criterion | Status | Evidence | Notes |
+|---|---|---|---|
+| AC-1 every server test file OK, run one at a time | PASS | test:server/test_server.py; test:server/test_multi_user_migrate.py | All server/test_*.py files ran separately and reported OK. test_server Ran 146 OK; test_multi_user_migrate Ran 7 OK (includes the migrated-shape test and the updated 37-table count). |
+| AC-2 guest Workday test passes | PASS | test:smart-filler/test/engine.test.js::a guest Workday application is filled page by page and stops at Review without submitting | Ran alone: pass 1, fail 0. Expects https://www.linkedin.com/in/testy. |
+| AC-3 non-compete with Standard answers is not sent to the AI | PASS | test:server/test_server.py::Answers.test_standard_answers_on_a_non_compete_are_not_sent | Asserts status needs_standard, blank answer, and client.messages.create.assert_not_called(). It also checks pay from Standard answers still reaches the AI. |
+| AC-4 README and dashboard help no longer say the AI applies Standard answers to work authorization, sponsorship or non-compete; they say a saved bank answer is needed | PASS | screenshot:work/20261122-stale-tests-on-main/evidence/standard-answers-help.jpg | I read the git diff of README.md and finder/src/ui.html. The screenshot shows the help text saying those topics are never answered by the AI and must be saved in the answer bank. The placeholder no longer lists them. |
+
+**Notes for the owner:** The change touches `server/multi_user_migrate.py` (one line that runs `db/schema.sql` after the row move), which is a protected file. Please look at it. Test 4 now passes because of that line. The 36 to 37 table count in `test_every_row_kept_and_given_to_the_admin` is a recorded plan divergence, and a new database has 37 tables. The README also had two setup lists that told people to put work authorization and non-compete in Standard answers, and those are fixed. The change does not touch `server/ai.py`. It assumes you intended the PERSONAL_FACTS rule and the LinkedIn normalization, as the plan states. The full Smart Filler suite and the accounts and gateway tests were not run by me. The screenshot was taken by the builder from the static ui.html, and I checked it against the diff.

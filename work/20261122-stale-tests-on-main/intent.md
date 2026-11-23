@@ -2,7 +2,7 @@
 id: 20261122-stale-tests-on-main
 title: Five tests on main expect rules that were deliberately changed, and the help text still describes the old ones
 type: chore
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-11-22
 ---

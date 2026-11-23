@@ -109,6 +109,7 @@ def migrate(db_path, admin_name, admin_email, admin_id=None, make_backup=True):
         conn.execute('CREATE TEMP TABLE migration_admin (id TEXT NOT NULL)')
         conn.execute('INSERT INTO temp.migration_admin VALUES (?)', (admin_id,))
         conn.executescript('SAVEPOINT rows;' + sql('multi-user-migrate.sql') + 'RELEASE rows;')
+        conn.executescript('SAVEPOINT rest;' + sql('schema.sql') + 'RELEASE rest;')  # tables added since, such as field_recipes
         conn.execute('DROP TABLE temp.migration_admin')
         after = counts(conn)
         problems = [f'{t}: {before[t]} rows before, {after[t]} after' for t in KEPT if before[t] != after[t]]
