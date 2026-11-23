@@ -76,7 +76,12 @@ Technical detail:
 Revert the PR on GitHub. An admin it made stays in the database and works as a migrated one does.
 
 ## Divergences
-None yet.
+- Code followed the steps. `finder/src/ui.js` and `db/users.sql` needed no change, as expected.
+- Size: code is 68 lines added and 1 removed in 2 files, against a budget of ~60. The tests are 377 lines, against ~150.
+  They start the real launcher end to end, type answers in a terminal window and open the dashboard in a browser, as
+  the spec's Real-world check asks. The whole branch, with plan, verification and evidence: 7 files, +569 / -1
+  (`git diff --shortstat origin/main...HEAD`).
+- Added beyond the steps: the launcher's usage line names the two new options.
 
 ## Progress
 - 2026-11-22 Plan committed
@@ -85,3 +90,5 @@ None yet.
 - 2026-11-22 Step 2 done: launcher asks for or takes the admin (1ad2c45); acceptance 6/6 and test_launcher 21/21 pass
 - 2026-11-22 Step 3 done: reproduction with --admin-name/--admin-email prints 200, 200, 1 admin (evidence/reproduction-after.txt)
 - 2026-11-22 Verify round 1: PASS (verification.md; evidence-check.sh: all evidence holds up)
+- 2026-11-22 Simplifier: no changes. Re-run: test_launcher 21 OK, gateway 56 OK, acceptance 6 OK, syntax-check ok, evidence-check ok
+- 2026-11-22 Closed out: divergences and size filled in, intent status done

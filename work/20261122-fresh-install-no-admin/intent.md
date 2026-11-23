@@ -2,7 +2,7 @@
 id: 20261122-fresh-install-no-admin
 title: A new install can't open its own dashboard
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-11-22
 ---
