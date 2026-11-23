@@ -92,3 +92,4 @@ Revert the PR on GitHub. An admin it made stays in the database and works as a m
 - 2026-11-22 Verify round 1: PASS (verification.md; evidence-check.sh: all evidence holds up)
 - 2026-11-22 Simplifier: no changes. Re-run: test_launcher 21 OK, gateway 56 OK, acceptance 6 OK, syntax-check ok, evidence-check ok
 - 2026-11-22 Closed out: divergences and size filled in, intent status done
+- 2026-11-22 PR opened: https://github.com/nanecitaha/JopApplyAutomation/pull/5
