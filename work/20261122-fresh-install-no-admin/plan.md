@@ -84,3 +84,4 @@ None yet.
 - 2026-11-22 Step 1 done: store.first_admin (adad467)
 - 2026-11-22 Step 2 done: launcher asks for or takes the admin (1ad2c45); acceptance 6/6 and test_launcher 21/21 pass
 - 2026-11-22 Step 3 done: reproduction with --admin-name/--admin-email prints 200, 200, 1 admin (evidence/reproduction-after.txt)
+- 2026-11-22 Verify round 1: PASS (verification.md; evidence-check.sh: all evidence holds up)
