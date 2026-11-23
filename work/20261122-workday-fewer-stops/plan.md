@@ -203,3 +203,4 @@ The watchdog also reads it.
 - 2026-11-23 11:55 Plan committed. Baseline on this branch before any change: every `server/test_*.py` OK (test_server: 146 tests), `match-tests.js`: All 79 checks passed. Waiting for the owner's approval (risk: high).
 - 2026-11-23 12:25 Baseline Smart Filler suite before any change: `ℹ pass 259 ℹ fail 0`.
 - 2026-11-23 12:40 Owner approved the plan as written (in chat: "Approve"), including the two departures from the spec. Notice-period wording not widened.
+- 2026-11-23 13:10 Acceptance tests locked: server 13 of 15 fail for the missing feature (AC-8 Canada and AC-10 pass by design), Smart Filler 6 of 6 fail, the four rewritten Answers tests fail on today's rule.
