@@ -90,3 +90,4 @@ Revert the PR on GitHub. Only tests, help text and one migration line change.
 - 2026-11-23 Step 2 done: migration runs schema.sql after the row move; table count test 36 -> 37 (see Divergences); server/test_multi_user_migrate.py Ran 7 tests OK.
 - 2026-11-23 Step 3 done: Smart Filler guest Workday test expects https://www.linkedin.com/in/testy; pass 1 fail 0.
 - 2026-11-23 Step 4-5 done: README AI safety and setup lists, and the dashboard Standard answers help, name the topics only a saved bank answer fills.
+- 2026-11-23 Checks: server test files all OK, finder pass 152 fail 0, syntax-check exit 0; dashboard help screenshot in evidence/. Smart Filler full suite running.
