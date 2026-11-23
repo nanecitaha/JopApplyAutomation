@@ -91,3 +91,4 @@ Revert the PR on GitHub. Only tests, help text and one migration line change.
 - 2026-11-23 Step 3 done: Smart Filler guest Workday test expects https://www.linkedin.com/in/testy; pass 1 fail 0.
 - 2026-11-23 Step 4-5 done: README AI safety and setup lists, and the dashboard Standard answers help, name the topics only a saved bank answer fills.
 - 2026-11-23 Checks: server test files all OK, finder pass 152 fail 0, syntax-check exit 0; dashboard help screenshot in evidence/. Smart Filler full suite running.
+- 2026-11-23 Verify round 1: PASS
