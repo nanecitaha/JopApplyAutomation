@@ -80,7 +80,14 @@ No new names. The existing function keeps its name, arguments and return value:
 Revert the PR on GitHub. Only `load_gateway_secret` changes; a secret file it wrote stays valid for the old code.
 
 ## Divergences
-None yet.
+- Size: the code stayed in budget (`gateway/gateway.py`: 19 added, 7 removed, against ~15). The tests came out much
+  bigger than the ~60 lines planned: `gateway/test_acceptance_20261122_gateway_empty_secret.py` is 325 lines, because the
+  spec's real-world check starts the real gateway and the real dashboard and signs in through them, which needs a small
+  harness. Whole branch, from `git diff --shortstat origin/main...HEAD`: 4 files changed, 445 insertions(+), 7 deletions(-),
+  of which the plan and verification records are the rest.
+- The tests went into the new acceptance file (one of the two places step 1 allowed), not into `gateway/test_gateway.py`.
+- Reading the file moved into a small helper, `read_gateway_secret(path)`, so the retry loop and the first read share it.
+  It is not used anywhere else.
 
 ## Progress
 - 2026-11-22 Plan committed
