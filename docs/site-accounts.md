@@ -2,11 +2,13 @@
 
 Status: built on branch `feature/site-accounts` (off local `dev`), nothing pushed. The owner said "go" on 2026-11-16
 to the design below. Follows [phase-3-workday.md](phase-3-workday.md), where Smart Filler filled Workday but left
-sign-in and account creation to the person.
+sign-in and account creation to the person. On by default for everyone, in Smart Filler and in batch runs in their own
+window, since 2026-11-23 (`work/20261123-workday-account-creator`).
 
 ## What it does
 
-When a Workday application in Smart Filler reaches a Sign In or Create Account page, and the person has turned this on:
+When a Workday application in Smart Filler reaches a Sign In or Create Account page, and job-site accounts are on (the
+default):
 
 1. **No account yet**: Smart Filler runs the admin's account creator (`accounts/src/signup.js`, the same code, copied
    into `filler/workday/accounts/`) in the person's own tab: it fills the sign-up form with their email, a new random
@@ -14,21 +16,35 @@ When a Workday application in Smart Filler reaches a Sign In or Create Account p
    boxes (never marketing), and sends the form. The password is saved on the server at once, encrypted.
 2. **The site emails a code**: the panel asks for it ("Type the code Cotality emailed to you@…") and Smart Filler puts
    it in.
-3. **The site emails a link**: the panel says to open the link in that email, then press **Done**. Smart Filler then
-   signs in with the saved password. (The admin's Gmail reader stays for the admin's runs on the server: reading other
+3. **The site emails a link**: the panel says to open the verification link in that email. Smart Filler tries to sign in
+   with the saved password every 20 seconds, for up to 10 minutes, and goes on once it works (**Retry now** tries at
+   once). Nobody verifies in time: the job stops as Needs you, and the account and its password stay saved, so a later
+   run signs in once it's verified. (The admin's Gmail reader stays for the admin's runs on the server: reading other
    people's mail would need Google's approval of the app.)
 4. **An account it made before**: it signs in with the saved password by itself.
 5. **An account the person made by hand**, or a saved password that's refused: the person signs in in the tab, as in
    phase 3, and the panel offers a box to save that site's password for next time (optional).
 
-Off (the default), Smart Filler works as in phase 3: the person signs in or creates the account themselves.
+To turn it off, untick the box on the dashboard and press Save. Off, Smart Filler works as in phase 3: the person signs
+in or creates the account themselves.
+
+## Batch runs in their own window
+
+`smart-filler/src/cli.js` obeys the same switch. On, it makes and signs in to accounts the same way, and waits the same
+way while the person verifies: it says to open the verification link the site emailed, or to type the code into the
+Workday page in the Job Apply Chrome window and press its button (`--sign-in-wait-ms`, 10 minutes). The admin's Gmail,
+when connected, is looked in first. Terms and privacy boxes are ticked unless `private/config.json` says
+`"accept_terms": false`. An account a run made or signed in to is never put on hold by that run. Off, the run makes and
+uses no account: the person signs in in the window. The admin's runs keep `private/config.json`'s email and the plain
+`accounts.password`; anyone else's use their own job-site email, with the password sealed as below.
 
 ## Where things are kept
 
 - **The switch and the email**: on the dashboard, in the Smart Filler section: "Let Smart Filler create and sign in to
-  job-site accounts for me" (off by default) and "Email for job-site accounts" (empty: the email they sign in to the
-  website with). Turning it on also lets the account creator accept a site's terms and privacy notice for them; the
-  text says so.
+  job-site accounts for me" (on by default; settings saved before 2026-11-23 were switched on once, and an off saved
+  since then sticks) and "Email for job-site accounts" (empty: the email they sign in to the website with). On, the
+  account creator also accepts a site's terms and privacy notice for them, never marketing or text messages; the text
+  says so.
 - **The passwords**: `accounts.secret`, one row per person, site and email (the existing `accounts` table, a new
   column). AES-256-GCM with a key in `private/site-accounts.key` (made on first use; 32 random bytes), which only the
   app reads: a copy of the database alone gives no passwords. Passwords never appear on a page, in a log, in the filler
