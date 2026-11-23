@@ -9,3 +9,9 @@ NewJobApply/
 .DS_Store
 *.csv
 filler/test-harness/results/
+# AI-native SDLC kit
+.claude/state/
+.claude/settings.local.json
+.worktrees/
+.env.*
+!.env.example
