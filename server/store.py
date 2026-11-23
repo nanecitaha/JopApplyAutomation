@@ -592,6 +592,14 @@ def finish_application(conn, application_id, outcome, reason, answers, resume_so
         set_job_status(conn, row['job_url'], 'New', closed=True)
     else:
         set_job_status(conn, row['job_url'], JOB_STATUS[outcome])
+    if answers:  # none sent (a Workday run): the answers its record logged stay
+        log_answers(conn, application_id, answers)
+    conn.commit()
+    return True
+
+
+def log_answers(conn, application_id, answers):
+    """The application's answer log, replaced by these answers. AI ones wait on the dashboard's review list."""
     conn.execute('DELETE FROM application_answers WHERE user_id = ? AND application_id = ?', (uid(conn), application_id))
     for a in answers or []:
         source = str(a.get('source') or 'none')
@@ -602,7 +610,6 @@ def finish_application(conn, application_id, outcome, reason, answers, resume_so
                       str(a.get('answer') or ''), source, a.get('entryId'), int(bool(a.get('required'))), a.get('note'),
                       'pending' if source in AI_SOURCES else None, now()))
     conn.commit()
-    return True
 
 
 def release_abandoned(conn):
