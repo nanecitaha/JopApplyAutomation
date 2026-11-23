@@ -725,3 +725,52 @@ test('any whole refusal to answer is a decline, and nothing else is', () => {
   assert.equal(pick(['(I do not wish to answer.) (United States of America)', 'White (United States of America)'], 'I elect not to self-identify.', 'Race/Ethnicity'), '(I do not wish to answer.) (United States of America)');
   for (const no of ['Male', 'White', 'I prefer not to relocate', 'Yes', 'No', 'I do not wish to work weekends']) assert.equal(isOptOut(no), false, no);
 });
+
+// NCR Atleos, Nov 20 (live): the AI's answer to "Are you currently employed by any ... government?" was saved to the
+// bank by itself, and the next run filled "Is any Family member currently employed by ... government?" with it.
+const GOV_YOU = 'Are you currently employed by any department, agency or instrumentality of any national, regional, state or local government?';
+const GOV_FAMILY = 'Is any Family member currently employed by any department, agency or instrumentality of any national, regional, state or local government?';
+const govEntry = (extra = {}) => ({ id: 'gov', q: GOV_YOU, aliases: [M.normalize(GOV_YOU)], notAliases: [], answer: 'No', hints: [], ...extra });
+const yesNo = (question) => ({ question, kind: 'radio', required: true, options: ['Yes', 'No'] });
+
+test('answer integrity: a question about a family member never takes your own saved answer', () => {
+  assert.equal(bankAnswer(yesNo(GOV_FAMILY), { gov: govEntry() }), null);
+  // Row 84 of the same run: the "worked here before" topic took "Are you a former Employee/Contractor?" for these.
+  const former = { former: { id: 'former', q: 'Are you a former Employee/Contractor?', aliases: ['are you a former employee/contractor'], notAliases: [], answer: 'No', hints: [] } };
+  for (const who of ['you or any Family member(s)', 'you'])
+    assert.equal(bankAnswer(yesNo(`In the past 3 years, have ${who} been employed by any department, agency or instrumentality of any national, regional, state or local government?`), former), null, who);
+  assert.equal(bankAnswer(yesNo('Have you previously worked for NCR Atleos?'), former)?.answer, 'No');
+});
+
+test('answer integrity: the AI\'s unreviewed saved answer never fills a form; once approved it does', () => {
+  assert.equal(bankAnswer(yesNo(GOV_YOU), { gov: govEntry({ auto: true, source: 'ai' }) }), null);
+  const approved = bankAnswer(yesNo(GOV_YOU), { gov: govEntry({ auto: false, source: 'ai' }) });
+  assert.deepEqual([approved.answer, approved.source, approved.kind], ['No', 'bank', 'exact']);
+});
+
+test('answer integrity: a loose match about the same person still uses your saved answer', () => {
+  const reworded = 'Are you currently employed by any department, agency or instrumentality of any national, state or local government?';
+  const you = bankAnswer(yesNo(reworded), { gov: govEntry() });
+  assert.deepEqual([you.answer, you.kind], ['No', 'fuzzy']);
+  const family = 'Is any family member currently employed by any agency or instrumentality of any national, state or local government?';
+  const theirs = bankAnswer(yesNo(family), { fam: { id: 'fam', q: GOV_FAMILY, aliases: [M.normalize(GOV_FAMILY)], notAliases: [], answer: 'No', hints: [] } });
+  assert.deepEqual([theirs.answer, theirs.kind], ['No', 'fuzzy']);
+});
+
+test('answer integrity: the AI\'s unreviewed saved answer is not evidence of permanent U.S. status', () => {
+  const citizen = (auto) => ({ id: 'auto_x', q: 'Are you a U.S. citizen?', aliases: ['are you a us citizen'], answer: 'Yes', auto });
+  const base = { work_auth: { id: 'work_auth', q: 'Authorized to work in the US?', answer: 'Yes' } };
+  assert.equal(statusFacts({ ...base, auto_x: citizen(true) }).permanent_us, undefined);
+  assert.equal(statusFacts({ ...base, auto_x: citizen(false) }).permanent_us, 'yes');
+});
+
+test('answer integrity: a sponsorship sentence that fits no option gives way to the saved Yes/No sponsorship answer', () => {
+  const q = 'Do you now, or will you in the future, require sponsorship?';
+  const sentence = { id: 'long', q: 'Do you require sponsorship, now or in the future, for permanent employment?', aliases: ['do you require sponsorship now or in the future for permanent employment'], notAliases: [], answer: 'I will not require sponsorship now or in the future for employment', hints: [] };
+  const short = { id: 'sponsorship', q: 'Require visa sponsorship (now or future)?', aliases: ['require visa sponsorship now or future'], notAliases: [], answer: 'No', hints: [], uses: 3 };
+  const a = bankAnswer(yesNo(q), { long: sentence, sponsorship: short });
+  assert.deepEqual([a.answer, a.source, a.matched], ['No', 'bank', short.q]);
+  // No saved answer that is one of the choices: nothing is filled, and the question is not handed a different topic.
+  assert.equal(bankAnswer(yesNo(q), { long: sentence }), null);
+  assert.equal(bankAnswer(yesNo(q), { long: sentence, sponsorship: { ...short, auto: true } }), null);
+});

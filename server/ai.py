@@ -193,6 +193,18 @@ CERT_TOPIC = re.compile(r'\bcertifi(ed|cation|cations|cate|cates)\b', re.I)
 EMPLOYED_TOPIC = re.compile(r'(previously|ever|formerly) (been )?(employed|worked) (by|for|at)|(have|did) you (ever )?(previously )?(been employed|worked) (by|for|at) (us|this company|our company|\w+ before)'
                             r'|former (employee|intern|contractor)|\brehire|current or former (employee|intern)', re.I)
 RESUME_TOPICS = [DEGREE_TOPIC, LICENSE_TOPIC, CERT_TOPIC, EMPLOYED_TOPIC]
+# Facts about you the AI never answers, not even by applying your standard answers or the resume: only an answer you
+# saved in the bank fills them (the filler's bank match), otherwise they wait for you. NCR Atleos, Nov 20: the AI chose
+# answers for government employment, personal relationships, board seats, a non-compete, notice period and years of
+# related experience, none of which you had saved.
+PERSONAL_FACTS = re.compile(
+    r'sponsor|\bvisa\b|immigration|work (authori[sz]ation|permit|eligibility)|(authori[sz]ed|eligible|legally permitted|right) to work|legally (authori[sz]ed|eligible)'
+    r'|\bgovernment|instrumentality|public (sector|official|office)'
+    r'|\bfamily\b|\brelatives?\b|\bspouse|domestic partner|household member|personal relationships?|friendships?|\brelated to\b'
+    r'|board of directors?|\bboard (member|seat|position)|director commitments?|conflicts? of interest|competing interest|outside (business|employment)|business relationships?'
+    r'|non-?compete|non-?solicit|restrictive covenant'
+    r'|notice period|how much notice'
+    r'|how many years of (related|relevant|professional|total|work|industry)|years of (related|relevant|professional|total|work|industry) (job |work )?experience', re.I)
 ELSE_NO_TOPICS = [LICENSE_TOPIC, CERT_TOPIC, EMPLOYED_TOPIC]
 
 # AI checks (rule 6): a question asking whether a bot or AI is filling the form, or text giving an AI instructions.
@@ -314,6 +326,9 @@ def facts_from_bank(bank):
     """What the AI may know from your answer bank: experience, not protected or contact details."""
     lines = []
     for entry in bank.values():
+        # The AI's own saved answer (auto, waiting on the review list) is not a fact about you: it's never sent back as one.
+        if entry.get('auto') is True:
+            continue
         question, answer = (entry.get('q') or '').strip(), str(entry.get('answer') or '').strip()
         if not question or not answer or len(answer) > 800:
             continue
@@ -663,6 +678,9 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
                                 else {'status': 'restricted', 'answer': '', 'reason': why})
         elif is_private_id(text):
             results[q['id']] = {'status': 'restricted', 'answer': '', 'reason': 'This topic only uses your answer bank.'}
+        elif PERSONAL_FACTS.search(text):
+            # Before the saved AI answers too: one chosen for this question earlier is never reused.
+            results[q['id']] = {'status': 'needs_standard', 'answer': '', 'reason': 'Only your own saved answer is used for this, never the AI. Save it in your answer bank, or answer it on the form.'}
         else:
             topics = stated_topics(text)
             if DATE_PART.match(text.strip()) and EDUCATION.search(str(q.get('section') or '')):

@@ -462,6 +462,13 @@ class LearnedAnswers(Base):
         self.assertTrue(e['id'].startswith('auto_'))
         self.assertEqual(ai.learned_entries(self.QS, self.answers(), {}, None, 0)[0]['id'], e['id'])  # same question, same entry
 
+    def test_an_unreviewed_ai_answer_is_never_sent_back_as_a_fact(self):
+        bank = {'auto_1': {'id': 'auto_1', 'q': 'Willing to work weekends?', 'answer': 'Yes', 'auto': True, 'source': 'ai'},
+                'mine': {'id': 'mine', 'q': 'Preferred shift', 'answer': 'Day', 'auto': False, 'source': 'ai'}}
+        facts = ai.facts_from_bank(bank)
+        self.assertNotIn('weekends', facts)
+        self.assertIn('Preferred shift: Day', facts)
+
     def test_what_the_bank_already_has_is_never_replaced(self):
         bank = {'mine': {'id': 'mine', 'q': 'Weekends?', 'aliases': ['willing to work weekends'], 'answer': 'No'}}
         self.assertNotIn('Willing to work weekends?', [e['q'] for e in ai.learned_entries(self.QS, self.answers(), bank)])
@@ -592,6 +599,23 @@ class Answers(Base):
         client = fake_client(answers_reply(*items), answers_reply()) if items else fake_client()
         with mock.patch.object(ai, 'client_factory', lambda: client):
             return ai.answer_questions(self.conn, questions, RESUME, 'jd'), client
+
+    def test_personal_and_legal_facts_never_go_to_the_ai(self):
+        # NCR Atleos, Nov 20 (live): the AI chose all seven. Standard answers naming a topic don't let the AI answer it.
+        store.set_setting(self.conn, 'standard_answers', 'I will not require sponsorship. I have no non-compete.')
+        ncr = ['Do you now, or will you in the future, require sponsorship?', 'What is your notice period?',
+               'How many years of related job experience do you have in the applied role?',
+               'Are you currently employed by any department, agency or instrumentality of any national, regional, state or local government?',
+               'Do you now, or have you in the past, have any personal relationships, such as friendships or family relationships, with an NCR Atleos employee?',
+               'Do you have any Board of Director commitments and/or business relationships that may pose a competing interest?',
+               'Are you subject to a non-compete agreement, a non-solicitation agreement, or any other potential restriction?']
+        qs = [{'id': str(i), 'question': q, 'kind': 'radio', 'options': ['Yes', 'No']} for i, q in enumerate(ncr)]
+        r, client = self.ask(qs + [{'id': 'shift', 'question': 'Preferred shift?', 'kind': 'radio', 'options': ['Day', 'Night']}], ('shift', 'answered', 'Day'))
+        self.assertEqual([(r[str(i)]['status'], r[str(i)]['answer']) for i in range(len(ncr))], [('needs_standard', '')] * len(ncr))
+        self.assertEqual(r['shift']['answer'], 'Day')  # an ordinary question still gets the AI
+        sent = str(client.messages.create.call_args_list)
+        self.assertNotIn('instrumentality', sent)
+        self.assertNotIn('sponsorship?', sent)
 
     def test_only_haiku_is_called_and_unknowns_get_one_second_try(self):
         store.set_setting(self.conn, 'ai_model', 'claude-sonnet-5-5')  # an old saved choice is ignored

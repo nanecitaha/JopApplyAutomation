@@ -251,6 +251,8 @@ const NEGATED_STATUS = /\b(not|no|never|isn'?t|aren'?t|don'?t|do not|without a)\
 const ASKS_PERMANENT = /\b(citizen(ship)?|permanent resident|green ?card|lawful permanent)\b/i;
 function permanentEvidence(bank) {
   for (const entry of Object.values(bank || {})) {
+    // The AI's own saved answer (auto, not yet approved) is not evidence of anything.
+    if (entry?.auto === true) continue;
     const q = String(entry?.q || entry?.question || '');
     const a = String(entry?.answer ?? '').trim();
     if (!a || countryNamed(`${q} ${a}`).kind === 'other') continue;

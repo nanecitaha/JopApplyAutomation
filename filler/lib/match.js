@@ -118,7 +118,9 @@
     ['prev_applied', 'Applied before', n => /\b(previously|ever|before)\b.*\bapplied\b|\bapplied\b.*\bbefore\b/.test(n)],
     ['prev_employed', 'Worked here before', n => /\b(have you|are you|were you|did you)\b/.test(n) &&
       /\b(previously|ever|formerly|former|before|past)\b.*\b(employed|employee|worked (for|at|with)|contractor|intern)\b/.test(n) &&
-      !/\b(contact|reference|applied|name|where)\b/.test(n)],
+      // Employed by a government ("any department, agency or instrumentality of any ... government") is a conflict-of-
+      // interest question, not whether you worked for this company before.
+      !/\b(contact|reference|applied|name|where|government|agency|instrumentality|public official)\b/.test(n)],
     ['background_check', 'Background check', n => /\bbackground (check|screen|screening|investigation)\b|\bdrug (test|screen)/.test(n)],
     ['location', 'Current location', n => /\bwhere are you (currently )?(located|based|living)\b|\bcurrent location\b|^location( city)?$|\bcity,? (and )?state\b|\bwhat city\b|\bwhere do you (currently )?(live|reside)\b/.test(n) &&
       !/\b(time zone|relocat|work in)\b/.test(n)],
@@ -167,13 +169,23 @@
     return entryTopics.get(e);
   }
 
+  // Who a question is about, when it isn't you: "Is any family member employed by...", "Is your spouse...". A question
+  // about you never takes the answer to one about someone else, or the other way round, however many words they share.
+  const OTHER_PERSON = new Set(('family relative spouse partner husband wife parent mother father ' +
+    'child children son daughter sibling brother sister household cousin uncle aunt nephew niece grandparent friend').split(' '));
+  const aboutWhom = T => [...T].filter(t => OTHER_PERSON.has(t)).sort().join(' ');
+  const samePerson = (A, B) => aboutWhom(A) === aboutWhom(B);
+  // The AI's answer saved by itself (docs/no-stop-filler.md, step 3) is a suggestion waiting on the dashboard's review
+  // list, not something the person said: it never answers a form until they approve it (auto: false).
+  const unreviewed = e => e.auto === true;
+
   // A saved answer that fits a choice question's options (all of them for "a; b" multi-answers).
   const fitsOptions = (options, e) => String(e.answer).split(/\s*;\s*/).every(part => bestOption(options, part, e.hints) >= 0);
 
   // entries: object or array of bank entries. ctx.options: the field's choices, if any.
   // Returns {entry, score, kind:'exact'|'fuzzy', topic?} or null.
   function matchQuestion(question, entries, threshold = 0.6, ctx = {}) {
-    const list = (Array.isArray(entries) ? entries : Object.values(entries || {})).filter(e => !isJunkEntry(e));
+    const list = (Array.isArray(entries) ? entries : Object.values(entries || {})).filter(e => !isJunkEntry(e) && !unreviewed(e));
     const n = normalize(question);
     if (!n) return null;
     for (const e of list) {
@@ -191,20 +203,24 @@
           const T = tokens(al);
           const s = similarity(Q, T);
           if (s < threshold || (best && s <= best.score)) continue;
-          if (conflicts(Q, T)) continue;
+          if (conflicts(Q, T) || !samePerson(Q, T)) continue;
           best = { entry: e, score: Math.round(s * 100) / 100, kind: 'fuzzy' };
         }
       }
     }
     // A word-overlap match to an entry about something else is wrong ("contact your employer" vs "current employer").
     if (best && topic && entryTopic(best.entry) !== topic.id) best = null;
+    const options = ctx.options && ctx.options.length ? ctx.options : null;
+    // Sponsorship only: a loose match whose saved answer is none of the choices (a sentence, for a Yes/No list) gives way
+    // to your saved sponsorship answer that is one (NCR Atleos, Nov 20). The topic test below still decides the meaning,
+    // and the filler's country check still runs after.
+    if (best && topic && topic.id === 'sponsorship' && options && !fitsOptions(options, best.entry)) best = null;
     if (best || !topic) return best;
 
-    const options = ctx.options && ctx.options.length ? ctx.options : null;
     // A long statement-style label on a text box ("We recognize that people...") is too vague to type an answer into.
     if (!options && n.length > 150) return null;
     const candidates = list.filter(e => e.answer && entryTopic(e) === topic.id && !(e.notAliases || []).includes(n) &&
-      (!options || fitsOptions(options, e)));
+      (!options || fitsOptions(options, e)) && samePerson(Q, tokens(e.q || usableAliases(e)[0] || '')));
     if (!candidates.length) return null;
     candidates.sort((x, y) => (y.uses || 0) - (x.uses || 0) || (y.updatedAt || 0) - (x.updatedAt || 0));
     return { entry: candidates[0], score: 0.75, kind: 'fuzzy', topic: topic.name };
