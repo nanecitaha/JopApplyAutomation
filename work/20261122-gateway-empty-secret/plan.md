@@ -94,3 +94,5 @@ Revert the PR on GitHub. Only `load_gateway_secret` changes; a secret file it wr
 - 2026-11-23 Failing tests locked (bd0116d): 8 tests, 7 failing on main with the RecursionError
 - 2026-11-23 Fix in load_gateway_secret: acceptance `Ran 8 tests … OK`, gateway.test_gateway `Ran 56 tests … OK`, reproduction prints `secret: True`, mode 600
 - 2026-11-23 Verify round 1: PASS
+- 2026-11-23 Simplifier: no changes needed. Re-ran: acceptance `Ran 8 tests … OK`, gateway.test_gateway `Ran 56 tests … OK`, evidence-check `all evidence holds up` (one unexplained failure in the gateway.test_gateway re-run in 1 of 11 runs, not reproduced; disclosed in the PR)
+- 2026-11-23 PR opened: https://github.com/nanecitaha/JopApplyAutomation/pull/6
