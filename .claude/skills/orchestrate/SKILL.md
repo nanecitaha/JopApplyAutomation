@@ -1,13 +1,14 @@
 ---
 name: orchestrate
-description: The home session's dispatcher for the agent team. Shows the status board (with usage and context), restarts stuck or overloaded builders, starts builder and reviewer sessions for whatever is ready, and tells the owner what needs them. Use when the owner says "/orchestrate", "status", "what's next", "start the builders" or "run the team". "/orchestrate unattended" runs the same steps without asking anything, for scheduled runs.
+description: The home session's dispatcher for the agent team. Shows the status board (with usage and context), restarts stuck or overloaded builders, starts builder and reviewer sessions for whatever is ready, and tells the owner what needs them. Use when the owner says "/orchestrate", "status", "what's next", "start the builders" or "run the team". "/orchestrate unattended" runs the same steps without asking anything, for scheduled runs. "/orchestrate automerge" also merges low-risk PRs that pass every rule in merge-if-ready.sh, and the two flags combine.
 ---
 
 # Orchestrate the team
 
 You coordinate. You don't build or review. Never edit code, never commit on main, and never
-merge. Work from the shared record (git and GitHub), not from memory. Each run starts fresh
-and re-reads everything. Limits come from `.claude/hooks/kit.conf`.
+merge. The one exception is automerge mode, and only through `.claude/scripts/merge-if-ready.sh`.
+Work from the shared record (git and GitHub), not from memory. Each run starts fresh and
+re-reads everything. Limits come from `.claude/hooks/kit.conf`.
 
 Never start another orchestrator session. If the board looks wrong to you, say so. The owner
 fixes it by opening a fresh session and running `/orchestrate`.
@@ -122,6 +123,21 @@ This is for scheduled runs while the owner is away.
 - Never approve a plan, and never answer a builder's question on the owner's behalf.
 - If a notification tool is available and the Needs you list isn't empty, send one short notification that summarises it.
 - End the run after the report. Don't loop or poll; the next scheduled run picks up from there.
+
+## Automerge mode (`/orchestrate automerge`)
+The owner has said they accept what passes the rules without reading it. It combines with
+unattended: `/orchestrate unattended automerge`.
+- Do steps 1–5 as usual. Between steps 2 and 4, for each PR in **Ready for your merge**, oldest first, run:
+  ```bash
+  .claude/scripts/merge-if-ready.sh <n> --merge
+  ```
+  The script, not you, decides. Never merge any other way, and never argue with its answer.
+- **It merged** (exit 0): the item is Done. Put it under **Merged for you** on the board, with the PR link.
+- **It refused** (exit 1): the item stays in Ready for your merge. Copy the script's `FAIL` lines onto the Needs you list, in plain words.
+- **It couldn't check** (exit 2): say so on the Needs you list, and don't retry in this run.
+- After one merge, stop merging for this run. main's own checks have to finish before the script allows the next one, and the next run picks it up.
+- Specs, bug hunts, high-risk items and changes to the team's own rules always wait for the owner. The script refuses them.
+- Start the Needs you list with **Merged for you**: one line per PR, what it changed in plain words, and that **Revert** on the PR undoes it. In unattended mode, include it in the notification.
 
 ## When a session reports back
 Don't trust the message on its own. Re-read the state (step 1), then run the watchdog and

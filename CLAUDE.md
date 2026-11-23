@@ -41,7 +41,7 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
 - **Tests come first.** The `test-writer` writes acceptance tests from the spec before any code exists. They're committed as `test: acceptance tests for <id>`, or for a bug fix as `test: failing test for <id>`, and that commit locks them. Change the code, never a locked test.
 - Build the simplest thing that passes those tests, within the plan's size budget. New libraries need the owner's approval.
 - Log each step under *Progress* in `plan.md`. Record any departure from the plan under *Divergences*, in the same commit.
-- Builders work only on branch `work/<id>`, in their own worktree. Intent and spec go on `docs/<id>`. Never commit to or push to `main`, never force-push, approve or merge. The owner merges.
+- Builders work only on branch `work/<id>`, in their own worktree. Intent and spec go on `docs/<id>`. Never commit to or push to `main`, never force-push, approve or merge. The owner merges. The one exception is `/orchestrate automerge`, which merges only through `.claude/scripts/merge-if-ready.sh`.
 - The agent that wrote a change never reviews it. Skills: `/intent-capture`, `/spec-writer`, `/build-item`, `/review-pr`, `/orchestrate`, `/bug-hunt`.
 - The owner does not read code. Explain in plain language, and back every claim with evidence a script can check. A bug is only reported once it has been reproduced.
 

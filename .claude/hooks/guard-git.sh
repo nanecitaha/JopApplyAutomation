@@ -45,7 +45,7 @@ while IFS= read -r seg; do
   fi
 
   if [[ $seg =~ $re_gh_merge ]] || [[ $seg =~ $re_gh_api_merge ]]; then
-    block "merging a pull request" "Merging is the owner's decision. Tell the owner the PR is ready and give them the link."
+    block "merging a pull request" "Merging is the owner's decision. Tell the owner the PR is ready and give them the link. (In /orchestrate automerge mode, merge only with .claude/scripts/merge-if-ready.sh.)"
   fi
   if [[ $seg =~ $re_gh_approve ]]; then
     block "approving a pull request" "Agents comment; only the owner approves and merges. Post findings with gh pr comment."
