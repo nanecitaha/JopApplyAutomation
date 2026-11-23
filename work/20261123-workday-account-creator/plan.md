@@ -256,7 +256,17 @@ Revert the PR on GitHub. That restores the old defaults in code, but people whos
 before the merge undoes that too. Accounts already made on real sites stay made: they can only be left unused.
 
 ## Divergences
-None yet.
+- `accounts/src/signup.js` changed beyond the two exports: a box whose own label opts in to marketing, newsletters or
+  text messages is never ticked (an optional one is left; a required one stops the sign-up with the reason). The
+  test-writer reproduced a text-message box ("I agree to receive text messages…") being ticked because its label
+  says "agree"; requirement 3 says such boxes are never ticked. The AI checkbox check is unchanged: a box labelled only
+  "I accept" next to marketing text still goes to it, as `accounts/test/signup.test.js` checks.
+- `smart-filler/mock/mock-workday.js`: `/wdaccount-email` now asks the mock whether the account is verified when Sign In
+  is pressed, not when the page was sent, as Workday does. Before, a link opened after the first retry was never seen,
+  so AC-5 could not pass on the mock.
+- `filler/workday/run.js`: no change was needed; every extension test passes with the new default.
+- `npm run e2e` (AC-15) fails, with the same 16 checks, on a clean `origin/main` checkout: the harness predates the
+  multi-user database (it writes `jobs.status` and its access key is refused). Not fixed here; it's a separate bug.
 
 ## Progress
 - 2026-11-23 Plan committed
@@ -266,3 +276,5 @@ None yet.
 - 2026-11-23 Step 1 done (a91ec5f): on by default, saved offs switched on once. finder acceptance AC-1 and AC-2 pass; `extCrawl.test.js` and `siteAccounts.test.js` pass.
 - 2026-11-23 Steps 2-3 done (6a6ea54): `accept_terms` on unless `false`, `keyRoot`, `codeAsked` and `NO_EMAIL`, copies synced; a box whose own label opts in to marketing or text messages is never ticked. accounts `npm test`: `ℹ tests 37 ℹ pass 37 ℹ fail 0`.
 - 2026-11-23 Step 7 done (28f0066): the dashboard text, README and `docs/site-accounts.md`. finder acceptance: `ℹ tests 3 ℹ pass 3 ℹ fail 0`.
+- 2026-11-23 Steps 4-5 done (d53e167): the mock's code path, typed-code stand-in, once-only sign-out and click-time verified check; batch runs obey the switch, keep other people's passwords sealed, and wait for the person (link, code, or signing in by hand). smart-filler acceptance: the 7 extension tests and the copies check `ℹ tests 8 ℹ pass 8 ℹ fail 0`; the batch tests `ℹ tests 7 ℹ pass 7 ℹ fail 0`; AC-3 and AC-4 batch `ℹ tests 2 ℹ pass 2 ℹ fail 0`. Only AC-14 (the live run) is left.
+- 2026-11-23 Step 8 in part: finder `npm test` `ℹ tests 155 ℹ pass 155 ℹ fail 0`; `node filler/test-harness/match-tests.js` `All 79 checks passed.`; `.claude/scripts/syntax-check.sh` exit 0; screenshot `evidence/dashboard-smart-filler-section.png` (fd33d29). `npm run e2e`: 16 checks fail, the same 16 on a clean `origin/main` (see *Divergences*). The full smart-filler suite is running.
