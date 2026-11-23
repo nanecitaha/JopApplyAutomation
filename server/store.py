@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlsplit
 
@@ -319,12 +320,17 @@ def _day_start():
     return (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
 
 
+def company_key(company, ats, board):
+    """What the per-company limit counts by: the company's name, or for a job with no name, its own board (lever/gamma)."""
+    return (company or '').lower() or f'{ats}/{board}'
+
+
 def applied_recently(conn):
     """(total submitted in the last 24 hours, the same per company), for this person."""
     # Every application that reached Submit, whatever happened after it (an email code step still sent it).
-    rows = conn.execute("""SELECT company, COUNT(*) AS n FROM applications
-                           WHERE user_id = ? AND submitted_at >= ? GROUP BY company""", (uid(conn), _day_start())).fetchall()
-    return sum(r['n'] for r in rows), {(r['company'] or '').lower(): r['n'] for r in rows}
+    rows = conn.execute("""SELECT a.company, j.ats, j.board FROM applications a LEFT JOIN jobs j ON j.url = a.job_url
+                           WHERE a.user_id = ? AND a.submitted_at >= ?""", (uid(conn), _day_start())).fetchall()
+    return len(rows), dict(Counter(company_key(r['company'], r['ats'], r['board']) for r in rows))
 
 
 def queue_stats(conn):
@@ -332,7 +338,7 @@ def queue_stats(conn):
     settings = get_settings(conn)
     placeholders = ','.join('?' * len(QUEUE_ATS))
     rows = conn.execute(f"""
-        SELECT j.url, j.apply_url, j.ats, j.company, j.title, u.status, j.first_seen, u.queue_position, d.description, d.tech_stack
+        SELECT j.url, j.apply_url, j.ats, j.board, j.company, j.title, u.status, j.first_seen, u.queue_position, d.description, d.tech_stack
         FROM user_jobs u JOIN jobs j ON j.url = u.url LEFT JOIN job_details d ON d.url = j.url
         WHERE u.user_id = ? AND j.closed_at IS NULL AND u.manual_only = 0 AND j.region = 'us' AND u.status IN ('New', 'ReadyToApply')
           AND j.ats IN ({placeholders}) AND j.apply_url LIKE 'http%'""", (uid(conn), *QUEUE_ATS)).fetchall()
@@ -354,7 +360,7 @@ def next_eligible(conn):
     limit = stats['settings']['per_company_daily_limit']
     taken = dict(per_company)
     for row in stats['ready']:
-        company = (row['company'] or '').lower()
+        company = company_key(row['company'], row['ats'], row['board'])
         if taken.get(company, 0) < limit:
             return row, stats
     return None, stats
@@ -366,7 +372,7 @@ def capped_ready_count(conn, stats):
     limit = stats['settings']['per_company_daily_limit']
     taken, count = dict(per_company), 0
     for row in stats['ready']:
-        company = (row['company'] or '').lower()
+        company = company_key(row['company'], row['ats'], row['board'])
         if taken.get(company, 0) < limit:
             taken[company] = taken.get(company, 0) + 1
             count += 1
