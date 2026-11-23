@@ -72,20 +72,22 @@ Asked in the intent session; answers recorded as given.
 1. **Email account:** a new email made only for testing. Not the owner's main or job-site email.
 2. **Employers and number of accounts:** the builder picks 2–3 public Workday job postings and lists them in the spec
    for the owner's OK. At most one account per site.
-3. **Submitting:** the owner chose "Allow submitting". Tests may submit real applications. See the concern below.
+3. **Submitting:** allowed. The owner chose "Allow submitting" and then confirmed it: "Yes, allow submitting". See the
+   concern below.
 4. **Verification emails and CAPTCHAs:** verification emails are read automatically from the test email. CAPTCHAs
    still stop for a person.
 5. **Accounts it makes:** kept, reused on later runs, and listed so the owner can delete them on the employer's site.
 6. **Replace or add:** replace. The mock Workday site and the saved Workday pages are no longer used for Workday
    tests.
 7. **The rule in `CLAUDE.md` and `README.md`:** rewrite the rule itself, rather than adding a Workday-only exception.
+   The rewritten rule allows real Workday URLs in tests, including submitting.
 
 ## Concerns the spec must flag
-- **Real submissions in tests.** Choosing "Allow submitting" means a test run sends real applications, in a test
-  persona's name, to real employers. That is close to fraud toward those employers, can get the owner's computer or IP
-  blocked by Workday, and cannot be undone. The rewrite option was described to the owner as "allowed as long as
-  nothing is submitted", which contradicts "Allow submitting". **The spec writer must confirm with the owner which one
-  they meant before writing requirements.** Suggested: never submit; stop at Review.
+- **Real submissions in tests.** Test runs send real applications, in a test persona's name, to real employers. That
+  misleads those employers, can get the owner's computer or IP blocked by Workday, and cannot be undone. The owner
+  confirmed on 2026-11-23, after this was pointed out: "Yes, allow submitting". So the rewritten rule in `CLAUDE.md`
+  and `README.md` allows real Workday submissions in tests. The spec must still flag this, and must say how the Auto
+  Submit rules apply to test runs (changing them needs the owner's approval).
 - **Replacing the mock and saved pages.** Every Workday test run then needs the internet, a working test email, live
   employer sites that change or disappear, and no CAPTCHA. The normal `npm test` would become slow and flaky, and
   could not run unattended. Suggested to raise once more: keep the mock for fast tests.
