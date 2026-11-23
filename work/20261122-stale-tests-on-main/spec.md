@@ -2,53 +2,47 @@
 id: 20261122-stale-tests-on-main
 risk: low
 areas:
-  - server/test_server.py
   - server/test_multi_user_migrate.py
   - server/multi_user_migrate.py
   - smart-filler/test/engine.test.js
-  - README.md
-  - finder/src/ui.html
 ---
 
-# Spec: Five tests on main expect rules that were deliberately changed
+# Spec: Two tests on main expect behaviour that was deliberately changed
 
 ## Summary
-Five tests fail on `main` because they check rules that were later changed on purpose. They will check today's rules
-instead, and the README and dashboard help text will describe those rules, so `main` is green again.
+Two tests fail on `main` because they check behaviour that was later changed on purpose. They will check today's
+behaviour instead, so these two stop failing. (Three more such tests, about the AI rules, are handled by
+`20261122-workday-fewer-stops`.)
 
 ## Requirements
-1. Tests 1–3 check the `PERSONAL_FACTS` rule: these topics get `needs_standard` and are never sent to the AI, even
-   when Standard answers mention them. Pay questions still use Standard answers or the bank.
-2. Test 4: a migrated database has every table a new one has (see the intent's open question for how).
-3. Test 5 expects the LinkedIn address in its normalized form (`https://www.linkedin.com/in/...`).
-4. README *AI safety* and the dashboard's Standard answers help list the topics only a saved bank answer fills.
+1. A migrated database has every table a new one has (see the intent's open question for how).
+2. The Workday engine test expects the LinkedIn address in its normalized form (`https://www.linkedin.com/in/...`).
 
 ## Design
-No change to how the app answers questions. Only tests, help text, and possibly `multi_user_migrate.py` (test 4)
-change. `server/multi_user_migrate.py` needs the owner's click (`PROTECTED_ASK` in `.claude/hooks/kit.conf`).
+No change to how the app behaves. At most one line in `server/multi_user_migrate.py` (run `db/schema.sql` after
+`users.sql`), which needs the owner's click (`PROTECTED_ASK` in `.claude/hooks/kit.conf`). Otherwise only the two tests
+change.
 
 ## Acceptance criteria
-- AC-1: `for f in server/test_*.py; do .claude/scripts/run-one-test.sh "$f"; done` reports OK for every file.
+- AC-1: `.claude/scripts/run-one-test.sh server/test_multi_user_migrate.py` reports `OK`.
 - AC-2: `.claude/scripts/run-one-test.sh "smart-filler/test/engine.test.js::a guest Workday application is filled page by page and stops at Review without submitting"` passes.
-- AC-3: `test_server.Answers` still has a test showing that a non-compete question with Standard answers set is not
-  sent to the AI (`client.messages.create` is not called with it).
-- AC-4: README *AI safety* and the dashboard's Standard answers help no longer say the AI applies Standard answers to
-  work authorization, sponsorship or non-compete questions, and they say a saved bank answer is needed for those.
+- AC-3: The migration test still compares every table, column, index and key of a migrated database with a new one.
+  Nothing is left out to make it pass.
 
 ## Real-world check
 - Real input to test with: not needed. No behaviour changes.
-- End-to-end check: open the dashboard and read the Standard answers help.
+- End-to-end check: not needed.
 
 ## Policies applied
-The owner's rule on AI safety checks (CLAUDE.md): no change to them without asking.
+None.
 
 ## Flagged concerns
-- **AI safety rules.** This item doesn't change the rules, but it makes the tests agree with the newer ones. The owner
-  must confirm that the `PERSONAL_FACTS` rule (baeeaae) and the LinkedIn normalization (dd8e8e1) are what they want.
-  If not, this becomes a fix to those rules instead.
+- The LinkedIn normalization (commit dd8e8e1) is taken as intended. If the owner wants addresses typed exactly as
+  saved, this becomes a fix to `smart-filler/src/recovery.js` instead.
 
 ## Risk
-Low: tests and help text, plus at most one line in the migration.
+Low: tests, plus at most one line in the migration.
 
 ## Out of scope
-- Changing `server/ai.py` or `smart-filler/src/recovery.js`.
+- The three `test_server.Answers` tests and the AI help text (`20261122-workday-fewer-stops`).
+- Changing `smart-filler/src/recovery.js`.
