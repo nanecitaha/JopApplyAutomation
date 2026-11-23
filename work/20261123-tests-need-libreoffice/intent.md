@@ -2,7 +2,7 @@
 id: 20261123-tests-need-libreoffice
 title: Four server tests pass only on a computer that has LibreOffice
 type: chore
-status: draft
+status: ready
 originator: owner
 created: 2026-11-23
 ---
