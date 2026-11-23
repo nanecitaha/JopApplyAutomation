@@ -89,3 +89,4 @@ this plan and `verification.md`.
 - 2026-11-23 07:28 Verify round 1: PASS
 - 2026-11-23 07:28 Simplifier: no changes. Acceptance file re-run: Ran 5 tests OK. `evidence-check.sh` exit 0 ("all evidence holds up").
 - 2026-11-23 07:28 Closed out: divergences and size filled in, intent status done.
+- 2026-11-23 07:29 PR opened: https://github.com/nanecitaha/JopApplyAutomation/pull/8
