@@ -1,0 +1,7 @@
+Job Apply is running at http://127.0.0.1:4274/
+Sign-in link answer: 200   (200 expected)
+Server with the access key (the extension's key): 200   (200 expected)
+Admins in the new database: 1
+Job Apply is closed.
+Migration tool on it:
+This database is already in the several-people shape. Nothing was changed.

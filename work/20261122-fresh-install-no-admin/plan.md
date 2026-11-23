@@ -80,3 +80,7 @@ None yet.
 
 ## Progress
 - 2026-11-22 Plan committed
+- 2026-11-22 Failing tests committed (59682f7): 6 tests in test_acceptance_20261122_fresh_install_no_admin.py, all failing before the fix
+- 2026-11-22 Step 1 done: store.first_admin (adad467)
+- 2026-11-22 Step 2 done: launcher asks for or takes the admin (1ad2c45); acceptance 6/6 and test_launcher 21/21 pass
+- 2026-11-22 Step 3 done: reproduction with --admin-name/--admin-email prints 200, 200, 1 admin (evidence/reproduction-after.txt)
