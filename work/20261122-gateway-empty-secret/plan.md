@@ -84,3 +84,5 @@ None yet.
 
 ## Progress
 - 2026-11-22 Plan committed
+- 2026-11-23 Failing tests locked (bd0116d): 8 tests, 7 failing on main with the RecursionError
+- 2026-11-23 Fix in load_gateway_secret: acceptance `Ran 8 tests … OK`, gateway.test_gateway `Ran 56 tests … OK`, reproduction prints `secret: True`, mode 600
