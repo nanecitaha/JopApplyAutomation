@@ -117,6 +117,13 @@ def record_report(conn, report, events, application_id=None):
                                 clip(field.get('reason')), clip(site_error), 1, stamp))
             field_ids[(page.get('step'), question)] = cur.lastrowid
             n_fields += 1
+    if application_id is not None:
+        # The run's AI answers go into the application's answer log, so they wait on the dashboard's review list like
+        # any other site's (store.finish_application keeps them: a Workday run sends no answers of its own there).
+        answers = [dict(f, note=f'Based on: "{f["basis"]}"' if f.get('basis') else None)
+                   for p in (report.get('pages') or [])[:30] if isinstance(p, dict) for f in (p.get('fields') or [])[:300]
+                   if isinstance(f, dict) and f.get('status') == 'filled' and f.get('source') in store.AI_SOURCES]
+        store.log_answers(conn, application_id, answers)
     calls = ai_calls_from([e for e in events[:2000] if isinstance(e, dict)])
     for call in calls:
         response = call['response'] or {}
