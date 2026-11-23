@@ -1625,21 +1625,33 @@ def cookie_of(header, name):
     return None
 
 
-def load_gateway_secret(path):
-    """The secret the dashboard checks to know a request comes from here. Made once, readable by this account only."""
+def read_gateway_secret(path):
+    """The secret in the file, or '' when there is no file or it is blank."""
     try:
         with open(path, encoding='utf-8') as f:
-            secret = f.read().strip()
-        if secret:
-            return secret
+            return f.read().strip()
     except FileNotFoundError:
-        pass
+        return ''
+
+
+def load_gateway_secret(path):
+    """The secret the dashboard checks to know a request comes from here. Made once, readable by this account only."""
+    secret = read_gateway_secret(path)
+    if secret:
+        return secret
     secret = secrets.token_urlsafe(32)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        return load_gateway_secret(path)
+        # Another gateway starting now may have just made it and be writing its secret: give it a moment.
+        for _ in range(20):
+            time.sleep(0.05)
+            if existing := read_gateway_secret(path):
+                return existing
+        # Still blank: left by a start that stopped halfway, or emptied. Write the new secret into it.
+        os.chmod(path, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(secret + '\n')
     return secret

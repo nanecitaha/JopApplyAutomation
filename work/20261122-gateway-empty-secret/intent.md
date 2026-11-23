@@ -2,7 +2,7 @@
 id: 20261122-gateway-empty-secret
 title: An empty gateway-secret file stops the gateway from starting
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-11-22
 ---
