@@ -34,9 +34,9 @@ The owner still wants it.
 ## Proposed outcome
 1. Workday is tested only against real Workday job URLs. The mock Workday site and the saved Workday pages are
    replaced, not kept alongside (owner's choice, 2026-11-23).
-2. The tests make an account on each real site with a new email used only for testing, or sign back in with the
+2. The tests make an account on each real site with the owner's own Gmail address, or sign back in with the
    saved password if the account already exists.
-3. Verification emails are read automatically from that test email. CAPTCHAs still stop for a person.
+3. Verification emails are read automatically from the owner's Gmail. CAPTCHAs still stop for a person.
 4. Each run may submit the application (owner's choice, 2026-11-23; see the concern under *Constraints*).
 5. Every account a test makes is recorded (company, site, email, date) and reused on later runs, so the owner can see
    and clean them up.
@@ -69,12 +69,13 @@ into, the email was verified, and the form was filled through to the end.
 
 ## Owner decisions (2026-11-23)
 Asked in the intent session; answers recorded as given.
-1. **Email account:** a new email made only for testing. Not the owner's main or job-site email.
+1. **Email account:** first a new test-only email; then the owner changed it on 2026-11-23: "you know what just use
+   my gmail". The tests use the owner's own Gmail.
 2. **Employers and number of accounts:** the builder picks 2–3 public Workday job postings and lists them in the spec
    for the owner's OK. At most one account per site.
 3. **Submitting:** allowed. The owner chose "Allow submitting" and then confirmed it: "Yes, allow submitting". See the
    concern below.
-4. **Verification emails and CAPTCHAs:** verification emails are read automatically from the test email. CAPTCHAs
+4. **Verification emails and CAPTCHAs:** verification emails are read automatically from the owner's Gmail. CAPTCHAs
    still stop for a person.
 5. **Accounts it makes:** kept, reused on later runs, and listed so the owner can delete them on the employer's site.
 6. **Replace or add:** replace. The mock Workday site and the saved Workday pages are no longer used for Workday
@@ -88,15 +89,13 @@ Asked in the intent session; answers recorded as given.
   confirmed on 2026-11-23, after this was pointed out: "Yes, allow submitting". So the rewritten rule in `CLAUDE.md`
   and `README.md` allows real Workday submissions in tests. The spec must still flag this, and must say how the Auto
   Submit rules apply to test runs (changing them needs the owner's approval).
-- **Replacing the mock and saved pages.** Every Workday test run then needs the internet, a working test email, live
+- **Replacing the mock and saved pages.** Every Workday test run then needs the internet, the owner's Gmail, live
   employer sites that change or disappear, and no CAPTCHA. The normal `npm test` would become slow and flaky, and
   could not run unattended. Suggested to raise once more: keep the mock for fast tests.
-- **Reading email automatically** needs access to the test mailbox. That may need a new library or a mail connection,
+- **Reading email automatically** needs access to the owner's Gmail (the existing read-only Gmail reader can do it). That may need a new library or a mail connection,
   which needs the owner's approval.
 - **Accepting terms in a test persona's name** on real employers' sites.
 
 ## Open questions
-- Which email provider for the test-only email, and who creates it (the owner, since making accounts is theirs to do).
-- How the tests get into that mailbox (the existing Gmail reading in batch runs, or something new).
 - What a test does when a CAPTCHA appears: fail, skip that site, or wait for a person.
 - Whether tests run on a schedule or only when the owner starts them.
