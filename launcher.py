@@ -3,6 +3,7 @@
 
 Double-click "Job Apply.command" to use it. For developers:
     python3 launcher.py [--stop] [--no-browser] [--server-port N] [--dashboard-port N] [--data-dir DIR] [--config FILE]
+        [--admin-name NAME --admin-email EMAIL]
 
 Standard library only, so it runs before anything is installed.
 """
@@ -13,13 +14,14 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
 import webbrowser
 from urllib.parse import urlparse
 
-from server import access_key
+from server import access_key, store
 from server.platform_tools import find_libreoffice
 
 WINDOWS = sys.platform == 'win32'
@@ -453,6 +455,56 @@ def prepare(args, status_path, dialog):
         if port_in_use(port):
             tell(f'{name} needs port {port}, but {who_uses_port(port)} is using it. Close that program, then open Job Apply again.', dialog)
             return False
+    return set_up_admin(os.path.join(os.path.abspath(args.data_dir), 'jobs.db'), args.admin_name, args.admin_email, dialog)
+
+
+def needs_admin(db_path):
+    """True on a new install, whose database has no admin yet. A one-person database is the migration tool's to change."""
+    try:
+        conn = store.connect(db_path)
+    except store.LegacyDatabase:
+        return False
+    try:
+        return conn.execute("SELECT 1 FROM users WHERE role = 'admin'").fetchone() is None
+    finally:
+        conn.close()
+
+
+def make_admin(db_path, name, email):
+    """The new admin's id, or None when the database has one already."""
+    conn = store.connect(db_path)
+    try:
+        return store.first_admin(conn, name, email)
+    finally:
+        conn.close()
+
+
+def set_up_admin(db_path, name, email, dialog):
+    """Nobody may open a new install until it has an admin, so the person starting it becomes that admin: asked in this
+    window, or given with --admin-name and --admin-email. Returns False, having said why, if that can't be done."""
+    if not needs_admin(db_path):
+        return True
+    asking = bool(sys.stdin) and sys.stdin.isatty()
+    name, email = (name or '').strip(), (email or '').strip()
+    if asking and not (name and '@' in email):
+        print('This is a new install, and you will be its admin. Your name is shown across the app.', flush=True)
+    try:
+        while not (name and '@' in email):
+            if not asking:
+                tell('This is a new install, so it needs its admin. Open Job Apply from its window to give your name and '
+                     'email, or start it with --admin-name "Your Name" --admin-email you@example.com.', dialog)
+                return False
+            name = name or input('Your name: ').strip()
+            email = email if '@' in email else input('Your email: ').strip()
+    except EOFError:
+        tell('Job Apply needs its admin\'s name and email before it can start.', dialog)
+        return False
+    try:
+        if make_admin(db_path, name, email):
+            print(f'{name} is the admin of this Job Apply.', flush=True)
+    except sqlite3.IntegrityError:
+        tell(f'{email} has already asked for access here. Start Job Apply again and give another email.', dialog)
+        return False
     return True
 
 
@@ -481,6 +533,8 @@ def main(argv=None):
     parser.add_argument('--dashboard-port', type=int, help='default: "ports" in the config, else 4173')
     parser.add_argument('--data-dir', default=os.path.join(ROOT, 'data'))
     parser.add_argument('--config', default=os.path.join(ROOT, 'private', 'config.json'))
+    parser.add_argument('--admin-name', help="a new install's admin (asked in the window if not given); ignored once it has one")
+    parser.add_argument('--admin-email', help="that admin's email")
     args = parser.parse_args(argv)
     args.server_port, args.dashboard_port = copy_ports(args.config, args.server_port, args.dashboard_port)
     dialog = not args.no_browser
