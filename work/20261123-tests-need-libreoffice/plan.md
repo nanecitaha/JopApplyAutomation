@@ -79,3 +79,6 @@ Revert the PR on GitHub. Only test setup changes.
 - 2026-11-23 Verify round 1: FAIL (INCOMPLETE, no failures): AC-2, AC-3, AC-5 PASS. AC-1 UNVERIFIED because CI runs
   only on pull requests, so there is no CI run yet. AC-4 UNVERIFIED because a git diff can't be cited as `test:` or
   `screenshot:` evidence. Next: open the PR as a draft to get CI, then save screenshots of its CI run and file list.
+- 2026-11-23 Simplifier: nothing to tidy, no change. Draft PR #12 opened. Saved
+  `evidence/pr-12-files-changed.png`: PR #12's file list and its `server/test_server.py` diff, as `gh pr view` and
+  `gh pr diff` report them (rendered locally, because the in-app browser isn't signed in to the private repository).
