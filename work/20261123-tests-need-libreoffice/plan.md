@@ -64,7 +64,9 @@ are the four existing tests themselves, and AC-4 allows no other changed file, s
 Revert the PR on GitHub. Only test setup changes.
 
 ## Divergences
-None yet.
+- The PR is opened as a **draft before verification passes** (build protocol step 7 comes after step 5). AC-1 can
+  only be checked on the PR's own GitHub CI run, and CI runs only on pull requests. A draft can't be automerged
+  (`merge-if-ready.sh` refuses drafts). It's marked ready for review once a verify round passes.
 
 ## Progress
 - 2026-11-23 Plan committed. Before the change: reproduction `as-is` OK, `hidden` FAILED (failures=4) with the
@@ -73,3 +75,7 @@ None yet.
   changed). Reproduction `as-is` and `hidden`: both `Ran 4 tests … OK`. With the real `find_libreoffice()` returning
   None (Linux-like `sys.platform`, no `soffice` on PATH): origin/main's file `FAILED (failures=4)`, this branch `OK`.
   `server/test_server.py` alone `Ran 146 tests … OK`; `syntax-check.sh` exit 0.
+- 2026-11-23 All six `server/test_*.py` files run one at a time: each OK.
+- 2026-11-23 Verify round 1: FAIL (INCOMPLETE, no failures): AC-2, AC-3, AC-5 PASS. AC-1 UNVERIFIED because CI runs
+  only on pull requests, so there is no CI run yet. AC-4 UNVERIFIED because a git diff can't be cited as `test:` or
+  `screenshot:` evidence. Next: open the PR as a draft to get CI, then save screenshots of its CI run and file list.
