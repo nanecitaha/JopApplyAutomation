@@ -69,3 +69,7 @@ None yet.
 ## Progress
 - 2026-11-23 Plan committed. Before the change: reproduction `as-is` OK, `hidden` FAILED (failures=4) with the
   intent's messages; `server/test_server.py` alone `Ran 146 tests … OK`.
+- 2026-11-23 Steps 1–2 done: one `find_libreoffice` patch added to each `setUp`, as new lines only (no existing line
+  changed). Reproduction `as-is` and `hidden`: both `Ran 4 tests … OK`. With the real `find_libreoffice()` returning
+  None (Linux-like `sys.platform`, no `soffice` on PATH): origin/main's file `FAILED (failures=4)`, this branch `OK`.
+  `server/test_server.py` alone `Ran 146 tests … OK`; `syntax-check.sh` exit 0.
