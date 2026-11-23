@@ -1,0 +1,102 @@
+# CI for the AI-native SDLC kit, set up for Job Apply Automation.
+# Runs every test suite on every pull request and on main. On pull requests it also runs the
+# evidence check, which re-runs every test the verifier cites.
+# Nothing here reaches a real job site, the real answer bank or the AI: the tests use mock forms,
+# saved pages and a fake AI.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node tests and syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: for part in finder accounts smart-filler filler; do (cd "$part" && npm ci); done
+
+      - name: Install the test browser
+        run: cd accounts && npx playwright-core install --with-deps chromium
+
+      - name: Syntax check (every JavaScript and Python file)
+        run: .claude/scripts/syntax-check.sh
+
+      - name: Finder tests
+        run: cd finder && npm test
+
+      - name: Accounts tests
+        run: cd accounts && npm test
+
+      - name: Smart Filler tests
+        run: cd smart-filler && npm test
+
+      - name: Filler matching checks
+        run: node filler/test-harness/match-tests.js
+
+  python:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r server/requirements.txt
+
+      # Each test file runs in its own process: run together, the server's test files
+      # interfere with each other.
+      - name: Tests
+        run: |
+          status=0
+          for f in test_launcher.py gateway/test_gateway.py server/test_*.py; do
+            echo "::group::$f"
+            .claude/scripts/run-one-test.sh "$f" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+  evidence:
+    name: Evidence check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the evidence check reads the branch's history
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          for part in finder accounts smart-filler filler; do (cd "$part" && npm ci); done
+          (cd accounts && npx playwright-core install --with-deps chromium)
+          python -m pip install --upgrade pip
+          pip install -r server/requirements.txt
+
+      - name: Evidence check
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: bash .claude/scripts/evidence-check.sh "origin/$BASE_REF"
