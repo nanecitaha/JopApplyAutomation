@@ -76,10 +76,16 @@ queue query (`queue_stats`) also selects `j.board`.
 Revert the PR on GitHub. Nothing is stored differently, so no data needs undoing.
 
 ## Divergences
-None yet.
+None. The build followed the steps in order.
+
+Size against budget (`git diff --shortstat origin/main...HEAD`): `server/store.py` budget ~15 lines, actual
+12 added and 6 removed. The whole branch is 4 files, 254 added and 6 removed: the 145-line acceptance test file,
+this plan and `verification.md`.
 
 ## Progress
 - 2026-11-23 07:18 Plan committed. Baseline `server/test_server.py` on main 8acccf6: 3 failures, all in `test_server.Answers` (pre-existing, listed in CLAUDE.md)
 - 2026-11-23 07:24 Failing tests committed (b9060eb): 5 tests in `server/test_acceptance_20261122_unnamed_company_limit.py`, all 5 fail on the bug. Fix mode on.
 - 2026-11-23 07:26 Fix committed (0bc68a7): `company_key` in `server/store.py`. Acceptance file: Ran 5 tests OK. Each server test file run on its own: only failures are the 4 that also fail on clean main 8acccf6 (3 in `test_server.Answers`, 1 in `test_multi_user_migrate`). `syntax-check.sh` exit 0.
 - 2026-11-23 07:28 Verify round 1: PASS
+- 2026-11-23 07:28 Simplifier: no changes. Acceptance file re-run: Ran 5 tests OK. `evidence-check.sh` exit 0 ("all evidence holds up").
+- 2026-11-23 07:28 Closed out: divergences and size filled in, intent status done.
