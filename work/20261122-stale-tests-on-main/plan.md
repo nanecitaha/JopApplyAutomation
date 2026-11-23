@@ -85,3 +85,4 @@ Revert the PR on GitHub. Only tests, help text and one migration line change.
 - 2026-11-22 Step 1 done: three Answers tests check PERSONAL_FACTS (needs_standard, never sent); server/test_server.py Ran 146 tests OK.
 - 2026-11-23 Resumed: app was quit mid-step 2.
 - 2026-11-23 Step 2 done: migration runs schema.sql after the row move; table count test 36 -> 37 (see Divergences); server/test_multi_user_migrate.py Ran 7 tests OK.
+- 2026-11-23 Step 3 done: Smart Filler guest Workday test expects https://www.linkedin.com/in/testy; pass 1 fail 0.

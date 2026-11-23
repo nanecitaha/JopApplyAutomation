@@ -83,7 +83,7 @@ test('a guest Workday application is filled page by page and stops at Review wit
   assert.equal(info.preferredCheck, false, 'a box is ticked only for its own question, not a look-alike ("Preferred name")');
   assert.ok(!asked.some((q) => /middle name/i.test(q.question)), 'optional questions are not sent to the AI');
   assert.equal(exp.resume, 'Testy_Resume.pdf');
-  assert.equal(exp.linkedin, 'https://linkedin.com/in/testy');
+  assert.equal(exp.linkedin, 'https://www.linkedin.com/in/testy', 'the saved LinkedIn address, normalized (dd8e8e1)');
   assert.deepEqual([qs.auth, qs.sponsor, qs.salary], ['Yes', 'No', '150000']);
   assert.equal(qs.heard2, 'Career Site', 'a list without Indeed gets the closest true answer');
   assert.match(qs.why, /\.NET services/);
