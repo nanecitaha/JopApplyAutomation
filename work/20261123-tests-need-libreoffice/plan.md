@@ -26,6 +26,9 @@ up the same way as the others:
 - Files to change: 1 (`server/test_server.py`), plus this plan and `verification.md`
 - Lines added/removed: ~4 added, ~2 changed (the lines that close each patch list)
 - New libraries: none
+- **Actual:** 1 file outside `work/` (`server/test_server.py`), 2 lines added and 0 removed
+  (`git diff --shortstat origin/main...HEAD -- . ':!work/'`), within the ~4-line budget. Both patches went in as new
+  lines inside the existing patch lists, so the planned ~2 changed lines weren't needed.
 
 ## Steps (in order)
 1. `server/test_server.py`, `SavedResumes.setUp` (around line 1334): append the `find_libreoffice` patch to the
