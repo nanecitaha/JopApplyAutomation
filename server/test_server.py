@@ -600,8 +600,10 @@ class Answers(Base):
         with mock.patch.object(ai, 'client_factory', lambda: client):
             return ai.answer_questions(self.conn, questions, RESUME, 'jd'), client
 
-    def test_personal_and_legal_facts_never_go_to_the_ai(self):
-        # NCR Atleos, Nov 20 (live): the AI chose all seven. Standard answers naming a topic don't let the AI answer it.
+    def test_personal_and_legal_facts_go_to_the_ai_only_when_you_have_written_them_down(self):
+        # NCR Atleos, Nov 20 (live): the AI chose all seven with nothing written down. Now (20261122-workday-fewer-stops)
+        # a topic your Standard answers cover goes to the AI, which must quote them; years of experience comes from the
+        # resume; the rest never reach the AI and wait for you.
         store.set_setting(self.conn, 'standard_answers', 'I will not require sponsorship. I have no non-compete.')
         ncr = ['Do you now, or will you in the future, require sponsorship?', 'What is your notice period?',
                'How many years of related job experience do you have in the applied role?',
@@ -610,12 +612,27 @@ class Answers(Base):
                'Do you have any Board of Director commitments and/or business relationships that may pose a competing interest?',
                'Are you subject to a non-compete agreement, a non-solicitation agreement, or any other potential restriction?']
         qs = [{'id': str(i), 'question': q, 'kind': 'radio', 'options': ['Yes', 'No']} for i, q in enumerate(ncr)]
-        r, client = self.ask(qs + [{'id': 'shift', 'question': 'Preferred shift?', 'kind': 'radio', 'options': ['Day', 'Night']}], ('shift', 'answered', 'Day'))
-        self.assertEqual([(r[str(i)]['status'], r[str(i)]['answer']) for i in range(len(ncr))], [('needs_standard', '')] * len(ncr))
+        first = reply(json.dumps({'answers': [
+            {'id': '0', 'status': 'answered', 'answer': 'No', 'basis': 'I will not require sponsorship'},
+            {'id': '2', 'status': 'unknown', 'answer': ''},
+            {'id': '6', 'status': 'answered', 'answer': 'No', 'basis': 'I have no non-compete'},
+            {'id': 'shift', 'status': 'answered', 'answer': 'Day'}]}))
+        client = fake_client(first, answers_reply())
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = ai.answer_questions(self.conn, qs + [{'id': 'shift', 'question': 'Preferred shift?', 'kind': 'radio', 'options': ['Day', 'Night']}], RESUME, 'jd')
+        for i, basis in (('0', 'I will not require sponsorship'), ('6', 'I have no non-compete')):
+            self.assertEqual((r[i]['status'], r[i]['answer'], r[i].get('source'), r[i].get('basis')), ('answered', 'No', 'ai', basis), ncr[int(i)])
+        self.assertEqual((r['2']['status'], r['2']['answer']), ('unknown', ''))  # covered by the resume, but no guess
+        for i in ('1', '3', '4', '5'):
+            self.assertEqual((r[i]['status'], r[i]['answer'], r[i].get('reason')), ('needs_standard', '', ai.NOT_COVERED), ncr[int(i)])
         self.assertEqual(r['shift']['answer'], 'Day')  # an ordinary question still gets the AI
+        self.assertEqual(client.messages.create.call_count, 1)  # nothing is blank but the years question: no second try
         sent = str(client.messages.create.call_args_list)
-        self.assertNotIn('instrumentality', sent)
-        self.assertNotIn('sponsorship?', sent)
+        self.assertIn('sponsorship?', sent)
+        self.assertIn('non-compete agreement', sent)
+        self.assertIn('years of related job experience', sent)
+        for absent in ('notice period', 'instrumentality', 'personal relationships', 'Board of Director'):
+            self.assertNotIn(absent, sent)
 
     def test_only_haiku_is_called_and_unknowns_get_one_second_try(self):
         store.set_setting(self.conn, 'ai_model', 'claude-sonnet-5-5')  # an old saved choice is ignored
@@ -658,12 +675,13 @@ class Answers(Base):
             ai.answer_questions(self.conn, [{'id': '1', 'question': 'Describe your work', 'kind': 'text'}], RESUME, 'jd')
 
     def test_protected_questions_stay_unknown_and_get_no_second_try(self):
-        # Since baeeaae (PERSONAL_FACTS) a non-compete never reaches the AI, so there is no first or second try.
+        # Your Standard answers mention a non-compete, so it goes to the AI once. "Unknown" stays unknown: no second try,
+        # no default "Yes" and no automatic "No" (20261122-workday-fewer-stops).
         store.set_setting(self.conn, 'standard_answers', 'Non-compete: it depends.')
         q = {'id': '1', 'question': 'Are you subject to a non-compete?', 'kind': 'select', 'options': ['Yes', 'No']}
         r, client = self.ask([q], ('1', 'unknown', ''))
-        self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''))
-        client.messages.create.assert_not_called()
+        self.assertEqual((r['1']['status'], r['1']['answer']), ('unknown', ''))
+        self.assertEqual(client.messages.create.call_count, 1)
 
     def test_experience_rules_are_in_the_prompt(self):
         self.assertIn('"How many years of X?" is the minimum the job posting asks for X', ai.SYSTEM_TEMPLATE)
@@ -748,9 +766,18 @@ class Answers(Base):
     def test_a_bank_answer_covers_work_and_pay_but_never_legal(self):
         store.upsert_bank(self.conn, [{'id': 's', 'q': 'Do you require sponsorship?', 'answer': 'No'}, {'id': 'p', 'q': 'What is your desired salary?', 'answer': '130000'},
                                       {'id': 'c', 'q': 'I consent to recording at EarnIn', 'answer': 'Yes'}])
-        # Work status: since baeeaae (PERSONAL_FACTS) the AI never answers it, bank answer or not. The filler's bank match fills it.
+        # Work status: a sponsorship answer you saved covers it, so the AI may apply it, quoting it, as a must-be-stated fact.
         q = {'id': '1', 'question': 'Are you on a visa that needs sponsorship (CPT/OPT)?', 'kind': 'select', 'options': ['Yes', 'No']}
-        r, client = self.ask([q], ('1', 'answered', 'No'))
+        client = fake_client(reply(json.dumps({'answers': [{'id': '1', 'status': 'answered', 'answer': 'No', 'basis': 'Do you require sponsorship?: No'}]})))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = ai.answer_questions(self.conn, [q], RESUME, 'jd')
+        self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('basis')), ('answered', 'No', 'Do you require sponsorship?: No'))
+        sent = json.loads(client.messages.create.call_args.kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
+        self.assertTrue(sent[0]['must_be_stated'])
+        # Legal topics never count from the bank: a saved non-compete answer doesn't let the AI answer one.
+        store.upsert_bank(self.conn, [{'id': 'n', 'q': 'Are you subject to a non-compete?', 'answer': 'No'}])
+        nc = {'id': '1', 'question': 'Are you subject to a non-compete agreement?', 'kind': 'select', 'options': ['Yes', 'No']}
+        r, client = self.ask([nc], ('1', 'answered', 'No'))
         self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''))
         client.messages.create.assert_not_called()
         # Pay still goes to the AI when the bank covers it, marked as a fact it must only apply.
@@ -760,13 +787,17 @@ class Answers(Base):
         sent = json.loads(client.messages.create.call_args.kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
         self.assertTrue(sent[0]['must_be_stated'])
 
-    def test_standard_answers_on_a_non_compete_are_not_sent(self):
-        # Since baeeaae (PERSONAL_FACTS): Standard answers naming a non-compete don't let the AI answer it.
+    def test_standard_answers_on_a_non_compete_are_sent_and_quoted(self):
+        # 20261122-workday-fewer-stops: Standard answers naming a non-compete let the AI answer it, quoting them.
         store.set_setting(self.conn, 'standard_answers', 'Non-compete: I am not under any non-compete.')
         q = {'id': '1', 'question': 'Are you subject to a non-compete?', 'kind': 'select', 'options': ['Yes', 'No']}
-        r, client = self.ask([q], ('1', 'answered', 'No'))
-        self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''))
-        client.messages.create.assert_not_called()
+        client = fake_client(reply(json.dumps({'answers': [{'id': '1', 'status': 'answered', 'answer': 'No', 'basis': 'I am not under any non-compete'}]})))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = ai.answer_questions(self.conn, [q], RESUME, 'jd')
+        self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('basis')), ('answered', 'No', 'I am not under any non-compete'))
+        self.assertIn('Non-compete: I am not under any non-compete.', client.messages.create.call_args.kwargs['system'])
+        sent = json.loads(client.messages.create.call_args.kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
+        self.assertTrue(sent[0]['must_be_stated'])
         # Pay from Standard answers still reaches the AI, with the position written down.
         store.set_setting(self.conn, 'standard_answers', 'Non-compete: I am not under any non-compete.\nTarget salary: 130000')
         pay = {'id': '1', 'question': 'What is your desired salary?', 'kind': 'text'}
