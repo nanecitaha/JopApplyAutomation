@@ -1332,6 +1332,7 @@ class SavedResumes(Base):
             with open(os.path.splitext(docx)[0] + '.pdf', 'wb') as f:
                 f.write(f'%PDF-1.4 resume {self.made}'.encode())
         patches = [mock.patch.object(server, 'TEMPLATE_PATH', self.template), mock.patch.object(server, 'OUTPUT_DIR', os.path.join(self.dir, 'out')),
+                   mock.patch.object(server, 'find_libreoffice', lambda: 'soffice'),  # so the fake runs on a computer without LibreOffice
                    mock.patch.object(server.subprocess, 'run', fake_soffice)]
         for patch in patches:
             patch.start()
@@ -1878,6 +1879,7 @@ class CoverLetter(Base):
             with open(os.path.join(out, os.path.splitext(os.path.basename(src))[0] + '.pdf'), 'wb') as f:
                 f.write(b'%PDF-1.4 cover')
         for patch in (mock.patch.object(server, 'OUTPUT_DIR', os.path.join(self.dir, 'out')),
+                      mock.patch.object(server, 'find_libreoffice', lambda: 'soffice'),  # so the fake runs on a computer without LibreOffice
                       mock.patch.object(server.subprocess, 'run', fake_soffice)):
             patch.start()
             self.addCleanup(patch.stop)
