@@ -80,3 +80,4 @@ None yet.
 
 ## Progress
 - 2026-11-23 07:18 Plan committed. Baseline `server/test_server.py` on main 8acccf6: 3 failures, all in `test_server.Answers` (pre-existing, listed in CLAUDE.md)
+- 2026-11-23 07:24 Failing tests committed (b9060eb): 5 tests in `server/test_acceptance_20261122_unnamed_company_limit.py`, all 5 fail on the bug. Fix mode on.
