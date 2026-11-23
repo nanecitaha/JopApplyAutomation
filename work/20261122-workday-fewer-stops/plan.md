@@ -204,3 +204,4 @@ The watchdog also reads it.
 - 2026-11-23 12:25 Baseline Smart Filler suite before any change: `ℹ pass 259 ℹ fail 0`.
 - 2026-11-23 12:40 Owner approved the plan as written (in chat: "Approve"), including the two departures from the spec. Notice-period wording not widened.
 - 2026-11-23 13:10 Acceptance tests locked: server 13 of 15 fail for the missing feature (AC-8 Canada and AC-10 pass by design), Smart Filler 6 of 6 fail, the four rewritten Answers tests fail on today's rule.
+- 2026-11-23 13:45 Step 1-2 done: server/ai.py (coverage, basis, stated, guards), filler_record.py and store.py (answer log). test_server: Ran 146 OK; acceptance: only the AC-11 help-text tests left.
