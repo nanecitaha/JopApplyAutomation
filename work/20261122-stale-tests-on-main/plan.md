@@ -75,8 +75,13 @@ Step 3 (tests first) is skipped as a chore: the criteria are the existing tests 
 Revert the PR on GitHub. Only tests, help text and one migration line change.
 
 ## Divergences
-None so far.
+- `server/test_multi_user_migrate.py::Migration.test_every_row_kept_and_given_to_the_admin` was not named in the spec, but it
+  counted 36 tables, the count from Nov 15, before `field_recipes` (Nov 16). Once the migration makes `field_recipes`
+  (step 2) it fails with 37 != 36. A new database from `schema.sql` + `users.sql` has 37 tables, so the count is now 37.
+  It is the same out-of-date shape as test 4 and stays an exact check.
 
 ## Progress
 - 2026-11-22 Plan committed. Dependencies installed in the worktree (smart-filler, finder, server/venv). Next: Step 1.
 - 2026-11-22 Step 1 done: three Answers tests check PERSONAL_FACTS (needs_standard, never sent); server/test_server.py Ran 146 tests OK.
+- 2026-11-23 Resumed: app was quit mid-step 2.
+- 2026-11-23 Step 2 done: migration runs schema.sql after the row move; table count test 36 -> 37 (see Divergences); server/test_multi_user_migrate.py Ran 7 tests OK.
