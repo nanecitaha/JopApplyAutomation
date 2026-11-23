@@ -85,3 +85,6 @@ Revert the PR on GitHub. Only test setup changes.
 - 2026-11-23 Simplifier: nothing to tidy, no change. Draft PR #12 opened. Saved
   `evidence/pr-12-files-changed.png`: PR #12's file list and its `server/test_server.py` diff, as `gh pr view` and
   `gh pr diff` report them (rendered locally, because the in-app browser isn't signed in to the private repository).
+- 2026-11-23 Verify round 2: FAIL (INCOMPLETE, no failures): AC-2, AC-3, AC-4, AC-5 PASS. AC-1 UNVERIFIED because
+  the PR's "Python tests" job hadn't finished when the verifier read it. On the first CI run, the "Evidence check"
+  job re-ran the four tests one at a time on GitHub's machine and each passed.
