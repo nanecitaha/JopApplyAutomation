@@ -27,6 +27,7 @@ The reviewer comments only. It never edits, pushes, approves or merges. The owne
 6. **Test integrity:**
    - No test was deleted, skipped or loosened to make it pass.
    - The tests from the `test: acceptance tests for <id>` or `test: failing test for <id>` commit came before the code and haven't changed since. The exception is an `Owner-approved test change:` line in `verification.md`.
+   - **Exception for stale tests:** a `chore` whose spec names stale tests may change exactly those tests, so that they check the behaviour the spec states. That change is the work, not a weakening. Changing any other test, or making a named test check less than the spec states, is still Important.
 7. **Test realism:** the tests check the real problem, not just the code that was written. Flag tests that:
    - mock or fake the very thing they test
    - check internal details instead of what a user would notice
