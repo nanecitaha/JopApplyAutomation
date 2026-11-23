@@ -2,7 +2,7 @@
 id: 20261123-workday-account-creator
 title: Workday accounts are made and signed back into by themselves, on for everyone
 type: feature
-status: draft
+status: ready
 originator: owner
 created: 2026-11-23
 ---
