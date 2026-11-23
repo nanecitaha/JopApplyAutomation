@@ -195,7 +195,17 @@ already submitted to employers can't be taken back; rows already written to the 
 on the dashboard.
 
 ## Divergences
-Fill this in during the build if the implementation departs from the steps or the size budget, with the reason. "None" otherwise.
+- Steps: none beyond the departures from the spec this plan already named (`server/filler_record.py` and `server/store.py`
+  touched for AC-9; server-side citizenship and other-country refusals; `server/server.py` unchanged), all approved
+  with the plan.
+- The system prompt names the personal topics in its own words ("notice, government work, relatives, board roles"),
+  not the questions' wording: a locked test checks that the words of a question nothing covers never reach the AI.
+- The test-writer's end-to-end tests run the real server (`smart-filler/test/fixtures/fewer-stops-server.py`) with a
+  stand-in for the paid model, instead of a fake AI in JavaScript, so they check the server's rules too.
+- Size: 1,350 changed lines in all (`git diff --shortstat origin/main...HEAD`: 19 files, 1273 insertions, 77
+  deletions) against a budget of ~850, so 1.6 times it. Code came in near the estimate (about 300 lines, plus 72 in the
+  extension's synced copies); the tests are about 805 lines against the 400 estimated, because the end-to-end tests
+  start the real server and carry a careful stand-in model; this plan and the verification record are about 230.
 
 ## Progress
 The builder adds one line after each step, so a fresh session can pick up exactly here.
@@ -208,3 +218,4 @@ The watchdog also reads it.
 - 2026-11-23 14:30 Steps 3-8 done: engine, recovery, audit, mock NCR page, extension sync, help text. Every server test file OK (test_server 146, acceptance 15), Smart Filler acceptance 6/6, match checks 79, finder 152, syntax ok. Full Smart Filler suite running.
 - 2026-11-23 15:05 Full Smart Filler suite: ℹ tests 265 ℹ pass 265 ℹ fail 0. Verify round 1 started.
 - 2026-11-23 15:40 Verify round 1: PASS
+- 2026-11-23 16:40 Simplifier: one move in engine.js. Re-ran: acceptance 6/6, extension-workday 12/12, engine 42/42, syntax ok, evidence-check: all evidence holds up. Closed out.

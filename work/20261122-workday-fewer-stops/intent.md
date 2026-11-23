@@ -2,7 +2,7 @@
 id: 20261122-workday-fewer-stops
 title: Workday runs answer from your saved answers and instructions instead of stopping
 type: feature
-status: ready
+status: done
 originator: owner
 created: 2026-11-22
 ---
