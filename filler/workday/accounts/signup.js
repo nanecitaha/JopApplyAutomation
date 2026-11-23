@@ -62,6 +62,14 @@ async function look(page) {
   return page.evaluate(readPage);
 }
 
+// The page shows a box for a code the site emailed (a batch run then waits for the person to type it there).
+export async function codeAsked(page) {
+  return (await look(page).catch(() => ({ inputs: [] }))).inputs.some(isCode);
+}
+
+// Why an account was left unconfirmed when Gmail had no verification email in time.
+export const NO_EMAIL = 'No verification email arrived in time.';
+
 // Waits for the page to settle after a click: the address or the visible fields change, or a few seconds pass.
 async function settle(page, before, ms = 8000) {
   const end = Date.now() + ms;
@@ -98,6 +106,11 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms, 
       }
       return { label: (lab?.innerText || '').trim().slice(0, 120), context: text.slice(0, 900) };
     }).catch(() => ({ label: '', context: '' }));
+    // A box whose own label opts in to marketing, newsletters or text messages is never ticked, even one that says "I agree".
+    if (NOT_TERMS.test(near.label || box.label)) {
+      if (!box.required) continue;
+      return `The sign-up form requires the box "${(near.label || box.label).slice(0, 80)}", and marketing or text-message boxes are never ticked.`;
+    }
     const shortConsent = acceptTerms && SHORT_ACCEPT.test(near.label) && CONSENT_TEXT.test(near.context) && !NOT_TERMS.test(near.context);
     if (shortConsent) log(`Accepting the terms box "${near.label}": the text beside it is the site's terms and privacy notice.`);
     // The words a person reads: the label's own text, not the box's id or name (an id like "agree" says nothing).
@@ -242,7 +255,7 @@ async function finish(page, state, { since, readEmail, deferVerificationLink, lo
     if (!readEmail) return { status: 'needs_human', reason: 'The site sent a verification email, and Gmail isn\'t set up.' };
     log('Waiting for the verification email…');
     const mail = await readEmail({ since, hostHint: new URL(state.url).hostname, want: codeBox ? 'code' : 'any' });
-    if (!mail) return { status: 'needs_human', reason: 'No verification email arrived in time.' };
+    if (!mail) return { status: 'needs_human', reason: NO_EMAIL };
     if (codeBox && mail.code) {
       await act(page, codeBox.id, (l) => l.fill(mail.code));
       const now = await look(page);
