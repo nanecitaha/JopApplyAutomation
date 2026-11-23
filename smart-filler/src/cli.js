@@ -214,7 +214,7 @@ async function fill() {
     const saved = email && accounts.find(siteKey);
     if (saved?.password) {
       const r = await signInWith(page, state, email, saved.password, audit);
-      if (r.ok) { accounts.save({ siteKey, status: 'verified', reason: 'Signed in successfully.' }); ours.add(siteKey); return r; }
+      if (r.ok) { accounts.save({ siteKey, status: 'verified', reason: 'Signed in successfully.' }); ours.add(siteKey); say(`Signed in to ${siteKey}: filling…`); return r; }
       const exists = () => {
         accounts.save({ siteKey, status: 'exists', reason: LIKELY_EXISTS });
         return { ok: false, status: 'needs_human', reason: LIKELY_EXISTS };
