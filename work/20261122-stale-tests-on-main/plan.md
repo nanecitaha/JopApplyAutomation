@@ -79,6 +79,9 @@ Revert the PR on GitHub. Only tests, help text and one migration line change.
   counted 36 tables, the count from Nov 15, before `field_recipes` (Nov 16). Once the migration makes `field_recipes`
   (step 2) it fails with 37 != 36. A new database from `schema.sql` + `users.sql` has 37 tables, so the count is now 37.
   It is the same out-of-date shape as test 4 and stays an exact check.
+- README: besides *AI safety*, two setup lists ("Standard answers:" under the first-run questions, and step 2 of
+  *Using it*) also told people to write work authorization and non-compete into Standard answers. They now point those
+  topics to the answer bank, for the same reason as AC-4.
 
 ## Progress
 - 2026-11-22 Plan committed. Dependencies installed in the worktree (smart-filler, finder, server/venv). Next: Step 1.
@@ -86,3 +89,4 @@ Revert the PR on GitHub. Only tests, help text and one migration line change.
 - 2026-11-23 Resumed: app was quit mid-step 2.
 - 2026-11-23 Step 2 done: migration runs schema.sql after the row move; table count test 36 -> 37 (see Divergences); server/test_multi_user_migrate.py Ran 7 tests OK.
 - 2026-11-23 Step 3 done: Smart Filler guest Workday test expects https://www.linkedin.com/in/testy; pass 1 fail 0.
+- 2026-11-23 Step 4-5 done: README AI safety and setup lists, and the dashboard Standard answers help, name the topics only a saved bank answer fills.

@@ -66,8 +66,8 @@ Each person's answers differ, so nothing carries over. **Whoever sets this up, i
 
 1. **Are you a U.S. citizen?** Turn on "Skip jobs that require U.S. citizenship" on the dashboard unless they are. Off by default.
 2. **Do you hold a security clearance, or can you get one?** Turn on "Skip jobs that require a security clearance" unless they do. Off by default.
-3. **Standard answers:** work authorization, target salary, in-office and relocation, non-compete, background check, driver's license, consents. Write each in their words. Never copy another person's answers.
-4. **Their own files:** resume, template, API key and answer bank.
+3. **Standard answers:** target salary, in-office and relocation, background check, driver's license, consents. Write each in their words. Never copy another person's answers.
+4. **Their own files:** resume, template, API key and answer bank. The answer bank must hold their own answers on work authorization, sponsorship, non-compete and notice period: only a saved bank answer fills those, never the AI.
 
 
 ## Running
@@ -103,7 +103,7 @@ cd finder && node src/cli.js crawl --login "https://my.greenhouse.io/jobs/search
 
 **On the dashboard:**
 1. Under "What to apply to", enter job titles. Leave it empty to apply to every title. Words under "Titles to skip" still rule jobs out.
-2. Under **Standard answers**, write your position on salary, work authorization, in-office work, non-compete, background checks and consents.
+2. Under **Standard answers**, write your position on salary, in-office work, background checks and consents. Work authorization, sponsorship, non-compete and notice period go in your answer bank instead: the AI never answers them.
 3. Add Greenhouse keywords under Saved searches, or company board URLs for Lever, Ashby and Greenhouse under Company boards.
 4. Click **Find new jobs**. It runs your boards and saved searches, then fetches the descriptions.
    The first time a Greenhouse search runs, a Chrome window opens on Greenhouse's sign-in page, and the dashboard says it's waiting for you. Sign in there, with any method, including Google. The window closes by itself and the search continues. The sign-in is kept for later searches, until Greenhouse signs you out.
@@ -148,7 +148,8 @@ Form and job text comes from other people's sites and may try to instruct the AI
 - Questions that try to instruct the AI are flagged and never sent to it.
 - Demographic and ID questions (SSN, driver's license number, passport, date of birth, bank details) are never sent, and neither are your bank answers on them. Other license questions, such as FINRA, CPA or "do you have a valid driver's license?", are ordinary questions.
 - Only your bank fills demographic questions, or you if the form asks for an ID.
-- Legal, pay and work-status questions go to the AI only when you've written your position down, and it may only apply that. Legal ones count only from **Standard answers** on the dashboard.
+- Some questions never go to the AI, even when your Standard answers mention them: work authorization, sponsorship and visas, government employment, family and personal relationships, board seats and conflicts of interest, non-compete, notice period, and years of related experience. Only an answer you saved in your answer bank fills them; otherwise they wait for you.
+- Pay questions, and whether you're 18 or older, go to the AI only when you've written your position down (in Standard answers or the bank), and it may only apply that. Other legal questions (criminal record, citizenship, clearance) work the same way, but count only from **Standard answers** on the dashboard.
 - Contact details from the bank aren't sent. Your resume is, and it includes whatever it says.
 - The AI answers from your resume, bank and standard answers, including what plainly follows from them (finished degree and full-time work: not a student; years of experience from your dates). Opinion or rating questions about the company get a favorable, believable choice. It returns "unknown" only for a specific fact it can't work out, and never invents an employer, date, degree, certification or skill. Every AI call uses Claude Haiku 5.5 only. What it leaves unknown comes to you; there is no second try on a bigger model.
 - Every answer is checked before use: exact option match, length limit, no links or emails that aren't yours, no markup, and no claim that a person wrote it or that no AI was used.
