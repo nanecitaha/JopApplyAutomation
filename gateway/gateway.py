@@ -1681,10 +1681,11 @@ class Gateway:
         self.extension_id = extension_id or (extension_id_of(manifest['key']) if manifest.get('key') else None)
         self.people = people
         self.public_origin = public_origin.rstrip('/')
+        origin = urlsplit(self.public_origin)
+        self.local_host = origin.netloc if origin.scheme == 'http' else None
         # Old or other addresses (like the server's IP) that send people to public_origin with a 301. The new address
         # always comes from public_origin, never from the request.
-        self.local_host = urlsplit(self.public_origin).netloc if urlsplit(self.public_origin).scheme == 'http' else None
-        self.redirect_hosts = {host_only(h) for h in redirect_hosts} - {host_only(urlsplit(self.public_origin).netloc)}
+        self.redirect_hosts = {host_only(h) for h in redirect_hosts} - {host_only(origin.netloc)}
         self.secret = secret
         self.dashboard_port = dashboard_port
         self.clock = clock
