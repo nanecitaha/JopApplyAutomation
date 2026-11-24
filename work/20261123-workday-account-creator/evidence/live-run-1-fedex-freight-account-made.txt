@@ -1,0 +1,21 @@
+  Resume: tailored for systems thinking principles, designing software programs, troubleshooting, debugging, Software Development Life Cycle, documentation, modern architectures, principles (Irvine, CA (no in-person location listed))
+  Opening "Apply Manually"
+  Signing in…
+  No account on freight.wd108.myworkdayjobs.com yet: creating one.
+  Clicked "Create Account": the page changed
+  Sign-up recorded: data/smart-filler/signup/2026-11-24T00-38-54-579Z-freight.wd108.myworkdayjobs.com-signup.json
+  Account: verified. Signed in after creating the account.
+  My Information: filling
+  My Information: Next
+  My Experience: filling
+  My Experience: Next
+  My Experience: filling
+  My Experience: Next
+  Voluntary Disclosures: filling
+Audit timeline: data/smart-filler/2026-11-24T00-38-38-275Z-freight.wd108.myworkdayjobs.com-audit.jsonl
+needs_human: Voluntary Disclosures: required field(s) left for you: Please select your gender.
+AI usage: 6 calls, 86297 input and 958 output tokens, estimated $0.0091
+What you need to do:
+  - Voluntary Disclosures: Fill in "Please select your gender.": it's required and nothing is in it. (The AI's fix was refused: no saved answer for this question; review it.)
+Report: data/smart-filler/2026-11-24T00-41-04-479Z-freight.wd108.myworkdayjobs.com.json
+The window stays open
