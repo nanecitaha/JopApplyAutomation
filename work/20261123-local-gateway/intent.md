@@ -2,7 +2,7 @@
 id: 20261123-local-gateway
 title: Job Apply on the Mac also starts the sign-in gateway, so Smart Filler in a tab reaches job-site accounts
 type: feature
-status: draft
+status: ready
 originator: owner
 created: 2026-11-23
 ---
