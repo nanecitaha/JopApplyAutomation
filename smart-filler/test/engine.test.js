@@ -99,7 +99,7 @@ test('a guest Workday application is filled page by page and stops at Review wit
   assert.match(self.sdDate, /^\d\d\/\d\d\/\d{4}$/);
   assert.equal(self.disability, 'No, I do not have a disability and have not had one in the past', 'only the box saved as Yes is ticked, never "Yes, I have a disability"');
   assert.equal(log.errors.length, 0, 'Next never hit a missing required field');
-  assert.ok(r.pages.flatMap((p) => p.fields).some((f) => f.source === 'ai'));
+  assert.ok(r.pages.flatMap((p) => p.fields).some((f) => f.source === 'ai-guess'));
 });
 
 test('with submit turned on it sends the application and sees the confirmation', async () => {

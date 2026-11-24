@@ -95,6 +95,25 @@ class Repair(unittest.TestCase):
             b = ai.repair_field(None, field('How did you hear about us?', '', kind='text'))
         self.assertEqual((a.get('source'), b.get('source')), ('closest-match', 'ai-guess'))
 
+    def test_r2_identity_same_meaning_through_the_real_repair_field(self):
+        # Saved "I decline to answer"; the page offers "Prefer not to disclose": the same meaning, so it is chosen.
+        opts = ['Protected veteran', 'Not a veteran', 'Prefer not to disclose']
+        with model('Prefer not to disclose') as call:
+            r = ai.repair_field(None, field('Veteran status', 'I decline to answer', opts))
+        call.assert_called_once()
+        self.assertEqual((r['action'], r['value'], r.get('source')), ('select', 'Prefer not to disclose', 'closest-match'))
+
+    def test_r2_work_status_with_related_saved_facts_is_reasoned_never_from_nothing(self):
+        q, opts = 'Will you now or in the future require visa sponsorship?', ['Yes', 'No']
+        with model('Yes') as call:
+            r = ai.repair_field(None, field(q, '', opts, related=['Is the applicant legally authorized to work in the US? Saved answer: Yes']))
+        call.assert_called_once()
+        self.assertEqual((r['action'], r['value'], r.get('source')), ('select', 'Yes', 'ai-reasoned'))
+        with model('Yes') as call:
+            r = ai.repair_field(None, field(q, '', opts))
+        call.assert_not_called()
+        self.assertEqual(r['action'], 'stop')
+
 
 if __name__ == '__main__':
     unittest.main()
