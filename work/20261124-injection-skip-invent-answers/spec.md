@@ -27,11 +27,14 @@ The project rule that forbids inventing answers is rewritten to match.
 1. A question whose text or options contain text aimed at an AI (the same patterns as today's AI check) is left blank,
    recorded as skipped with a reason, and the application continues. It is no longer a stop.
 2. The three copies of the AI-check word list (server, extension, Smart Filler) stay identical; a test keeps them so.
-3. For a question the bank cannot answer, the AI may invent an answer only if the question is not on the restricted
-   list. Restricted, never invented: veteran or any legal status, mother's maiden name, SSN, date of birth, criminal
-   history, dates of employment, degrees and school names. For a restricted question, the filler answers only with one
-   of your saved answers that matches one of the options offered; if none matches, the question goes to NeedsHuman.
-   This applies to the EEO fallback too: a built-in "No" that is not a saved answer does not count.
+3. Three tiers for a question the answer bank cannot answer (owner's rule, 2026-11-24):
+   - **Tier 1, strict (the filler stops):** ID numbers: SSN, passport or national ID, tax ID, bank account and routing
+     numbers. Never answered, never invented.
+   - **Tier 2, sensitive:** veteran status, legal status and citizenship, criminal history, dates of employment, degrees
+     and school names, date of birth. The AI may answer only by reasoning from a similar answer in the resume, the
+     standard answers or the answer bank. If there is no such answer, the question stops for the owner (NeedsHuman).
+     Nothing is invented. A built-in "No" that is not a saved answer does not count.
+   - **Tier 3, everything else (including mother's maiden name):** the AI may invent an answer.
 4. Every invented answer is logged with source `ai` and waits for the owner's review, as AI answers do today.
    It is never saved to the bank without approval.
 5. A start-date question is answered with the 4th Monday strictly after the application date. The application date
@@ -58,9 +61,13 @@ behaviour. No schema change.
   path; none of them stops the application for that question alone.
 - AC-3: When a question has no bank answer and no legal or identity risk (for example "How did you hear about us?"),
   then the AI's answer is filled and logged as source `ai` with review pending.
-- AC-4: When a question has no bank answer and is one of: veteran or legal status, mother's maiden name, SSN, date of
-  birth, criminal history, dates of employment, degrees; then nothing is invented. If one of your saved answers matches
-  an offered option, that saved answer is used; otherwise the question becomes NeedsHuman.
+- AC-4: When a question has no bank answer and is tier 1 (ID numbers such as SSN), then the filler stops for the owner
+  and nothing is invented.
+- AC-4b: When a question has no bank answer and is tier 2 (veteran or legal status, citizenship, criminal history,
+  dates of employment, degrees, school names, date of birth): if a similar answer exists in the resume, standard answers
+  or answer bank, the AI answers from it; if none exists, the question becomes NeedsHuman and nothing is invented.
+- AC-4c: When a question has no bank answer and is tier 3 (including mother's maiden name), then the AI may invent an
+  answer, logged as source `ai` with review pending.
 - AC-5: When the application date is Monday 23 Nov 2026, then the start-date answer is 21 Dec 2026. When the application
   date is Wednesday 25 Nov 2026, then the answer is also 21 Dec 2026. When the application date is Monday 30 Nov 2026,
   then the answer is 28 Dec 2026.
@@ -83,6 +90,8 @@ behaviour. No schema change.
 - CLAUDE.md: "Never submit to a real site while testing." Honoured by the test plan.
 
 ## Flagged concerns
+0. **Tier list confirmed by the owner (chat, 2026-11-24):** tier 1 and tier 2 as written in requirement 3; mother's maiden
+   name is tier 3 (may be invented). The tier 2 rule allows a *similar* saved answer, not only an exact option match.
 1. **AI safety change (owner review).** Skipping instead of stopping on injection text changes a rule added on
    2026-11-16 (commit 4c99cbb). Owner approved in chat; the merge of this PR is the owner's sign-off.
 2. **Invention rule (owner review).** Requirement 3 lets the AI invent answers for any question not on the restricted
