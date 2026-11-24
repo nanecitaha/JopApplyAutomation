@@ -34,6 +34,15 @@ export const PROTECTED = /\b(race|racial|ethnic|hispanic|latin[oax]|gender|sex|s
 export const SOURCE_Q = /how did you (first )?(hear|find|learn|come across)|where did you (hear|find|see|learn)|how were you (referred|introduced)|(referral|recruiting|candidate|job|application) source|^source$|hear about (us|this)/i;
 export const isProtected = (field) => !SOURCE_Q.test(field.question || '') && PROTECTED.test(`${field.question || ''} ${(field.options || []).join(' ')}`);
 
+// identity, strict or ordinary: the same words as server/ai.py (classify_question). Anything protected-looking that is not
+// plainly identity stays strict. Only identity accepts the AI's same-meaning pick (the server marks it match "closest").
+const IDENTITY_Q = /\b(race|racial|ethnic\w*|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit\w*|disabled|veteran|military service|armed forces)\b/i;
+const STRICT_Q = /\b(work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|sponsor\w*|visa|consent|i agree|i acknowledge|terms (and|&) conditions|terms of (use|service)|privacy (policy|notice)|salary|compensation|pay (expectation|rate)|social security|ssn|passport|national id|date of birth|birth ?date|convict\w*|criminal|felony|background check|drug test)/i;
+export function classifyQuestion(field) {
+  const text = `${field.question || ''} ${(field.options || []).join(' ')}`;
+  return STRICT_Q.test(text) ? 'strict' : IDENTITY_Q.test(text) ? 'identity' : 'ordinary';
+}
+
 const RYES = /^(yes|y|true|on|checked)$/i;
 const RNO = /^(no|n|false|off|unchecked)$/i;
 // Complete opt-out answers, compared as whole answers (after case, punctuation and an identity question's display
@@ -503,6 +512,8 @@ export function vetRepair(action, field, { target, original = '', guard = null, 
     const missing = picks.find((p, i) => !labels[i]);
     if (missing) return no(picks.length > 1 ? 'a proposed option is not offered on the page now' : 'the proposed option is not offered on the page now');
     if (guard) {
+      // An identity question with a saved answer also takes the one offered option the server marked as meaning the same.
+      if (!guard.label && action.match === 'closest' && original && labels.length === 1 && classifyQuestion(field) === 'identity') return { ok: true, action: act, value: labels[0] };
       if (!guard.label) return no(guard.reason || 'no saved answer for this question');
       if (labels.length !== 1 || labels[0] !== guard.label) return no(`only your saved answer ("${guard.label.slice(0, 60)}") can be chosen here`);
       return { ok: true, action: act, value: labels.join('; ') };
