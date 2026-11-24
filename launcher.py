@@ -364,12 +364,14 @@ def setup_checks(config_path):
     ]
 
 
-def wait_for_ports(services, timeout=45, sleep=time.sleep):
-    """Returns the services not answering yet when time ran out."""
+def wait_for_ports(services, timeout=45, sleep=time.sleep, watch=None):
+    """Returns the services not answering yet when time ran out. watch() runs on each turn, so a service that dies meanwhile is restarted."""
     deadline = time.time() + timeout
     waiting = [s for s in services if s.port]
     while waiting and time.time() < deadline:
         waiting = [s for s in waiting if not port_in_use(s.port)]
+        if watch:
+            watch()
         if waiting:
             sleep(0.25)
     return waiting
@@ -692,9 +694,15 @@ def main(argv=None):
         for service in services:
             service.start()
         publish()
-        if args.gateway and not wait_for_ports([services[-1]]):  # the gateway answers in a second or two; the others can take long
+        def watch():
+            for service in services:
+                message = service.check()
+                if message:
+                    print(f'{time.strftime("%H:%M:%S")} {message}', flush=True)
+            publish()
+        if args.gateway and not wait_for_ports([services[-1]], watch=watch):  # the gateway answers in a second or two; the others can take long
             print(f'Smart Filler download (for job-site accounts): http://localhost:{args.gateway_port}/gateway/extension', flush=True)
-        slow = wait_for_ports(services)
+        slow = wait_for_ports(services, watch=watch)
         if slow:
             print(f"Still waiting for: {', '.join(s.name for s in slow)}. Its log is in {logs}", flush=True)
         else:
