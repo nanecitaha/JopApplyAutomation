@@ -173,3 +173,12 @@ creator's config and store.
 - Deleting accounts on employers' sites. `--list` shows them; the owner deletes them by hand.
 - Changing the Auto Submit rules, the AI safety checks or the resume tailor.
 - Running live tests on a schedule (they run whenever `npm test` runs).
+
+## Amendment 2026-11-24: rule wording already merged (PR #32)
+Requirement 11 and AC-12 ask for the rewritten rule "word for word". The owner's wording was merged in PR #32 and is
+the text to check: `CLAUDE.md` (Conventions) and `README.md` (Rules for working on this) say that tests may submit real
+applications, that Smart Filler's live Workday tests use `smart-filler/test/live/postings.json` with the test-only email
+and at most 3 submissions per run, and that real batches start only when the owner starts them. Where it differs from
+the wording in Requirement 11 (the sentence "Never submit to any other real site while testing" was not kept), the
+merged `CLAUDE.md` text wins. The builder does not rewrite these files again; AC-12 is checked against the merged text.
+The owner's own chat words override the rule files (`CLAUDE.md`, 2026-11-24).
