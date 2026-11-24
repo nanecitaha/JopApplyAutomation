@@ -51,6 +51,7 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
 1. Run the tests for every part you changed, plus `.claude/scripts/syntax-check.sh`. They must pass. Quote the summary lines.
 2. If a test fails, fix the code, not the test. Never delete, skip or loosen a test to get green.
 3. Have the `verifier` subagent check every acceptance criterion. Then run `.claude/scripts/evidence-check.sh`, which must pass.
+4. **CI is off for now** (owner, 2026-11-24: the GitHub workflow is disabled, so pull requests get no checks). Run `.claude/scripts/evidence-check.sh` locally and paste its summary lines into the PR's evidence pack. Don't wait for CI or report a PR as "CI green". `/orchestrate automerge` merges nothing while CI is off, because `merge-if-ready.sh` refuses a PR with no checks. To turn CI back on: `gh workflow enable CI`, then remove this line.
 
 ## Things Claude gets wrong here
 <!-- When the same mistake happens twice, add one line here: what goes wrong, and what to do instead. -->
