@@ -1,6 +1,6 @@
 # No-stop filler: every application finishes without a person
 
-Status: **design, waiting for the owner's OK.** Nothing here is built.
+Status: **history.** Designed and built 2026-11-16 (commits `d5c9454`, `4c99cbb`), with a log of later changes below. Parts are replaced by the owner's 2026-11-24 rules: rule 6 (an AI-check question now skips that question instead of stopping the application) and the EEO chain (answers follow the tiers in CLAUDE.md). When this file and CLAUDE.md or README.md disagree, CLAUDE.md and README.md win. See `work/20261124-injection-skip-invent-answers/spec.md` and `work/_reports/rules-audit-20261124.md`.
 
 ## Goal
 
