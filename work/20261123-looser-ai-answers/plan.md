@@ -75,3 +75,6 @@ Spec's Real-world check mentions a saved real FedEx page; per the owner (2026-11
 ## Progress
 - 2026-11-23 Plan committed
 - 2026-11-23 Plan updated: mock fixture only, no real pages or URLs (owner instruction)
+- 2026-11-23 Tests committed (d3088b6); code implemented (d4d6178, 4c99a70)
+- 2026-11-23 Verify round 1: FAIL (engine test expected source 'ai'; fixed by keeping 'ai' for generic AI answers)
+- 2026-11-23 BLOCKER: live check on a real Workday job (Review, no submit) not done: owner has not named a job; no data/ or private/ files opened. Run on the owner's next batch.
