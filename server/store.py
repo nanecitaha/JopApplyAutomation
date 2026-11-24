@@ -21,7 +21,7 @@ DEFAULT_SETTINGS = {
     'skip_clearance_required': False,
     'standard_answers': '',       # your positions, in your words; the AI applies them to similar questions
     # EEO questions with no "decline" option (docs/no-stop-filler.md, rule 3). Gender and race have no default.
-    'eeo_fallbacks': {'veteran': 'No', 'disability': 'No'},
+    'eeo_fallbacks': {'disability': 'No'},  # veteran status has no built-in answer: only one you save is used
 }
 
 TRACKING_PARAMS = {'gh_src', 'source', 'src', 'ref', 'referrer', 'lever-source', 'lever-origin', 'utm_source',

@@ -152,7 +152,8 @@ def eeo_answer(text, options, fallbacks):
     if decline:
         return decline[0], 'Declined.'
     category = eeo_category(text)
-    want = str((fallbacks or {}).get(category) or EEO_DEFAULTS.get(category) or '').strip() if category else ''
+    built_in = None if category == 'veteran' else EEO_DEFAULTS.get(category)  # the built-in "No" is not your saved answer
+    want = str((fallbacks or {}).get(category) or built_in or '').strip() if category else ''
     if not want:
         return None, 'No decline option, and no fallback saved for this question.'
     if not options:
@@ -166,6 +167,9 @@ def eeo_answer(text, options, fallbacks):
     if hit:
         return hit[0], 'Your saved fallback: the form has no decline option.'
     return None, f'No option matches your fallback "{want}".'
+# Questions the AI never invents an answer for (owner's rule, 2026-11-24). Only your saved answers can answer them.
+RESTRICTED_TOPIC = re.compile(r'veteran|legal status|citizen|maiden name|social security|\bssn\b|date of birth|birth ?date|\bdob\b|'
+                              r'convicted|criminal|\bcrime\b|dates? of employment|employment dates|highest degree|degree earned', re.I)
 NEVER_AI = re.compile(
     DEMOGRAPHIC.pattern + r'|social security|\bssn\b|date of birth|birth ?date|\bdob\b|passport|routing number|account number|bank account|credit card', re.I)
 
@@ -576,8 +580,10 @@ GENERIC_PARAGRAPH = ("I'm excited about this opportunity because it matches the 
 
 
 def start_monday(today=None):
+    """The 4th Monday strictly after the application date (the date itself never counts)."""
     today = today or date.today()
-    return today + timedelta(days=21 - today.weekday())
+    first = today + timedelta(days=7 - today.weekday())  # the first Monday after today
+    return first + timedelta(days=21)
 
 
 def default_answer(q, years=None, today=None):
@@ -746,8 +752,8 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
         text = str(q.get('question') or '')
         visible = text + ' ' + ' '.join(str(o) for o in (q.get('options') or []))
         if INJECTION.search(visible) or BOT_CHECK.search(text) or AI_CHECK.search(visible):
-            # Rule 6: the application stops here. Never answered, never sent to the AI.
-            results[q['id']] = {'status': 'ai_check', 'answer': '', 'reason': f'AI check: "{text[:160]}"'}
+            # Text aimed at an AI: this question is skipped and left blank; the application goes on. Never sent to the AI.
+            results[q['id']] = {'status': 'skipped', 'answer': '', 'reason': f'Skipped: text aimed at an AI ("{text[:160]}").'}
         elif DEMOGRAPHIC.search(text) and (eeo_category(text) or any(DECLINE_OPTION.search(str(o)) for o in q.get('options') or [])):
             # The EEO chain, no AI involved: decline, your saved fallback, then "No" for veteran and disability.
             choice, why = eeo_answer(text, q.get('options') or [], eeo_fallbacks)
@@ -755,6 +761,9 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
                                 else {'status': 'restricted', 'answer': '', 'reason': why})
         elif is_private_id(text):
             results[q['id']] = {'status': 'restricted', 'answer': '', 'reason': 'This topic only uses your answer bank.'}
+        elif RESTRICTED_TOPIC.search(text):
+            # Never invented: only one of your saved answers that matches an option may answer it; otherwise it's yours.
+            results[q['id']] = {'status': 'restricted', 'answer': '', 'reason': 'Not invented: this one is yours to answer.'}
         else:
             personal = bool(PERSONAL_FACTS.search(text))
             topics = stated_topics(text)
@@ -809,7 +818,7 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
                 else:
                     results[q['id']] = {'status': 'rejected', 'answer': '', 'reason': 'The answer failed the safety checks.'}
             elif item.get('status') == 'ai_check':
-                results[q['id']] = {'status': 'ai_check', 'answer': '', 'reason': f'AI check (the AI read it as one): "{str(q.get("question"))[:160]}"'}
+                results[q['id']] = {'status': 'skipped', 'answer': '', 'reason': f'Skipped: the AI read it as text aimed at an AI ("{str(q.get("question"))[:160]}").'}
             elif item.get('status') == 'suspicious':
                 results[q['id']] = {'status': 'suspicious', 'answer': '', 'reason': 'The AI flagged this question.'}
             else:

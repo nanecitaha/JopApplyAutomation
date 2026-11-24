@@ -30,7 +30,7 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
 
 ## Conventions (the owner's rules from README.md)
 - **Never submit while testing.** Real submissions only happen when the owner starts a batch. Tests run against real sites and real applications, filling pages and stopping at Review (never pressing Submit), plus one fast mock test per item (`filler/test-harness/e2e-batch.js`, saved pages in `smart-filler/test/fixtures/`, or `filler/test-harness/run.js` with the fake `test-bank.json`). Owner's change, 2026-11-23.
-- Never read, copy or commit anything from `private/` or `data/`. Never invent the owner's answers. Never delete answer bank entries unless asked.
+- Never read, copy or commit anything from `private/` or `data/`. The AI may invent an answer only when a wrong guess carries no legal or identity risk. Never invented, only the owner's saved answer may answer (and only if it matches an option offered; otherwise NeedsHuman): veteran or legal status, mother's maiden name, SSN, date of birth, criminal history, dates of employment, degrees and school names. Never delete answer bank entries unless asked. (Owner's rule, 2026-11-24, work item 20261124-injection-skip-invent-answers.)
 - **Don't change the AI safety checks or the Auto Submit rules without asking the owner.** A spec that touches them must flag it as a concern. Don't change the resume tailor without discussing it either.
 - Fix the filler's generic engine first. Add site-specific code only when that's impossible.
 - The extension stays plain JavaScript with no build step. Playwright is for tests only. The Node parts need Node ≥ 22.13.

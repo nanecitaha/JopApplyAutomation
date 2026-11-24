@@ -61,7 +61,17 @@ AC-5 in spec.md uses the wrong example. It needs a spec amendment PR (owner appr
 Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
 
 ## Divergences
-None yet.
+- Owner approved (chat, 2026-11-24): replace the stop everywhere (extension, Smart Filler, Workday engine), and update
+  the existing tests that assert the old stop. The Workday field agent and the extension/Smart Filler code are NOT yet
+  changed (see Progress). Server answer path is changed.
+- Owner rule (chat, 2026-11-24): restricted questions use a saved answer only if it matches an offered option. Spec
+  amended in PR #30. The built-in veteran "No" default was removed from `server/store.py` (not a saved answer).
+- start_monday keeps its name; its body now returns the 4th Monday strictly after the date.
 
 ## Progress
 - 2026-11-24 Plan written. Stopped for owner approval (risk high). Found wrong worked example in intent/spec (see Correction above).
+- 2026-11-24 Acceptance tests locked (commit 4bb18b8). Server acceptance file: 11 of 11 OK.
+- 2026-11-24 Server answer path changed: skip, restricted, 4th Monday, store default. CLAUDE.md rewritten (AC-7). Server acceptance: OK.
+- 2026-11-24 NOT DONE: existing tests to update (owner-approved): test_server.py Answers (9 fail: ai_check stop tests, EEO veteran, start-date 3rd->4th Monday, demographics KeyError 'source'), test_acceptance_20261122_workday_fewer_stops (1), test_repair (1 error). Baseline status of those three on main not yet confirmed.
+- 2026-11-24 NOT DONE: extension (filler/), Smart Filler (smart-filler/src), Workday engine and field agent still stop on AI check.
+
