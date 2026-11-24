@@ -2,7 +2,7 @@
 id: 20261123-yes-option-review-fixes
 title: After the yes-option fix, the AI field agent's pick is marked to verify, the Workday change is kept, and "N/A" stops counting as "No"
 type: bugfix
-status: draft
+status: ready
 originator: owner
 created: 2026-11-23
 ---
