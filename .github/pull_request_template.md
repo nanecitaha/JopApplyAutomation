@@ -9,7 +9,9 @@
 
 ## Verification report
 <!-- Paste work/<id>/verification.md here, word for word. CI's "Evidence check" step re-runs
-     every test it cites. If that step is red, the report doesn't hold up. -->
+     every test it cites. If that step is red, the report doesn't hold up.
+     CI is off for now (owner, 2026-11-24): paste the summary lines of a local
+     .claude/scripts/evidence-check.sh run here as well. -->
 
 ## Tests and checks
 - Build:
