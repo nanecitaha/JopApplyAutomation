@@ -268,6 +268,8 @@ before the merge undoes that too. Accounts already made on real sites stay made:
 - `npm run e2e` (AC-15) fails, with the same 16 checks, on a clean `origin/main` checkout: the harness predates the
   multi-user database (it writes `jobs.status` and its access key is refused). Not fixed here; it's a separate bug.
 
+- AC-15 (all suites green) is an owner-accepted exception: the full smart-filler suite was not run end to end, by the owner's choice ("so just run 1 test each not complete"; "Yes, open the PR"). Targeted files pass; `npm run e2e` fails 16 checks, the same on `origin/main`.
+
 ## Progress
 - 2026-11-23 Plan committed
 - 2026-11-23 Baseline: the existing extension account tests pass (`node --test --test-name-pattern="job-site accounts|saved password|link verification|verification return|nobody signs in" test/extension-workday.test.js`: `ℹ pass 7 ℹ fail 0`). Waiting for the owner's approval (risk: high).
@@ -289,3 +291,4 @@ before the merge undoes that too. Accounts already made on real sites stay made:
 - 2026-11-24 AC-14 met on NVIDIA (nvidia.wd5), job named by the owner ("Run the NVIDIA job"): account made, signed in by itself (Workday sent no verification), every page filled, "ready: Filled every page; stopped at Review without submitting." Lines in `evidence/live-run-2-nvidia-account-made-to-review.txt`; the AC-14 test passes (`ℹ pass 1 ℹ fail 0`). The email-verification wait was not seen on a real site (neither FedEx Freight nor NVIDIA asked for it); it is covered on the mock.
 - 2026-11-24 Owner chose targeted Smart Filler test files instead of the full suite ("so just run 1 test each not complete"). Results: account-hold `ℹ pass 1 ℹ fail 0`; auth-recovery `ℹ pass 6 ℹ fail 0`; extension-workday `ℹ pass 12 ℹ fail 0`; acceptance-20261122-workday-fewer-stops `ℹ pass 6 ℹ fail 0`; this item's acceptance file: the 7 extension tests and copies check 8/8, the 7 batch tests 7/7, AC-3 and AC-4 batch 2/2 (before the merge), AC-14 1/1. The full suite was not run end to end.
 - 2026-11-24 Verify round 1: FAIL (INCOMPLETE: AC-15 unverified; the full smart-filler suite was skipped by the owner's choice, and `npm run e2e` fails 16 checks, as on main). AC-1 to AC-14 PASS.
+- 2026-11-24 Owner accepted AC-15 as an exception and asked for the PR ("Yes, open the PR"): the full smart-filler suite was not run end to end (targeted files only, above); `npm run e2e` fails the same 16 checks as `origin/main`. Size: `git diff --shortstat origin/main...HEAD`: 24 files changed, 1861 insertions(+), 77 deletions(-).
