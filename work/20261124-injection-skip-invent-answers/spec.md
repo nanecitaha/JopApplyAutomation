@@ -58,8 +58,9 @@ behaviour. No schema change.
   then the AI's answer is filled and logged as source `ai` with review pending.
 - AC-4: When a question has no bank answer and is one of: veteran or legal status, mother's maiden name, SSN, date of
   birth, criminal history, dates of employment, degrees; then nothing is invented: the question becomes NeedsHuman.
-- AC-5: When the application date is Monday 24 Nov 2026, then the start-date answer is 22 Dec 2026. When the application
-  date is Wednesday 25 Nov 2026, then the answer is also 22 Dec 2026.
+- AC-5: When the application date is Monday 23 Nov 2026, then the start-date answer is 21 Dec 2026. When the application
+  date is Wednesday 25 Nov 2026, then the answer is also 21 Dec 2026. When the application date is Monday 30 Nov 2026,
+  then the answer is 28 Dec 2026.
 - AC-6: The AI-check word list is identical in the server, the extension and Smart Filler (a test fails if they differ).
 - AC-7: CLAUDE.md no longer says "Never invent the owner's answers" and states the restricted list from requirement 3.
 - AC-8: Nothing in this change saves an AI-invented answer to the answer bank without the owner's approval.
