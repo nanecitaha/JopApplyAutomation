@@ -212,15 +212,28 @@ export function extensionStatus(my) {
 
 // The same names and defaults as the panel's own (filler/panel/panel.js DEFAULTS). The fixed resume file stays in the
 // person's Chrome: it is a file on their computer.
-// siteAccounts / accountEmail: job-site accounts made and signed in to by Smart Filler (docs/site-accounts.md).
+// siteAccounts / accountEmail: job-site accounts made and signed in to by Smart Filler (docs/site-accounts.md), on
+// unless the person turned them off.
 export const FILLER_DEFAULTS = { resumeMode: 'tailor', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: false, useAi: true, autoDelay: 15,
-  siteAccounts: false, accountEmail: '' };
+  siteAccounts: true, accountEmail: '' };
+
+// Job-site accounts were off by default until 2026-11-23, and every Save wrote every box, so a saved "off" from before
+// then wasn't a choice. Such settings are switched on once (the owner's decision, work/20261123-workday-account-creator);
+// this marker in the stored settings says it was done, so an "off" saved since sticks.
+const SWITCHED_ON = 'siteAccountsOn';
+const storeFiller = (my, settings) => my.prepare("INSERT INTO settings (user_id, key, value) VALUES (?, 'smart_filler', ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value")
+  .run(uidOf(my), JSON.stringify({ ...settings, [SWITCHED_ON]: 1 }));
 
 export function readFillerSettings(my) {
   const row = my.prepare("SELECT value FROM settings WHERE user_id = ? AND key = 'smart_filler'").get(uidOf(my));
   let stored = {};
   try { stored = row ? JSON.parse(row.value) : {}; } catch { stored = {}; }
-  return { ...FILLER_DEFAULTS, ...stored };
+  if (row && !stored[SWITCHED_ON]) {
+    stored = { ...stored, siteAccounts: true };
+    storeFiller(my, stored);
+  }
+  const { [SWITCHED_ON]: _, ...settings } = { ...FILLER_DEFAULTS, ...stored };
+  return settings;
 }
 
 export function saveFillerSettings(my, body) {
@@ -243,8 +256,7 @@ export function saveFillerSettings(my, body) {
     if (email && !/^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(email)) throw fail(400, 'The email for job-site accounts doesn\'t look like an email address.');
     s.accountEmail = email;
   }
-  my.prepare("INSERT INTO settings (user_id, key, value) VALUES (?, 'smart_filler', ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value")
-    .run(uidOf(my), JSON.stringify(s));
+  storeFiller(my, s);
   return s;
 }
 

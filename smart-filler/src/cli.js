@@ -3,20 +3,25 @@
 //
 // Fills the application page by page in your Chrome (its own profile, shared with the account creator) and stops at
 // Review. Nothing is submitted unless you pass --submit. With --application-id (an Auto batch), the app is told right
-// before Submit is clicked, and nothing is sent if it can't be told. A site that wants an account gets one from the account creator,
-// or is signed in to with the account saved for it.
+// before Submit is clicked, and nothing is sent if it can't be told. With job-site accounts on (the dashboard's Smart
+// Filler section, on by default), a site that wants an account is signed in to with the account saved for it, or gets
+// one from the account creator; while the site waits for you to verify it by email, the run waits too
+// (--sign-in-wait-ms, 10 minutes). Off, you sign in yourself in the window.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { CONFIG_PATH, ROOT, loadConfig } from '../../accounts/src/config.js';
 import { createGmail, loadCredentials, waitForVerification } from '../../accounts/src/gmail.js';
-import { createAccount } from '../../accounts/src/signup.js';
+import { NO_EMAIL, codeAsked, createAccount } from '../../accounts/src/signup.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
+import { readFillerSettings } from '../../finder/src/extCrawl.js';
 import { keyHeaders } from '../../finder/src/shared/accessKey.js';
 import { classifyUrl } from '../../finder/src/shared/ats.js';
+import { adminId, uidOf } from '../../finder/src/shared/scoped.js';
+import { accountSettings, loadAccountsKey, saveSiteAccount, siteAccount } from '../../finder/src/siteAccounts.js';
 import { loadBank, serverApi } from './answers.js';
 import { LIKELY_EXISTS, VERIFY_EMAIL_WAIT_MS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
-import { DONE, MAX_AI_CALLS, fillApplication, signInWith } from './engine.js';
+import { DONE, MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInAgain, signInWith } from './engine.js';
 import { readPage } from './page.js';
 import { offlineReview } from './review-export.js';
 import { startRunObserver } from './run-observer.js';
@@ -24,8 +29,13 @@ import { startRunObserver } from './run-observer.js';
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
   resume: { type: 'string' }, 'job-region': { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
-  'application-id': { type: 'string' }, observe: { type: 'boolean', default: false },
+  'application-id': { type: 'string' }, observe: { type: 'boolean', default: false }, 'sign-in-wait-ms': { type: 'string' },
 } });
+// How long a run waits for you (to sign in yourself, open the verification link, or type the code), and how often it
+// tries to sign in while you open the link: the same as Smart Filler in your tab (filler/workday/run.js).
+const SIGN_IN_WAIT_MS = 10 * 60_000;
+const RETRY_MS = 20_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const [command, inputUrl] = positionals;
 const url = plainUrl(inputUrl);
 values.server = plainUrl(values.server);
@@ -45,6 +55,30 @@ const progress = (fields) => {
   try { writeFileSync(values['status-file'], JSON.stringify({ ...fields, at: new Date().toISOString() })); } catch { /* the run goes on */ }
 };
 const say = (t) => { console.log(`  ${t}`); progress({ state: 'running', message: t.trim() }); };
+// Waiting for you in the window: the panel shows this until the run goes on.
+const waitingFor = (t) => { console.log(`  ${t}`); progress({ state: 'waiting', message: t }); };
+
+// Where a run keeps its person's job-site accounts. The admin's stay as they were: private/config.json's email, the
+// plain password column and Gmail. Anyone else's are kept the way Smart Filler in their tab keeps them
+// (docs/site-accounts.md): their own job-site email, the password sealed with the site-accounts key, and no Gmail (the
+// connected Gmail is the admin's).
+function accountStore(db, config, settings) {
+  if (uidOf(db) === adminId(db)) {
+    return { email: config.email, gmail: true, find: (siteKey) => findAccount(db, siteKey, config.email), save: (fields) => saveAccount(db, { ...fields, email: config.email }) };
+  }
+  const { enabled, email } = accountSettings(db, settings);
+  let key = null;
+  const sealKey = () => (key ??= loadAccountsKey(config.keyRoot));
+  return {
+    email, gmail: false,
+    find: (siteKey) => {
+      const row = email && findAccount(db, siteKey, email);
+      return row && { ...row, password: enabled ? siteAccount(db, sealKey(), settings, siteKey).password : null };
+    },
+    save: ({ siteKey, company = null, password = null, status, reason = null, signupUrl = null }) =>
+      saveSiteAccount(db, sealKey(), settings, { site: siteKey, company, password, status, reason, signupUrl }),
+  };
+}
 
 let observer;
 
@@ -63,7 +97,12 @@ async function fill() {
   const reportsDir = resolve(dirname(config.dbPath), 'smart-filler');
   const db = await openDb(config.dbPath);
   const bank = loadBank(db);
-  const held = config.email && findAccount(db, siteKeyOf(url), config.email);
+  // The person's switch on the dashboard ("Let Smart Filler create and sign in to job-site accounts for me"), the same
+  // one Smart Filler in their tab obeys.
+  const settings = readFillerSettings(db);
+  const accountsOn = accountSettings(db, settings).enabled;
+  const accounts = accountStore(db, config, settings);
+  const held = accounts.email && accounts.find(siteKeyOf(url));
   if (held?.status === 'account_issue') {
     const reason = held.reason || 'This Workday account is on hold.';
     console.log(`account_issue: ${reason}`);
@@ -99,59 +138,148 @@ async function fill() {
   const experience = existsSync(expFile) ? JSON.parse(readFileSync(expFile, 'utf8')) : null;
   if (!experience) console.log('  No private/experience.json: Work Experience and Education will be left for you.');
   let gmail = null;
-  try { gmail = createGmail(loadCredentials(config.gmailFile)); } catch { /* sites that email a code will wait for you */ }
+  if (accounts.gmail) try { gmail = createGmail(loadCredentials(config.gmailFile)); } catch { /* the run waits for you to verify instead */ }
 
-  const verificationAttempts = new Set();
+  const signInWait = Number(values['sign-in-wait-ms']) || SIGN_IN_WAIT_MS;
+  const audit = (event) => auditEvent({ at: new Date().toISOString(), ...event });
+  const verificationAttempts = new Set(); // sites Gmail was searched for, once per run
+  const waited = new Set(); // sites the run waited on for verification, once per run
+  // Sites whose account this run made (and the site took) or signed in to: a sign-in there that fails later stops for
+  // you with its reason, and is never put on hold as someone else's existing account.
+  const ours = new Set();
+
+  // Switched off: Smart Filler doesn't make or use accounts. You sign in in the window, and it goes on once you're in.
+  const waitForPerson = async (page) => {
+    waitingFor('Sign in or create your account on this site in the Job Apply Chrome window. Smart Filler goes on by itself once you\'re in. '
+      + 'Or let Smart Filler do it: in the dashboard\'s Smart Filler section tick "Let Smart Filler create and sign in to job-site accounts for me" and press Save.');
+    const end = Date.now() + signInWait;
+    while (Date.now() < end && !page.isClosed()) {
+      await sleep(Math.min(2000, Math.max(0, end - Date.now())));
+      const left = await page.evaluate(() => [...document.querySelectorAll('input[type="password"]')]
+        .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(e).visibility !== 'hidden'; }).length).catch(() => 1);
+      if (!left) { say('Signed in: filling…'); return { ok: true }; }
+    }
+    return { ok: false, status: 'needs_human', reason: 'Sign in to this site in the Job Apply Chrome window, then fill this job again.' };
+  };
+
+  // The site wants the account verified with the link it emailed: you open it (any device), and every 20 seconds the run
+  // signs in with the saved password. After a sign-up the window shows "check your email", so the first try reopens the
+  // sign-in page (signInUrl).
+  const waitForLink = async (page, siteKey, email, password, signInUrl = null) => {
+    waited.add(siteKey);
+    const origin = new URL(signInUrl || page.url()).origin;
+    waitingFor(`Open the verification link ${siteKey} emailed to ${email}. Smart Filler signs in by itself once it's verified.`);
+    const end = Date.now() + signInWait;
+    while (Date.now() < end) {
+      const next = Math.min(end, Date.now() + RETRY_MS);
+      while (Date.now() < next) {
+        if (page.isClosed()) return { ok: false, status: 'needs_human', reason: 'The window was closed while waiting for the account to be verified.' };
+        await sleep(Math.min(2000, next - Date.now()));
+      }
+      if (signInUrl) {
+        if (!await page.goto(signInUrl, { waitUntil: 'domcontentloaded' }).then(() => true, () => false)) continue;
+        signInUrl = null;
+      }
+      console.log(`  Trying to sign in to ${siteKey} again…`);
+      const again = await signInAgain(page, email, password, audit, origin).catch((e) => ({ ok: false, reason: e.message }));
+      if (again.ok) {
+        accounts.save({ siteKey, status: 'verified', reason: 'Signed in after the account was verified.' });
+        ours.add(siteKey);
+        say('Signed in: filling…');
+        return { ok: true };
+      }
+      // Refused for another reason: back to the application, where the usual sign-in handling takes over.
+      if (!(again.verify || VERIFY_FIRST.test(again.reason || ''))) {
+        const back = await page.goto(url, { waitUntil: 'domcontentloaded' }).then(() => true, () => false);
+        return back ? { resume: true } : { ok: false, status: 'needs_human', reason: 'Could not reopen the application after the account was verified.' };
+      }
+    }
+    return { ok: false, status: 'needs_human', reason: `Nobody verified the account in time: open the verification link ${siteKey} emailed to ${email}, then fill this job again. The account and its password are saved.` };
+  };
+
+  // The site emailed a code and Gmail didn't read it: you type it into the page in the window and press its button.
+  const waitForCode = async (page, siteKey, email) => {
+    waitingFor(`Type the code ${siteKey} emailed to ${email} into the Workday page in the Job Apply Chrome window, then press its button. Smart Filler goes on by itself.`);
+    const end = Date.now() + signInWait;
+    while (Date.now() < end && !page.isClosed()) {
+      await sleep(Math.min(2000, Math.max(0, end - Date.now())));
+      if (!await codeAsked(page)) { say('Code entered: filling…'); return { ok: true }; }
+    }
+    return { ok: false, status: 'needs_human', reason: `Nobody typed the code ${siteKey} emailed to ${email} in time: sign in to ${siteKey} and enter the code it emails, then fill this job again. The account and its password are saved.` };
+  };
+
   const signInKnown = async (page, state) => {
     const siteKey = siteKeyOf(page.url());
-    const saved = config.email && findAccount(db, siteKey, config.email);
+    const email = accounts.email;
+    const saved = email && accounts.find(siteKey);
     if (saved?.password) {
-      const r = await signInWith(page, state, config.email, saved.password, (event) => auditEvent({ at: new Date().toISOString(), ...event }));
-      if (r.ok) { saveAccount(db, { siteKey, email: config.email, status: 'verified', reason: 'Signed in successfully.' }); return r; }
+      const r = await signInWith(page, state, email, saved.password, audit);
+      if (r.ok) { accounts.save({ siteKey, status: 'verified', reason: 'Signed in successfully.' }); ours.add(siteKey); say(`Signed in to ${siteKey}: filling…`); return r; }
       const exists = () => {
-        saveAccount(db, { siteKey, email: config.email, status: 'exists', reason: LIKELY_EXISTS });
+        accounts.save({ siteKey, status: 'exists', reason: LIKELY_EXISTS });
         return { ok: false, status: 'needs_human', reason: LIKELY_EXISTS };
       };
       if (saved.status === 'exists' && likelyExisting(saved, r)) return exists();
       if (!await needsEmailVerification(saved, r, values['no-ai'] ? null : field => api.repair(field)).catch(() => false)) return likelyExisting(saved, r) ? exists() : r;
-      if (verificationAttempts.has(siteKey)) return { ok: false, reason: 'Email verification recovery already attempted; no further sign-in attempts.' };
-      verificationAttempts.add(siteKey);
-      // Verify first: open the link from the site's email (sent when the account was made), then sign in again.
-      const where = { siteKey, site: saved.site, company: saved.company, email: config.email, signupUrl: saved.signup_url };
-      if (!gmail) {
-        saveAccount(db, { ...where, status: 'needs_human', reason: 'Verify the account with the link in its email.' });
-        return { ok: false, reason: `${siteKey} wants the account verified first. Click the link in its email, then run this again (or connect Gmail: node accounts/src/cli.js gmail-setup).` };
+      // Verify first. Gmail, when the admin connected it: open the link from the site's email, then sign in again.
+      const where = { siteKey, site: saved.site, company: saved.company, signupUrl: saved.signup_url };
+      if (gmail && !verificationAttempts.has(siteKey)) {
+        verificationAttempts.add(siteKey);
+        say('The site wants the account verified: looking in Gmail for its email (up to 3 minutes)…');
+        const since = new Date(new Date(saved.created_at).getTime() - 10 * 60_000);
+        let mail = null;
+        try {
+          mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: VERIFY_EMAIL_WAIT_MS, expectedHost: siteKey });
+        } catch {
+          auditEvent({ type: 'account.verification_unavailable', at: new Date().toISOString() });
+        }
+        if (mail?.link) {
+          say(`Opening the link in "${mail.subject}"`);
+          await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
+          await sleep(4000);
+          accounts.save({ ...where, status: 'verification_pending', reason: `Opened verification link in "${mail.subject}".` });
+          await page.goto(url, { waitUntil: 'domcontentloaded' });
+          return { ok: true };
+        }
+        if (likelyExisting(saved, r)) return exists();
       }
-      say('The site wants the account verified: looking in Gmail for its email (up to 3 minutes)…');
-      const since = new Date(new Date(saved.created_at).getTime() - 10 * 60_000);
-      let mail;
-      try {
-        mail = await waitForVerification(gmail, { since, hostHint: siteKey, company: values.company || saved.company || '', want: 'link', timeoutMs: VERIFY_EMAIL_WAIT_MS, expectedHost: siteKey });
-      } catch {
-        auditEvent({ type: 'account.verification_unavailable', at: new Date().toISOString() });
-        return { ok: false, status: 'needs_human', reason: 'The configured email verification service is unavailable. Reconnect Gmail or verify the Workday account using its email, then retry.' };
+      // No Gmail, or nothing in it: you open the link, and the run signs in once it works.
+      if (!waited.has(siteKey)) {
+        accounts.save({ ...where, status: 'verification_pending', reason: 'Waiting for the account to be verified with the link in its email.' });
+        return waitForLink(page, siteKey, email, saved.password);
       }
-      if (!mail?.link) return likelyExisting(saved, r) ? exists() : { ok: false, reason: 'Sign-in was refused; no matching verification email was found. Account creation is unconfirmed; a wrong password or lock cannot be ruled out.' };
-      say(`Opening the link in "${mail.subject}"`);
-      await page.goto(mail.link, { waitUntil: 'domcontentloaded' });
-      await new Promise((r) => setTimeout(r, 4000));
-      saveAccount(db, { ...where, status: 'verification_pending', reason: `Opened verification link in "${mail.subject}".` });
-      await page.goto(url, { waitUntil: 'domcontentloaded' });
-      return { ok: true };
+      return { ok: false, status: 'needs_human', reason: `Confirm the account with the link ${siteKey} emailed to ${email}, then fill this job again.` };
     }
-    if (!config.email) return { ok: false, reason: 'The site wants an account. Set "accounts": { "email": ... } in private/config.json.' };
+    if (!email) return { ok: false, reason: 'The site wants an account. Set "accounts": { "email": ... } in private/config.json.' };
     say(`No account on ${siteKey} yet: creating one.`);
-    const r = await createAccount(page, { url: page.url(), stay: true, email: config.email, profile: profileFromBank(db), acceptTerms: config.acceptTerms, repair: values['no-ai'] ? null : field => api.repair(field), recordDir: resolve(reportsDir, 'signup'),
+    const signInUrl = page.url();
+    const r = await createAccount(page, { url: signInUrl, stay: true, email, profile: profileFromBank(db), acceptTerms: config.acceptTerms, deferVerificationLink: !gmail,
+      repair: values['no-ai'] ? null : field => api.repair(field), recordDir: resolve(reportsDir, 'signup'),
       readEmail: gmail && ((o) => waitForVerification(gmail, { ...o, company: values.company || '' })), log: say });
-    saveAccount(db, { siteKey, site: classifyUrl(url)?.ats ?? null, company: values.company ?? null, email: config.email, password: r.status === 'exists' ? null : r.password, status: r.status, reason: r.reason, signupUrl: page.url() });
+    accounts.save({ siteKey, site: classifyUrl(url)?.ats ?? null, company: values.company ?? null, password: r.status === 'exists' ? null : r.password, status: r.status, reason: r.reason, signupUrl: page.url() });
     say(`Account: ${r.status}. ${r.reason}`);
+    if (r.password && ['verified', 'created'].includes(r.status)) ours.add(siteKey);
+    // The site emailed a code, and Gmail didn't read it: you type it into the page.
+    if (r.password && await codeAsked(page)) {
+      ours.add(siteKey);
+      accounts.save({ siteKey, status: 'verification_pending', reason: 'Waiting for the code the site emailed to be typed in.' });
+      return waitForCode(page, siteKey, email);
+    }
+    // The site said to check your email (or Gmail found nothing): you open the link, and the run signs in once it works.
+    // A sign-up that only went back to Sign In isn't known to be new: the saved password's first sign-in decides.
+    if (r.password && ((r.status === 'verification_pending' && !/^Signup (returned|ended)/.test(r.reason || '')) || r.reason === NO_EMAIL)) {
+      ours.add(siteKey);
+      if (r.reason === NO_EMAIL) accounts.save({ siteKey, status: 'verification_pending', reason: 'Waiting for the account to be verified with the link in its email.' });
+      return waitForLink(page, siteKey, email, r.password, signInUrl);
+    }
     return ['verified', 'created', 'verification_pending', 'not_needed'].includes(r.status) ? { ok: true } : { ok: false, status: r.status === 'closed' ? 'closed' : 'needs_human', reason: `Account: ${r.reason}` };
   };
 
   const signIn = async (page, state) => {
+    if (!accountsOn) return waitForPerson(page);
     const siteKey = siteKeyOf(page.url());
     const result = await signInKnown(page, state);
-    if (result.ok || !config.email || !/already (?:has an account|exists|registered)|sign-in (?:was )?refused|account.{0,25}locked|account verified first|verification recovery already attempted/i.test(result.reason || '')) return result;
+    if (result.ok || ours.has(siteKey) || !accounts.email || !/already (?:has an account|exists|registered)|sign-in (?:was )?refused|account.{0,25}locked/i.test(result.reason || '')) return result;
 
     let outcome = 'AI off';
     if (!values['no-ai']) {
@@ -192,7 +320,7 @@ async function fill() {
       }
     }
     const reason = `${result.reason} Recover access to the existing Workday account, then clear its account hold before retrying.`;
-    saveAccount(db, { siteKey, email: config.email, status: 'account_issue', reason });
+    accounts.save({ siteKey, status: 'account_issue', reason });
     auditEvent({ type: 'account.hold', at: new Date().toISOString(), siteKey, reason, outcome });
     return { ok: false, status: 'account_issue', reason };
   };
@@ -369,7 +497,7 @@ async function main() {
       await observer?.close();
     }
   }
-  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X] [--application-id N] [--observe]');
+  console.log('Usage: node smart-filler/src/cli.js fill <url> [--submit] [--no-ai] [--resume file] [--headless] [--server URL] [--company X] [--application-id N] [--observe] [--sign-in-wait-ms N]');
 }
 
 // Once the run has said it's done, the process ends, whatever handles are still open (Gmail, timers).

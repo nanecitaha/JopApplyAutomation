@@ -266,9 +266,23 @@ const WD_ACCOUNT = `<!doctype html><meta charset=utf-8><title>Create Account</ti
   <div id=vf class=hidden data-automation-id="errorMessage">Verify your account before you sign in or request a verification email.</div>
   <p>Don't have an account? <button type=button data-automation-id="createAccountLink" onclick="show('up')">Create Account</button></p></div></main>
   <script>function show(w){up.classList.toggle('hidden',w!=='up');document.getElementById('in').classList.toggle('hidden',w!=='in')}setTimeout(()=>show('up'),1500)</script>`;
+// Like Workday, a new account's Sign In asks the site whether it's verified yet when Sign In is pressed, not when the
+// page was loaded: a link opened while the page is open counts at the next try.
+const CHECKED = (page) => page.replace("location.search.includes('unverified')", 'unverifiedNow()')
+  + `<script>function unverifiedNow(){const x=new XMLHttpRequest();x.open('GET','/verified',false);x.send();return x.responseText!=='yes'}</script>`;
+// Signed out later in the application (the session ran out): Workday's Sign In, which goes back to the same step.
+const SIGNED_OUT = (step) => CHECKED(WD_ACCOUNT.replace("setTimeout(()=>show('up'),1500)", "setTimeout(()=>show('in'),1500)").replaceAll("location.href='/step/0'", `location.href='/step/${step}'`));
+// The page after Create Account when the site emails a code. A person types it in and presses Verify: a test stands in
+// for them with GET /person-types-code?code=..., which this page picks up and types itself.
+const ENTER_CODE = `<!doctype html><meta charset=utf-8><title>Verify Your Email</title>${css}<main><h2>Verify your email</h2><p>We sent a verification code to your email address.</p>
+  <label for=vcode>Verification Code</label><input id=vcode type=text>
+  <button type=button id=vgo onclick="fetch('/enter-code',{method:'POST',body:JSON.stringify({code:vcode.value})}).then(r=>r.json()).then(j=>{if(j.ok)location.href='/wdaccount-code';else verr.classList.remove('hidden')})">Verify</button>
+  <div id=verr class=hidden role=alert>That code isn't right. Check the email and try again.</div></main>
+  <script>setInterval(()=>fetch('/typed-code').then(r=>r.json()).then(j=>{if(j.code&&!vcode.value){vcode.value=j.code;vgo.click()}}).catch(()=>{}),500)</script>`;
 
 export function startMock() {
-  const log = { steps: [], errors: [], submitted: 0, signins: [] };
+  // code: what the site "emails" for code verification. typed: a code the person typed into the open page (tests).
+  const log = { steps: [], errors: [], submitted: 0, signins: [], code: '246810', typed: null };
   const server = createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -276,6 +290,11 @@ export function startMock() {
       let body = '';
       req.on('data', (d) => { body += d; });
       req.on('end', () => {
+        if (url.pathname === '/enter-code') {
+          const ok = JSON.parse(body).code === log.code;
+          if (ok) log.verified = true;
+          return res.end(JSON.stringify({ ok }));
+        }
         if (url.pathname === '/submit') log.submitted++;
         else if (url.pathname === '/signin') log.signins.push(JSON.parse(body));
         else if (url.pathname === '/signup') (log.signups ||= []).push(JSON.parse(body));
@@ -295,10 +314,29 @@ export function startMock() {
       log.verified = true;
       return res.end('<p>Account verified</p>');
     }
-    if (url.pathname === '/wdaccount-email') return res.end(WD_ACCOUNT
-      .replace("then(()=>location.href='/step/0')", "then(()=>location.href='/check-test-email')")
-      .replace("location.search.includes('unverified')", String(!log.verified)));
+    if (url.pathname === '/wdaccount-email') return res.end(CHECKED(WD_ACCOUNT
+      .replace("then(()=>location.href='/step/0')", "then(()=>location.href='/check-test-email')")));
     if (url.pathname === '/check-test-email') return res.end('<p>Check your email to verify your account.</p>');
+    if (url.pathname === '/verified') return res.end(log.verified ? 'yes' : 'no');
+    // Verified with an emailed code: Create Account goes to the code page.
+    if (url.pathname === '/job-wdaccount-code') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/wdaccount-code">Apply Manually'));
+    if (url.pathname === '/wdaccount-code') return res.end(CHECKED(WD_ACCOUNT.replace("then(()=>location.href='/step/0')", "then(()=>location.href='/enter-code')")));
+    if (url.pathname === '/enter-code') return res.end(ENTER_CODE);
+    if (url.pathname === '/person-types-code') {
+      log.typed = url.searchParams.get('code');
+      return res.end('<p>Typed.</p>');
+    }
+    if (url.pathname === '/typed-code') {
+      res.setHeader('Content-Type', 'application/json');
+      const code = log.typed;
+      log.typed = null;
+      return res.end(JSON.stringify({ code }));
+    }
+    // The next time step 2 (My Experience) opens, the site has signed the run out: its Sign In page shows there, once.
+    if (url.pathname === '/expire-session-once') {
+      log.expireOnce = true;
+      return res.end('<p>The next visit to step 2 is signed out.</p>');
+    }
     if (url.pathname === '/closed') return res.end(CLOSED);
     // Workday's error page the first time a step loads, the real step after a refresh.
     if (url.pathname === '/oops-step') {
@@ -307,6 +345,11 @@ export function startMock() {
     }
     if (url.pathname === '/done') return res.end('<!doctype html><meta charset=utf-8><h2>Application Submitted</h2><p>Thank you for applying.</p>');
     const m = /^\/step\/(\d)$/.exec(url.pathname);
+    if (m && m[1] === '1' && log.expireOnce) {
+      log.expireOnce = false;
+      log.expired = (log.expired || 0) + 1;
+      return res.end(SIGNED_OUT(1));
+    }
     if (m) return res.end(stepPage(Number(m[1])));
     // The same application laid out like Buildertrend's ("Add a Job" with one empty box shown).
     if (url.pathname === '/job-b') return res.end(JOB.replace('href="/step/0">Apply Manually', 'href="/b/step/0">Apply Manually'));

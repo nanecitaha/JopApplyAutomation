@@ -12,6 +12,6 @@
   "location_placeholder": "{{LOCATION}}",
   "accounts": {
     "email": "",
-    "accept_terms": false
+    "accept_terms": true
   }
 }

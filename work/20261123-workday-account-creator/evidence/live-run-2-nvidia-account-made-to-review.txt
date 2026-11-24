@@ -1,0 +1,18 @@
+  Opening "Apply Manually"
+  Create Account/Sign In: filling
+  Signing in…
+  No account on nvidia.wd5.myworkdayjobs.com yet: creating one.
+  Opening "Create Account"
+  Clicked "Create Account": the page changed
+  Account: verified. Signed in after creating the account.
+  My Information: filling
+  My Information: Next
+  My Experience: filling
+  My Experience: Next
+  My Experience: filling
+  My Experience: Next
+  Voluntary Disclosures: filling
+  Voluntary Disclosures: Next
+  Review: filling
+ready: Filled every page; stopped at Review without submitting.
+The window stays open

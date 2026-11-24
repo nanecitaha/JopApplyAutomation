@@ -1,0 +1,6 @@
+Job-site accounts for the test person: ON (nothing saved, so the default)
+GET <server>/accounts/site?site=127.0.0.1 -> HTTP 404: <!doctype html> <html lang=en> <title>404 Not Found</title> <h1>Not Found</h1> <p>The requested URL was not found on the
+Run result: needs_human: Sign in to this site, then press Fill again.
+The panel was told: Sign in or create your account on this site in this tab. Smart Filler goes on by itself once you're in.
+Accounts made on the mock Workday site: 0
+REPRODUCED: with accounts on, the run gets no account from the server and asks the person to sign in by hand.

@@ -2058,8 +2058,9 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     const inForm = (s) => s.step.n || s.fields.some((f) => f.required);
     if (!state.step.n && !ctx.formWithoutApply && (pick(state.buttons, GUEST) || !inForm(state))) {
       let go = pick(state.buttons, GUEST) || pick(state.buttons, APPLY, /adventureButton/);
-      // Sites built in the browser (Workday) draw the page a few seconds after it loads: wait for it.
-      for (let wait = 0; !go && wait < 20; wait++) {
+      // Sites built in the browser (Workday) draw the page a few seconds after it loads: wait for it. Up to 45 seconds:
+      // Cotality's Create Account took longer than 15 in the filler's Chrome (live run, 2026-11-23).
+      for (let wait = 0; !go && wait < 60; wait++) {
         await sleep(750);
         state = await look(page);
         if (state.passwords.length || inForm(state)) break;
