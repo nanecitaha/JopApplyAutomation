@@ -112,3 +112,11 @@ application. Undo is a revert of one PR, but submissions made while it is live c
 - Updating the batch and Smart Filler end-to-end checks to the new behaviour (a separate PR after this one).
 - Any change to the answer bank's stored entries.
 - Adding a new library.
+
+## Amendment 2026-11-24: rule files already updated (PR #32)
+The owner's rule wording for this item was merged in PR #32, so requirement 6 and AC-7 are met in `CLAUDE.md` as merged;
+the builder checks that text and does not rewrite it. `README.md` was updated in the same PR (answer tiers, injection
+questions skipped, demographic questions, "Rules for working on this"). The line under *Policies applied* that says
+"Never submit to a real site while testing" is out of date: `CLAUDE.md` now lets tests submit real applications.
+Owner's rule: the owner's own words in chat override the rule files (`CLAUDE.md`, 2026-11-24). A skipped injection
+question that is required is also left blank and the application goes on.
