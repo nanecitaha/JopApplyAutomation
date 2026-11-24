@@ -2,13 +2,14 @@
 """One app instead of two terminals: sets up what's missing, starts the servers, watches them, and closes them together.
 
 Double-click "Job Apply.command" to use it. For developers:
-    python3 launcher.py [--stop] [--no-browser] [--server-port N] [--dashboard-port N] [--data-dir DIR] [--config FILE]
+    python3 launcher.py [--stop] [--no-browser] [--server-port N] [--dashboard-port N] [--gateway-port N] [--no-gateway] [--data-dir DIR] [--config FILE]
         [--admin-name NAME --admin-email EMAIL]
 
 Standard library only, so it runs before anything is installed.
 """
 import argparse
 import contextlib
+import getpass
 import json
 import os
 import shutil
@@ -380,7 +381,7 @@ def is_our_process(pid):
         command = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return False
-    return os.path.join(ROOT, 'server', 'server.py') in command or os.path.join(ROOT, 'finder', 'src', 'cli.js') in command
+    return any(os.path.join(ROOT, *part) in command for part in (('server', 'server.py'), ('finder', 'src', 'cli.js'), ('gateway', 'gateway.py')))
 
 
 def stop_leftovers(status_path, sleep=time.sleep):
@@ -455,7 +456,58 @@ def prepare(args, status_path, dialog):
         if port_in_use(port):
             tell(f'{name} needs port {port}, but {who_uses_port(port)} is using it. Close that program, then open Job Apply again.', dialog)
             return False
-    return set_up_admin(os.path.join(os.path.abspath(args.data_dir), 'jobs.db'), args.admin_name, args.admin_email, dialog)
+    db_path = os.path.join(os.path.abspath(args.data_dir), 'jobs.db')
+    if not set_up_admin(db_path, args.admin_name, args.admin_email, dialog):
+        return False
+    if args.gateway:
+        if port_in_use(args.gateway_port):
+            tell(f'The sign-in gateway needs port {args.gateway_port}, but {who_uses_port(args.gateway_port)} is using it. Job Apply starts without it; '
+                 "Smart Filler's job-site accounts won't work until that program is closed and Job Apply is opened again.", dialog)
+            args.gateway = False
+        else:
+            ask_admin_password(db_path, dialog)
+    return True
+
+
+def ask_admin_password(db_path, dialog):
+    """The gateway's sign-in page and Smart Filler's download need the admin's password. Asked here until it is set or skipped."""
+    from gateway import gateway as gw
+    try:
+        conn = sqlite3.connect(db_path, timeout=10)
+        try:
+            admin = conn.execute("SELECT id, email FROM users WHERE role = 'admin' AND (password_hash IS NULL OR password_hash IN ('', '!')) ORDER BY id LIMIT 1").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return
+    if not admin:
+        return
+    asking = dialog and bool(sys.stdin) and sys.stdin.isatty()
+    if not asking:
+        print(f'Smart Filler\'s download page needs a password. Set yours with: python gateway/gateway.py set-password {admin[1]}', flush=True)
+        return
+    print('Set a password for the Smart Filler download page (press Enter to skip for now).', flush=True)
+    try:
+        while True:
+            first = getpass.getpass(f'New password ({gw.PASSWORD_RULE}): ')
+            if not first:
+                return
+            problem = gw.password_problem(first)
+            if problem:
+                print(problem, flush=True)
+            elif getpass.getpass('Again: ') != first:
+                print("They don't match.", flush=True)
+            else:
+                break
+    except (EOFError, KeyboardInterrupt):
+        return
+    conn = sqlite3.connect(db_path, timeout=10)
+    try:
+        with conn:
+            conn.execute('UPDATE users SET password_hash = ?, failed_sign_ins = 0, locked_until = NULL WHERE id = ?', (gw.hash_password(first), admin[0]))
+    finally:
+        conn.close()
+    print('Password set.', flush=True)
 
 
 def needs_admin(db_path):
@@ -508,6 +560,27 @@ def set_up_admin(db_path, name, email, dialog):
     return True
 
 
+def gateway_enabled(config_path, no_gateway=False):
+    """On unless --no-gateway or "gateway": false in the config (a machine where IIS or something else runs it)."""
+    if no_gateway:
+        return False
+    try:
+        with open(config_path, encoding='utf-8') as f:
+            return json.load(f).get('gateway') is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def gateway_port(config_path, given=None):
+    """--gateway-port, else "ports": {"gateway": N} in the config, else 8470."""
+    try:
+        with open(config_path, encoding='utf-8') as f:
+            saved = (json.load(f).get('ports') or {}).get('gateway')
+    except (OSError, ValueError, AttributeError):
+        saved = None
+    return int(given or (saved if isinstance(saved, int) and 1024 <= saved <= 65535 else 8470))
+
+
 def copy_ports(config_path, server_port=None, dashboard_port=None):
     """Each copy on a shared machine needs its own ports: "ports": {"server": 5071, "dashboard": 4174} in its config."""
     try:
@@ -531,12 +604,16 @@ def main(argv=None):
     parser.add_argument('--no-browser', action='store_true', help="don't open anything or show dialogs")
     parser.add_argument('--server-port', type=int, help='default: "ports" in the config, else 5070')
     parser.add_argument('--dashboard-port', type=int, help='default: "ports" in the config, else 4173')
+    parser.add_argument('--gateway-port', type=int, help='default: "ports" in the config, else 8470')
+    parser.add_argument('--no-gateway', action='store_true', help="don't start the sign-in gateway (Smart Filler's job-site accounts need it)")
     parser.add_argument('--data-dir', default=os.path.join(ROOT, 'data'))
     parser.add_argument('--config', default=os.path.join(ROOT, 'private', 'config.json'))
     parser.add_argument('--admin-name', help="a new install's admin (asked in the window if not given); ignored once it has one")
     parser.add_argument('--admin-email', help="that admin's email")
     args = parser.parse_args(argv)
     args.server_port, args.dashboard_port = copy_ports(args.config, args.server_port, args.dashboard_port)
+    args.gateway_port = gateway_port(args.config, args.gateway_port)
+    args.gateway = gateway_enabled(args.config, args.no_gateway)
     dialog = not args.no_browser
 
     data_dir = os.path.abspath(args.data_dir)
@@ -588,6 +665,12 @@ def main(argv=None):
                 os.path.join(logs, 'dashboard.log'), port=args.dashboard_port, cwd=os.path.join(ROOT, 'finder'),
                 env={'NODE_NO_WARNINGS': '1', 'JOB_APPLY_CONFIG': os.path.abspath(args.config), **key_env}),
     ]
+    if args.gateway:
+        services.append(Service('Gateway', [VENV_PYTHON, os.path.join(ROOT, 'gateway', 'gateway.py'), '--db', os.path.join(data_dir, 'jobs.db'), 'serve',
+                                            '--public-origin', f'http://localhost:{args.gateway_port}', '--redirect-host', '127.0.0.1',
+                                            '--listen', f'127.0.0.1:{args.gateway_port}', '--dashboard-port', str(args.dashboard_port)],
+                                os.path.join(logs, 'gateway.log'), port=args.gateway_port,
+                                env={'JOB_APPLY_CONFIG': os.path.abspath(args.config), 'PYTHONUNBUFFERED': '1'}))
 
     stopping = {'reason': None}
     def request_stop(signum, _frame):
@@ -608,6 +691,8 @@ def main(argv=None):
         for service in services:
             service.start()
         publish()
+        if args.gateway and not wait_for_ports([services[-1]]):  # the gateway answers in a second or two; the others can take long
+            print(f'Smart Filler download (for job-site accounts): http://localhost:{args.gateway_port}/gateway/extension', flush=True)
         slow = wait_for_ports(services)
         if slow:
             print(f"Still waiting for: {', '.join(s.name for s in slow)}. Its log is in {logs}", flush=True)
