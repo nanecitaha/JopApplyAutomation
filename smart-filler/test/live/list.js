@@ -10,7 +10,7 @@ if (!existsSync(dbPath)) {
   console.log(`No accounts.db in ${dir} yet. Nothing has been made or submitted.`);
   process.exit(0);
 }
-const db = await openDb(dbPath, 'live-test');
+const db = await openDb(dbPath);
 console.log('Accounts (test email only):');
 for (const a of listAll(db)) {
   console.log(`  ${a.company || '-'} | ${a.site || a.site_key} | ${a.email} | made ${a.created_at} | ${a.status}`);

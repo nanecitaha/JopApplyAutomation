@@ -102,7 +102,7 @@ test('ac9_list_output_never_shows_a_password', async () => {
   const { openDb, saveAccount } = await import('../../accounts/src/store.js');
   const dir = mkdtempSync(join(tmpdir(), 'jobapply-live-pw-'));
   const SENTINEL = 'PW-SENTINEL-7f3a9c21';
-  const db = await openDb(join(dir, 'accounts.db'), 'live-test');
+  const db = await openDb(join(dir, 'accounts.db'));
   saveAccount(db, {
     siteKey: 'example.myworkdayjobs.com', site: 'Workday', company: 'Example', email: 'test@example.invalid',
     password: SENTINEL, status: 'active',
