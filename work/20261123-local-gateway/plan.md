@@ -59,10 +59,14 @@ exact-`localhost` http exception the owner approved.
 `--no-gateway` (or `"gateway": false`) turns it off; reverting the PR removes it. The VPS uses an https address and is unaffected.
 
 ## Divergences
-None yet.
+- `copy_ports` still returns two ports (existing tests expect that); the gateway port comes from a new `gateway_port()`.
+- `wait_for_ports` gained a `watch` callback so services that die during the startup wait are restarted (found by AC-2).
+- Built before 20261123-workday-account-creator merged; the run.js change is one line.
+- Size: 10 files, ~886 lines added incl. ~700 lines of tests (budget ~210 non-test).
 
 ## Progress
 - 2026-11-23 Plan committed
 - 2026-11-23 Tests committed (0845915); gateway, launcher, run.js, docs done; acceptance tests pass. Linked copy detected in run.js by base ending in /ext. copy_ports kept 2-tuple (existing tests); new gateway_port().
 - 2026-11-23 Verify round 1: FAIL (AC-2: launcher only watched services after waiting for all ports). Fixed: wait_for_ports now watches/restarts while waiting.
 - 2026-11-23 Verify round 2: PASS
+- 2026-11-23 Simplifier pass done; closed out.
