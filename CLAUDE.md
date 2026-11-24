@@ -29,7 +29,7 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
 - `private/` and `data/` hold the owner's personal files, database and logs. They are never committed.
 
 ## Conventions (the owner's rules from README.md)
-- **Never submit to a real site while testing.** Real submissions only happen when the owner starts a batch. Test with mock forms on localhost (`filler/test-harness/e2e-batch.js`), saved real pages (`smart-filler/test/fixtures/`), or `filler/test-harness/run.js` with the fake `test-bank.json`, which never submits.
+- **Never submit while testing.** Real submissions only happen when the owner starts a batch. Tests run against real sites and real applications, filling pages and stopping at Review (never pressing Submit), plus one fast mock test per item (`filler/test-harness/e2e-batch.js`, saved pages in `smart-filler/test/fixtures/`, or `filler/test-harness/run.js` with the fake `test-bank.json`). Owner's change, 2026-11-23.
 - Never read, copy or commit anything from `private/` or `data/`. Never invent the owner's answers. Never delete answer bank entries unless asked.
 - **Don't change the AI safety checks or the Auto Submit rules without asking the owner.** A spec that touches them must flag it as a concern. Don't change the resume tailor without discussing it either.
 - Fix the filler's generic engine first. Add site-specific code only when that's impossible.
