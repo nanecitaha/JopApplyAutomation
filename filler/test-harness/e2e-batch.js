@@ -169,19 +169,23 @@ const db = () => {
 function seed() {
   const d = db();
   d.exec(fs.readFileSync(path.join(ROOT, 'db/schema.sql'), 'utf8'));
+  // The approved test person the server seeded (server/e2e_server.py): every per-person row below is theirs.
+  const uid = d.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
   const add = (route, n) => {
     const url = SITE + route;
     const ats = /^\/(lever|ashby)/.exec(route)?.[1] ?? 'greenhouse';
+    d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen) VALUES (?, ?, ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x')`).run(url, ats, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`);
     // queue_position: the batch takes them in the order listed below.
-    d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, queue_position) VALUES (?, ?, ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x', ?)`).run(url, ats, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`, n);
+    d.prepare(`INSERT INTO user_jobs (user_id, url, status, queue_position, added_at, updated_at) VALUES (?, ?, 'New', ?, 'x', 'x')`).run(uid, url, n);
     d.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, 'We need C#, .NET and Azure.');
   };
   ['/manual', '/auto', '/captcha', '/ssn', '/unknown', '/rejected', '/silent', '/closed', '/citizen', '/blank', '/custom', '/frozen', '/lever', '/ashby', '/lever-closed', '/ashby-closed'].forEach((r, i) => add(r, i + 1));
   // Must never be offered.
   d.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES ('http://localhost:1/nonus', 'greenhouse', 'x', 'Software Engineer', 'non_us', 'http://localhost:1/nonus', '2020', 'x')`).run();
+  d.prepare(`INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, 'http://localhost:1/nonus', 'New', 'x', 'x')`).run(uid);
   d.prepare(`INSERT INTO job_details (url, description) VALUES ('http://localhost:1/nonus', 'x')`).run();
-  const entry = (id, q, aliases, answer) => d.prepare('INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?)')
-    .run(id, q, answer, JSON.stringify({ id, q, aliases, notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 }), 'x');
+  const entry = (id, q, aliases, answer) => d.prepare('INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(uid, id, q, answer, JSON.stringify({ id, q, aliases, notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 }), 'x');
   entry('first_name', 'First name', ['first name'], 'Testy');
   entry('email', 'Email', ['email'], 'testy@example.com');
   entry('full_name', 'Full name', ['full name', 'name'], 'Testy McTest');
@@ -189,14 +193,15 @@ function seed() {
   entry('edu', 'Start date month', ['start date month'], 'January');
   entry('follow', 'Follow up question', ['follow up question'], 'Okay');
   entry('month', 'Preferred shift', ['preferred shift'], 'Night'); // an answer the dropdown can't take: a failed fill
-  d.prepare("INSERT INTO settings (key, value) VALUES ('skip_citizen_required', 'true')").run();
-  d.prepare("INSERT INTO settings (key, value) VALUES ('standard_answers', ?)").run(JSON.stringify('In-office work: I agree to in-office policies.'));
+  d.prepare("INSERT INTO settings (user_id, key, value) VALUES (?, 'skip_citizen_required', 'true')").run(uid);
+  d.prepare("INSERT INTO settings (user_id, key, value) VALUES (?, 'standard_answers', ?)").run(uid, JSON.stringify('In-office work: I agree to in-office policies.'));
   entry('sponsorship', 'Require sponsorship?', ['will you now or in the future require sponsorship'], 'No');
   d.close();
 }
 const setTitles = () => {
   const d = db();
-  d.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('title_include', ?)").run(JSON.stringify(['software engineer']));
+  const uid = d.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
+  d.prepare("INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'title_include', ?)").run(uid, JSON.stringify(['software engineer']));
   d.close();
 };
 
@@ -282,7 +287,8 @@ const setTitles = () => {
     check(/run the scraper/.test(end), 'an empty queue tells you to scrape', end);
 
     const d = db();
-    const statusOf = route => d.prepare('SELECT status, closed_at FROM jobs WHERE url = ?').get(SITE + route);
+    const uid = d.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
+    const statusOf = route => ({ ...d.prepare('SELECT status FROM user_jobs WHERE user_id = ? AND url = ?').get(uid, SITE + route), ...d.prepare('SELECT closed_at FROM jobs WHERE url = ?').get(SITE + route) });
     const reasonOf = route => (d.prepare('SELECT reason FROM applications WHERE job_url = ?').get(SITE + route) || {}).reason || '';
     check(statusOf('/manual').status === 'Applied', '/manual is Applied');
     check(statusOf('/auto').status === 'Applied', 'auto job submitted and Applied', JSON.stringify(statusOf('/auto')) + reasonOf('/auto'));

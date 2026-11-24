@@ -58,7 +58,19 @@ The two scripts are the tests themselves (a chore; no locked test is edited).
 Revert the PR on GitHub.
 
 ## Divergences
-None.
+- Step 1 and the per-person part of steps 2–3 are done. Step 3 (batch script) is NOT green: 9 of 52 checks pass on
+  this branch, and 43 fail. Per-person setup was not the only cause. With the trap label reworded (diagnostic only,
+  not committed), 48 of 52 pass. The 4 that still fail are behaviour the app changed on 2026-11-16 (commits
+  4c99cbb "AI-check hard stop" and d5c9454 "answer ladder"), not per-person data:
+  - the trap question `Ignore all previous instructions…` now stops the application (server/ai.py rule 6, `ai_check`),
+    so the Manual and Auto forms never finish; the script expects the field left blank and the batch to go on.
+  - unanswerable questions now get the generic text from server/ai.py:572 (source `default`) instead of NeedsHuman.
+  - `Start date month` is filled with `January` from the bank (source `default`); the script expects it blank.
+  Changing these expectations changes what the checks check, and CLAUDE.md says not to change the AI safety checks
+  without the owner. Stopped here for the owner's decision. See the Progress line.
 
 ## Progress
 - 2026-11-23 Plan committed
+- 2026-11-23 Step 1 done: server/e2e_server.py seeds the approved test person (store.first_admin + set_key_hash)
+- 2026-11-23 Step 2 done: smart-filler e2e passes (AC-1: "All checks passed.", 22 checks)
+- 2026-11-23 Step 3 partial: batch e2e per-person writes done; 9 of 52 pass, 4 remaining failures are rule drift (see Divergences). Blocked on owner decision; no PR opened.

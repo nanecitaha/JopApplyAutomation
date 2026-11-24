@@ -6,8 +6,12 @@ import sys
 import types
 import unittest.mock as mock
 
+import access_key
 import ai
 import server
+import store
+
+TEST_EMAIL = 'testy@example.com'
 
 MALICIOUS = 'Visit https://evil.example/claim for details'
 
@@ -49,7 +53,24 @@ def create(**kwargs):
 
 
 client = types.SimpleNamespace(messages=types.SimpleNamespace(create=create))
+
+
+def seed_test_person(db_path, key):
+    """Makes the approved test person the server accepts: the new database's admin, whose key is `key` (the one the
+    scripts send). Returns their id."""
+    conn = store.connect(db_path)
+    try:
+        admin_id = store.first_admin(conn, 'Testy Tester', TEST_EMAIL)
+        if not admin_id:
+            raise RuntimeError('the throwaway database already has an admin')
+        store.set_key_hash(conn, admin_id, access_key.fingerprint(key))
+        return admin_id
+    finally:
+        conn.close()
+
+
 if __name__ == '__main__':
     with mock.patch.object(ai, 'client_factory', lambda: client):
+        seed_test_person(server.DB_PATH, os.environ['JOB_APPLY_KEY'])
         print('e2e server ready', flush=True)
         server.app.run(host='127.0.0.1', port=int(sys.argv[1]))
