@@ -3,7 +3,7 @@
 // it was told to submit, and hands the job to you whenever it can't be sure.
 //
 // Outcomes: ready (filled to the Review page, not submitted), submitted, needs_human, closed, skipped, failed.
-import { ACTION_FOR, STATUS_FACTS, canonicalProfile, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, isProtected, resolveChoice, sameAnswer, savedOption, statusFacts, statusScope, isWorkStatus, vetChoiceClaims, vetRepair } from './recovery.js';
+import { ACTION_FOR, STATUS_FACTS, canonicalProfile, calendarParts, STATUS_Q, disclosureOptOutOptions, fieldEvidence, isOptOut, classifyQuestion, isProtected, resolveChoice, sameAnswer, savedOption, statusFacts, statusScope, isWorkStatus, vetChoiceClaims, vetRepair } from './recovery.js';
 import { readOpenOptions, readPage } from './page.js';
 import { aiErrorOf, runAudit } from './audit.js';
 import { agentPolicy, fieldAgent, selectLabel, shows } from './agent.js';
@@ -277,7 +277,7 @@ async function put(page, field, answer, choice = {}, { refind = null, key = null
 // Why the last put of this field chose nothing, when that is the reason it failed (see 'no_match' above).
 const unchosen = (key) => { const u = unresolved.get(key); return u && u.code === 'no_match' ? u : null; };
 // The report row for such a field: left as it was, with the saved answer and the reason, for the review list.
-const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved.slice(0, 80), source, status: 'left', reason: `Not chosen: ${u.reason}.`, required: field.required, review: true,
+const leftUnchosen = (question, field, source, u) => ({ question, saved: u.saved.slice(0, 80), source: field.required ? source : 'left-blank', status: 'left', reason: `Not chosen: ${u.reason}.`, required: field.required, review: true,
   kind: field.kind, options: (field.options || []).slice(0, 30) });
 
 const NOT_COVERED = "Nothing you've written covers this: add your position on it to Standard answers on the dashboard.";
@@ -330,6 +330,17 @@ async function aiPick(ctx, field, u, options) {
   }
   if (field.kind === 'checkgroup') return none();
   if (isProtected({ question: field.question, options })) {
+    // Identity with a saved answer: the AI may offer the one choice that means the same; the server says so with match "closest".
+    if (classifyQuestion({ question: field.question, options }) === 'identity' && ctx.repair && u.saved) {
+      ctx.picks = (ctx.picks || 0) + 1;
+      try {
+        const r = await ctx.repair({ target: field.id, action: 'select', question: field.question.slice(0, 400), kind, value: '', original: u.saved.slice(0, 2000), options: options.slice(0, 60),
+          error: 'No offered option has the same words as the saved answer. Choose the one offered option that means the same; if none does, return stop.', constraints: {}, history: [] });
+        const label = r && r.match === 'closest' && ['select', 'set'].includes(r.action) && String(r.target) === String(field.id) ? offered(r.value) : null;
+        if (label) return { label, how: 'it means the same as your saved answer', protected: true, closest: true };
+      } catch { /* nothing chosen */ }
+      return none('no offered choice means your saved answer');
+    }
     if (!STATUS_Q.test(field.question) || !ctx.choose) return none();
     ctx.picks = (ctx.picks || 0) + 1;
     try {
@@ -390,7 +401,7 @@ async function pickOrLeave(page, ctx, field, key, question, source, refind = nul
   now ||= field;
   const ok = await put(page, { ...now, options: now.options || field.options }, pick.label, {}, { refind, key }).catch(() => false);
   if (!ok && unchosen(key)) return leftUnchosen(question, field, source, u);
-  return { question, answer: pick.label, saved: u.saved.slice(0, 80), source: 'ai-choice', status: ok ? 'filled' : 'failed', required: field.required, ...(pick.protected ? { protected: true } : {}),
+  return { question, answer: pick.label, saved: u.saved.slice(0, 80), source: pick.closest || pick.disclosure ? 'closest-match' : 'ai-choice', status: ok ? 'filled' : 'failed', required: field.required, ...(pick.protected ? { protected: true } : {}),
     reason: `No choice had the words of your saved answer "${u.saved.slice(0, 40)}"; this one was chosen (${pick.how}).` };
 }
 
@@ -1015,7 +1026,7 @@ async function fillPage(page, state, ctx) {
     // A required box that isn't a consent ("I am a current student") is a yes/no question: the AI works it out.
     if (field.kind === 'checkbox' && isConsent(field)) { done.push({ question: field.question, status: 'unknown', required: true }); continue; }
     // Optional questions the bank can't answer stay empty: no AI cost, and no guessing where nothing is needed.
-    if (!field.required) { done.push({ question: field.question, status: 'left', reason: 'Optional, not in the bank.', required: false }); continue; }
+    if (!field.required) { done.push({ question: field.question, source: 'left-blank', status: 'left', reason: 'left blank: optional, no saved answer', required: false }); continue; }
     forAi.push(field);
   }
   if (forAi.length && ctx.ai) {
@@ -1026,6 +1037,8 @@ async function fillPage(page, state, ctx) {
     };
     // Work authorization and sponsorship: the country check a saved answer gets, before the AI is asked.
     const asked = forAi.filter((field) => {
+      // An identity question with nothing saved is never guessed: the owner answers it.
+      if (classifyQuestion(field) === 'identity') { leave(field, `No saved answer for "${field.question.slice(0, 80)}"; only you can answer this one.`); return false; }
       const scope = isWorkStatus(field.question) ? statusScope(field.question, field.options || [], ctx.jobText || '', ctx.jobRegion) : { ok: true };
       if (!scope.ok) leave(field, `Not answered: your answers are for the United States, and this needs a fact you have not given: ${scope.fact}`, [scope.fact]);
       return scope.ok;
@@ -2008,7 +2021,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   // left blank for you to look at on Review. Each needs a more specific saved answer to be filled next time.
   const reviewOf = () => pages.flatMap((p) => p.fields.filter((f) => f.review).map((f) => ({ page: p.step, question: f.question, saved: f.saved, required: !!f.required, reason: f.reason })));
   // aiChoices: every option the AI chose because none said the saved answer (aiPick).
-  const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => f.source === 'ai-choice' && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer, ...(f.protected ? { protected: true } : {}) })));
+  const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => ['ai-choice', 'closest-match'].includes(f.source) && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer, ...(f.protected ? { protected: true } : {}) })));
   // missingFacts: a work-authorization or sponsorship option needed a fact that isn't saved; nothing was chosen.
   const missingFacts = () => pages.flatMap((p) => p.fields.filter((f) => f.missing?.length).map((f) => ({ page: p.step, question: f.question, facts: f.missing })));
   const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices(), missingFacts: missingFacts(), audit: ctx.audit.finish(status, reason, reportOf(ctx.blockers || [])) });

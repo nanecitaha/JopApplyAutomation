@@ -2,7 +2,7 @@
 id: 20261123-looser-ai-answers
 title: The AI may answer more questions, and picks the closest match for identity questions
 type: feature
-status: ready
+status: done
 originator: owner
 created: 2026-11-23
 ---
