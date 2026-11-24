@@ -236,6 +236,10 @@
     const isYes = /^(yes|y|true)$/.test(a);
     const isNo = /^(no|n|false)$/.test(a);
     const hintN = (hints || []).map(normalize).filter(Boolean);
+    // Two or more options on the saved answer's side ("Yes, no restriction." / "Yes, but I will need sponsorship"):
+    // each adds something you never saved, so only a bare "Yes" (or "No") among them is chosen, else none (or a hint's).
+    const side = t => isYes ? YES_RE.test(t) && !NO_RE.test(t) : isNo && NO_RE.test(t);
+    const crowded = options.filter(o => side(normalize(o))).length > 1;
     let bi = -1, bs = 0;
     options.forEach((o, i) => {
       const t = normalize(o);
@@ -245,6 +249,7 @@
       const name = normalize(String(o).replace(/\s*\(?\+\d{1,4}\)?\s*$/, ''));
       let s = 0;
       if (t === a || (name && name !== t && name === a)) s = 1;
+      else if (crowded && side(t) && !/^(yes|y|true|no|n|false)$/.test(t)) s = hintN.some(h => t.includes(h)) ? 0.85 : 0;
       else if (isYes && YES_RE.test(t) && !NO_RE.test(t)) s = 0.95;
       else if (isNo && NO_RE.test(t)) s = 0.95;
       else if (t.startsWith(a + ' ') || a.startsWith(t + ' ')) s = 0.9;

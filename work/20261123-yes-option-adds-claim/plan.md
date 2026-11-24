@@ -105,3 +105,5 @@ None yet.
 The builder adds one line after each step, so a fresh session can pick up exactly here.
 The watchdog also reads it.
 - 2026-11-23 16:20 Plan committed
+- 2026-11-23 16:35 Failing tests committed (cf80728): 23 acceptance tests (18 failing before the fix), 26 new match checks, real Greenhouse option lists in `smart-filler/test/fixtures/greenhouse-yes-options.json`. Fix mode on.
+- 2026-11-23 16:45 Fix in `bestOption` (`filler/lib/match.js`, +5 lines): acceptance file 23/23 pass, `All 105 checks passed.`
