@@ -1060,7 +1060,7 @@ async function fillPage(page, state, ctx) {
       if (!claims.ok) { leave(field, `Not answered: ${claims.why}.`, claims.missing || []); continue; }
       const ok = await put(page, field, a.answer).catch(() => false);
       const none = ok ? null : unchosen(`${field.kind}|${field.question}`);
-      done.push(none ? leftUnchosen(field.question, field, 'ai', none) : { question: field.question, answer: a.answer, source: a.source || 'ai', status: ok ? 'filled' : 'failed', required: field.required, ...(a.basis ? { basis: a.basis } : {}) });
+      done.push(none ? leftUnchosen(field.question, field, 'ai', none) : { question: field.question, answer: a.answer, source: a.source || 'ai-guess', status: ok ? 'filled' : 'failed', required: field.required, ...(a.basis ? { basis: a.basis } : {}) });
     }
   } else {
     for (const field of forAi) done.push({ question: field.question, status: 'unknown', reason: ctx.ai ? '' : 'The AI is off.', required: field.required });
@@ -1645,6 +1645,10 @@ async function recoverFields(page, state, ctx, filled) {
       value, original: String(original).slice(0, 2000),
       options: (field.options || []).slice(0, 60), ...evidence,
       history: rejected };
+    // A work-status question with no saved answer of its own: the saved facts about work status, for the AI to reason from.
+    const related = !original && isWorkStatus(field.question)
+      ? STATUS_FACTS.map((f) => { const a = Object.values(ctx.bank || {}).find((e) => e.id === f.bankId)?.answer; return a ? `${f.question} Saved answer: ${a}` : ''; }).filter(Boolean) : [];
+    if (related.length) packet.related = related;
     try {
       ctx.log(`Repairing: ${field.question.slice(0, 60)}`);
       const action = await ctx.repair(packet);
@@ -1656,7 +1660,7 @@ async function recoverFields(page, state, ctx, filled) {
       // The same other answers the normal fill had for this question (a failed fill remembers its own; else the bank's).
       const known = now ? await identityOf(now) : {};
       const choice = known.key ? known.choice : saved && !saved.skip ? { hints: saved.hints, alternates: saved.alternates, listed: saved.listed, fallback: saved.fallback } : {};
-      const verdict = vetRepair(action, now, { target: field.id, original, guard, choice });
+      const verdict = vetRepair(action, now, { target: field.id, original, guard, choice, related });
       // What the AI sent is kept only once it passed the checks (then it is a page option or the saved answer,
       // reshaped). A refused reply leaves its action kind and the reason, never its content.
       const attempt = { action: ['fill', 'select', 'check', 'set', 'stop'].includes(action?.action) ? action.action : 'other' };

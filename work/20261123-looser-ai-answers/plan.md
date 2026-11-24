@@ -72,6 +72,7 @@ Revert the PR on GitHub; no data or schema changes.
 ## Divergences
 Spec's Real-world check mentions a saved real FedEx page; a local mock is used instead (owner, 2026-11-23, first said no real URLs; later asked for real-site checks, which are pending: no job named).
 Simplifier step skipped to save the owner's usage budget. Generic AI answers keep source 'ai' (an existing test needs it); 'ai-guess' is used on the no-saved-answer path.
+- 2026-11-23 Owner said "yes" in chat to: (1) renaming source labels (built-in default answer = 'default', real AI answer = 'ai-guess') and changing the locked AC-5/AC-9 and engine tests; (2) a new rule: legal-status questions (work authorization, sponsorship) WITH related saved facts may be answered by the AI reasoning from those facts (source 'ai-reasoned'); with no related facts they still stop; never IDs, money, age, bank, consent. Identity with nothing similar saved: stop (required) or blank (optional). Everything else: AI guess. (3) The CLAUDE.md testing-rule edit moved out of this PR. Code: server/ai.py repair_field, smart-filler recovery.js vetRepair and engine.js, copied byte-identically to filler/workday/engine/. Bot/AI check, Auto Submit and resume tailor untouched.
 
 ## Progress
 - 2026-11-23 Plan committed
@@ -81,3 +82,4 @@ Simplifier step skipped to save the owner's usage budget. Generic AI answers kee
 - 2026-11-23 BLOCKER: live check on a real Workday job (Review, no submit) not done: owner has not named a job; no data/ or private/ files opened. Run on the owner's next batch.
 - 2026-11-23 Verify round 2: PASS
 - 2026-11-23 Review fixes: round 1 (finding 1 fixed: age, bank, routing, DOB, licence, work permit, immigration now strict on server and filler; findings 2-5 and nits left for the owner, see PR comment)
+- 2026-11-23 Review fixes: round 2 (labels renamed, work-status reasoning rule, new server tests, CLAUDE.md edit reverted)
