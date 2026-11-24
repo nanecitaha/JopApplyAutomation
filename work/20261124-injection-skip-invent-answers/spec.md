@@ -28,8 +28,10 @@ The project rule that forbids inventing answers is rewritten to match.
    recorded as skipped with a reason, and the application continues. It is no longer a stop.
 2. The three copies of the AI-check word list (server, extension, Smart Filler) stay identical; a test keeps them so.
 3. For a question the bank cannot answer, the AI may invent an answer only if the question is not on the restricted
-   list. Restricted, never invented, always NeedsHuman: veteran or any legal status, mother's maiden name, SSN, date of
-   birth, criminal history, dates of employment, degrees and school names.
+   list. Restricted, never invented: veteran or any legal status, mother's maiden name, SSN, date of birth, criminal
+   history, dates of employment, degrees and school names. For a restricted question, the filler answers only with one
+   of your saved answers that matches one of the options offered; if none matches, the question goes to NeedsHuman.
+   This applies to the EEO fallback too: a built-in "No" that is not a saved answer does not count.
 4. Every invented answer is logged with source `ai` and waits for the owner's review, as AI answers do today.
    It is never saved to the bank without approval.
 5. A start-date question is answered with the 4th Monday strictly after the application date. The application date
@@ -57,7 +59,8 @@ behaviour. No schema change.
 - AC-3: When a question has no bank answer and no legal or identity risk (for example "How did you hear about us?"),
   then the AI's answer is filled and logged as source `ai` with review pending.
 - AC-4: When a question has no bank answer and is one of: veteran or legal status, mother's maiden name, SSN, date of
-  birth, criminal history, dates of employment, degrees; then nothing is invented: the question becomes NeedsHuman.
+  birth, criminal history, dates of employment, degrees; then nothing is invented. If one of your saved answers matches
+  an offered option, that saved answer is used; otherwise the question becomes NeedsHuman.
 - AC-5: When the application date is Monday 23 Nov 2026, then the start-date answer is 21 Dec 2026. When the application
   date is Wednesday 25 Nov 2026, then the answer is also 21 Dec 2026. When the application date is Monday 30 Nov 2026,
   then the answer is 28 Dec 2026.
