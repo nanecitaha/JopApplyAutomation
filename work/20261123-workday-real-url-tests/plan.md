@@ -111,3 +111,4 @@ None yet.
 - 2026-11-24 Builder started. Branch `work/20261123-workday-real-url-tests` created from `origin/main`
   (the branch did not exist on the remote before this session).
 - 2026-11-24 Plan written and committed. Gate: risk high, waiting for the owner's approval before any code or live run.
+- 2026-11-24 00:01 Owner approved plan.md in chat. Postings list and test email are still open; live checks wait for them.
