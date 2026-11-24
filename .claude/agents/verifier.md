@@ -22,6 +22,7 @@ tests you ran yourself in this check and saw pass.
 
 ## Steps
 1. Run the build, test and lint commands from `CLAUDE.md`, and record each one's summary line.
+   - **Workday:** if the change touches Workday behaviour (see `CLAUDE.md` *Commands*), also run `cd smart-filler && npm run test:workday-live` and cite its tests. If it can't run (server down, posting closed, CAPTCHA), mark those criteria UNVERIFIED with the reason, never PASS. Never pass `--submit`.
 2. For each acceptance criterion, find the evidence and run it yourself.
    - **A test:** cite the exact id that `TEST_ONE_CMD` in `.claude/hooks/kit.conf` accepts, for example `tests/acceptance/test_x.py::test_ac1_name`.
    - **UI:** take a screenshot with an available browser or screenshot tool, save it as `work/<id>/evidence/<ac>.png`, and compare it with the mock or the spec.

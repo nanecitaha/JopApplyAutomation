@@ -22,6 +22,12 @@ areas:
   - smart-filler/test/acceptance-20261123-local-gateway.test.js
   - smart-filler/test/acceptance-20261123-looser-ai-answers.test.js
   - smart-filler/test/acceptance-20261123-yes-option-adds-claim.test.js
+  - server/test_*.py (Workday cases only)
+  - finder/test/ (Workday cases only)
+  - accounts/test/ (Workday cases only)
+  - .claude/agents/verifier.md
+  - .claude/agents/test-writer.md
+  - .claude/skills/build-item/SKILL.md
   - CLAUDE.md
   - README.md
 ---
@@ -288,3 +294,37 @@ E. **Other specs that rely on the mock or the saved pages:**
    amendment before it is built. The extension's own mock forms (`filler/test-harness/`) are not Workday and stay.
 F. **The builder's open question about the database is answered.** The ledger and accounts use Job Apply's real
    database, where the admin exists, so the "No admin yet" blocker in the plan's *Progress* goes away.
+
+## Amendment 2026-11-24 (3): delete every fake Workday test; real tests only (owner, chat)
+The owner's words: "I want to get rid of all mock/fake tests. Let's say you change something on workday such as how
+filler detects or talks to ai. delete any workday related test cases run this change against non real fake/mock tests."
+**This section wins over R10, AC-11 and Amendment (2)'s R10.**
+
+- **R10 (replaced): delete, don't move.** Every test case that checks Workday behaviour with anything fake is deleted:
+  the mock Workday site, saved Workday pages, a fake AI, or a made-up Workday page or form. This covers Workday filling,
+  field detection, talking to the AI, accounts and sign-in, and the extension's hand-off to Smart Filler. In a file that
+  also tests other things (for example `server/test_server.py` or `finder/test/*`), only the Workday cases go. The other
+  cases stay. Files left with no test are deleted. The mock site, `npm run e2e`'s Workday part and the five saved
+  Workday pages are deleted. Their checks are **not** moved to the live suite.
+- **The only Workday tests are live tests:** real postings from `postings.json`, your real account, the **real AI**
+  through the running server, stopping at Review (Amendment 2, R6 and R7).
+- **Who runs them:** for any change that touches Workday behaviour, the builder runs `npm run test:workday-live` before
+  asking the verifier, and the verifier runs it again and cites its tests. If it can't run (server down, posting
+  closed, CAPTCHA), the criterion is UNVERIFIED, never PASS. The test-writer writes a Workday criterion's tests only
+  in `smart-filler/test/live/`, using the real AI.
+- **The list of deleted cases goes in the build PR**, file by file with each test's name, so you can see what went.
+- AC-11 (replaced): no test outside `smart-filler/test/live/` exercises Workday behaviour with a mock site, saved page,
+  fake AI or made-up Workday page. `smart-filler/mock/`, the five saved Workday pages and `npm run e2e`'s Workday part are
+  gone. The build PR lists every deleted test case.
+- AC-14 (new): `CLAUDE.md` *Commands*, `.claude/agents/verifier.md`, `.claude/agents/test-writer.md` and
+  `.claude/skills/build-item/SKILL.md` say to run `npm run test:workday-live` for any Workday change.
+
+### Flagged concerns
+G. **Workday checks are lost, not moved.** About 30 test files on main mention Workday. Cases for errors a real site can't
+   be made to show on demand (a rejected code, a sign-in error, a CAPTCHA, a broken page) will no longer be tested at all.
+H. **Every Workday test run uses the real AI** and counts against your spending limit.
+I. **The rule "Never delete, skip or loosen a test"** is overridden for these Workday cases by your words above.
+   The locked acceptance tests of finished items that test Workday are deleted too.
+J. **Other specs.** `20261123-e2e-checks-stale` now only needs to fix the extension's batch check
+   (`filler/test-harness/e2e-batch.js`); its Smart Filler half goes away. `20261124-injection-skip-invent-answers` and
+   `20261123-posting-text-reads-as-submitted` must check their Workday behaviour with the live command.

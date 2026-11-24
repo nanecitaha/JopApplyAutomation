@@ -8,7 +8,8 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
 - Tests. Healthy output is shown after each command.
   - `cd finder && npm test`: `ℹ pass 152 ℹ fail 0`
   - `cd accounts && npm test`: `ℹ pass 35 ℹ fail 0` (slow, about 2.5 minutes, because it uses a real browser)
-  - `cd smart-filler && npm test`: `ℹ fail 0` (slow: each test opens a real browser and takes about 20–55 seconds)
+  - `cd smart-filler && npm test`: `ℹ fail 0` (slow: each test opens a real browser and takes about 20–55 seconds). It has no Workday tests.
+  - **Workday: `cd smart-filler && npm run test:workday-live`** (owner's rule, 2026-11-24). Run it for any change that touches Workday behaviour (`smart-filler/`, `filler/workday/`, Workday parts of `accounts/`, or the server's answer and AI code that Workday runs use). It fills real postings with the owner's real account and the real AI, and stops at Review. Healthy: `ℹ fail 0`. It needs the Job Apply server running. Never pass `--submit`. There are no mock or fake Workday tests: don't write any.
   - `node filler/test-harness/match-tests.js`: `All 79 checks passed.`
   - `python3 -m unittest test_launcher`: `Ran 21 tests … OK`
   - `python3 -m unittest gateway.test_gateway`: `Ran 56 tests … OK`
