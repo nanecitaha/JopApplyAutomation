@@ -107,3 +107,5 @@ The watchdog also reads it.
 - 2026-11-23 16:20 Plan committed
 - 2026-11-23 16:35 Failing tests committed (cf80728): 23 acceptance tests (18 failing before the fix), 26 new match checks, real Greenhouse option lists in `smart-filler/test/fixtures/greenhouse-yes-options.json`. Fix mode on.
 - 2026-11-23 16:45 Fix in `bestOption` (`filler/lib/match.js`, +5 lines): acceptance file 23/23 pass, `All 105 checks passed.`
+- 2026-11-23 17:30 Full suites on the fix: smart-filler `ℹ tests 288 ℹ pass 288 ℹ fail 0`, finder `ℹ pass 152 ℹ fail 0`, `server/test_server.py` `Ran 146 tests … OK`, syntax check clean.
+- 2026-11-23 18:05 Verify round 1: PASS. Fix mode off.
