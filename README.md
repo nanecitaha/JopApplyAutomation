@@ -223,7 +223,7 @@ node --no-warnings filler/test-harness/e2e-batch.js
 
 ## Rules for working on this
 
-- Never submit to a real site while testing. Real submissions only happen when the owner starts a batch.
+- Smart Filler's `npm test` tests real Workday job postings. It may make accounts and submit applications, only on the postings in `smart-filler/test/live/postings.json`, with the test-only email. Never submit to any other real site while testing. Real submissions otherwise only happen when the owner starts a batch.
 - Never commit `private/`, `data/` or anything personal.
 - Don't change the AI safety checks or the Auto Submit rules without asking.
 - Never invent the owner's answers. Never delete answer bank entries without being asked.

@@ -112,3 +112,4 @@ None yet.
   (the branch did not exist on the remote before this session).
 - 2026-11-24 Plan written and committed. Gate: risk high, waiting for the owner's approval before any code or live run.
 - 2026-11-24 00:01 Owner approved plan.md in chat. Postings list and test email are still open; live checks wait for them.
+- 2026-11-24 08:35 Steps 2, 4, 6 partly done: settings.js, postings.js, ledger.js, list.js, schema.sql, npm scripts, CLAUDE.md and README rule (AC-1, AC-10, AC-12, AC-13 pass). Not done: run-site.js (step 5), moving the five tests and deleting mock (steps 7-8). AC-3 needs postings.json (owner). AC-9 test calls openDb with user 'live-test', which does not exist; the test needs a fix approved by the owner.

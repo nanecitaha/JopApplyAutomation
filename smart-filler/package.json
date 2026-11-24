@@ -5,8 +5,9 @@
   "type": "module",
   "description": "Fills multi-page application forms (Workday first) page by page, with no per-site code.",
   "scripts": {
-    "test": "node --test --test-force-exit",
-    "e2e": "node e2e/server.mjs"
+    "test": "node --test --test-force-exit test/ test/live/",
+    "e2e": "node e2e/server.mjs",
+    "test:workday-live": "node --test --test-force-exit test/live/"
   },
   "dependencies": {
     "playwright-core": "~1.64.1"
