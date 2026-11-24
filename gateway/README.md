@@ -51,6 +51,9 @@ browser ──HTTPS──> Caddy :443 ──> gateway 127.0.0.1:8470 ──> the
 - The log has one line per request: time, address, email, method, path and status. It never has passwords, keys or
   query strings.
 
+## On the owner's Mac
+Job Apply's launcher runs the gateway itself at `http://localhost:8470` (`--public-origin http://localhost:8470 --redirect-host 127.0.0.1`), listening on this machine only. `http://` is allowed for the exact name `localhost` and nothing else, and then only requests for `localhost:<port>` are answered (others get 421). Use Chrome: it keeps the `Secure` sign-in cookies on `localhost`. Steps: start Job Apply, set the gateway password when asked (or `python gateway/gateway.py set-password <email>`), open `http://localhost:8470/gateway/extension`, sign in, download, load it in Chrome, and remove the old unlinked copy. `--no-gateway` turns it off, for a machine where IIS runs the gateway.
+
 ## Setting it up
 
 1. **The database:** move it to the several-people shape once (README, "Moving an existing database").

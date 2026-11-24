@@ -63,3 +63,4 @@ None yet.
 
 ## Progress
 - 2026-11-23 Plan committed
+- 2026-11-23 Tests committed (0845915); gateway, launcher, run.js, docs done; acceptance tests pass. Linked copy detected in run.js by base ending in /ext. copy_ports kept 2-tuple (existing tests); new gateway_port().

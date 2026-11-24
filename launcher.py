@@ -416,7 +416,8 @@ def show_extension_help(data_dir):
           '  1. Turn on Developer mode, at the top right.\n'
           '  2. Click "Load unpacked" and choose the "filler" folder shown in Finder.\n'
           '  3. Click the extension icon to open its side panel.\n'
-          'Chrome remembers it, so this is only needed once.\n', flush=True)
+          'Chrome remembers it, so this is only needed once.\n'
+          'For job-site accounts, get your own linked copy instead from the download page the window shows (/gateway/extension).\n', flush=True)
     return True
 
 
