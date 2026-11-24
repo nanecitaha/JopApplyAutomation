@@ -47,7 +47,7 @@ export function bankAnswer(field, entries) {
     const saved = Object.values(entries).find((e) => e.id === 'how_heard')?.answer || M.matchQuestion(q, entries, THRESHOLD)?.entry.answer || '';
     const alternates = [...new Set([saved, ...SOURCES].filter(Boolean))];
     // listed: in a list of sources, an option naming several ("Indeed/Glassdoor") says each of them.
-    return { answer: alternates[0], alternates, listed: true, source: saved ? 'bank' : 'ai-guess', kind: 'exact', matched: 'How did you hear about us?' };
+    return { answer: alternates[0], alternates, listed: true, source: saved ? 'bank' : 'default', kind: 'exact', matched: 'How did you hear about us?' };
   }
   let m = M.matchQuestion(q, entries, THRESHOLD, { options });
   // A non-exact match whose answer is nothing like any of the choices is most likely a different question. This loose

@@ -94,11 +94,12 @@ test('test_ac4_optional_identity_with_nothing_saved_is_left_blank_and_goes_on', 
 });
 
 test('test_ac5_required_ordinary_question_with_nothing_saved_gets_an_ai_guess', { timeout: 120000 }, async () => {
-  const extra = '<div><label for=heard>How did you hear about us? *</label><input id=heard type=text required></div>';
+  const extra = '<div><label for=heard>Which team size do you prefer working in? *</label><input id=heard type=text required></div>';
   const html = fixture({ options: THREE }).replace('required>', 'required>'); // gender saved below so it does not stop
   const x = await run({ html, extra, bank: bank({ gender: 'Male' }), repair: sameMeaning,
     ai: guess('Job board') });
-  const r = row(x.rows, 'How did you hear about us?');
+  const r = row(x.rows, 'Which team size do you prefer working in?');
+  assert.ok(x.asked.some((q) => /team size/i.test(q.question || '')), 'the AI stand-in must really be asked: ' + why(x));
   assert.equal(r?.status, 'filled', why(x));
   assert.equal(r?.source, 'ai-guess', why(x));
   assert.ok(goesOn(x), why(x));
@@ -133,11 +134,11 @@ test('test_ac8_no_choice_means_the_saved_answer_required_stops_optional_is_left_
 });
 
 test('test_ac9_every_field_in_the_log_shows_where_its_answer_came_from', { timeout: 120000 }, async () => {
-  const extra = '<div><label for=heard>How did you hear about us? *</label><input id=heard type=text required></div><div><label for=sal>Desired salary</label><input id=sal type=text></div>';
+  const extra = '<div><label for=heard>Which team size do you prefer working in? *</label><input id=heard type=text required></div><div><label for=sal>Desired salary</label><input id=sal type=text></div>';
   const x = await run({ extra, bank: bank({ gender: 'Prefer not to say' }), repair: sameMeaning,
     ai: guess('Job board') });
   const allowed = ['bank', 'closest-match', 'ai-guess', 'left-blank'];
-  const mine = [GENDER_Q, 'How did you hear about us?', 'Desired salary'].map((q) => row(x.rows, q));
+  const mine = [GENDER_Q, 'Which team size do you prefer working in?', 'Desired salary'].map((q) => row(x.rows, q));
   for (const r of mine) assert.ok(r && allowed.includes(r.source), `${JSON.stringify(r)}\n${why(x)}`);
   assert.deepEqual(mine.map((r) => r.source), ['closest-match', 'ai-guess', 'left-blank'], why(x));
 });

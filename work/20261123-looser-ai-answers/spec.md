@@ -92,6 +92,11 @@ None (no policy skills in `.claude/skills/`). CLAUDE.md's rule on AI safety chec
   The spec does not change Auto Submit; changing it would need your go-ahead.
 - Assumed: the strict group is the list in requirement 3. Tell us if anything should move groups.
 
+## Change (owner-approved, 2026-11-23)
+Work-authorization and sponsorship questions with RELATED saved facts may be answered by the AI reasoning from those facts
+only (source `ai-reasoned`); with none, they still stop. IDs, money, age, bank and consent stay saved-answer-only. Source
+labels: built-in default answer = `default`, real AI answer = `ai-guess`.
+
 ## Risk
 High: it changes what the AI is allowed to answer on real applications, and a wrong answer
 sent to an employer can't be taken back. The code change is small and easy to undo.
