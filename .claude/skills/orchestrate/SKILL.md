@@ -85,7 +85,6 @@ What to do:
 - **Oversize:** flag it on the board and in the reviewer's brief. The reviewer's *Necessity* pass decides whether it's a problem.
 
 ## 4. Dispatch
-- **Usage gate:** if the 5-hour or weekly usage is at or above `USAGE_PAUSE_AT` %, start no new builders. Let the work already in flight finish. Say so on the board, with the reset time.
 - **Builders:**
   1. Take Ready items, oldest first.
   2. Start at most `MAX_BUILDERS` minus the number currently Building.
@@ -98,7 +97,7 @@ What to do:
 - **No session tool here:** print the exact briefs so the owner can start them.
 
 ## 5. Report the board
-Start with a header line: `Usage: 5-hour <x>% · weekly <y>% (new builders pause at <USAGE_PAUSE_AT>%)`.
+Start with a header line: `Usage: 5-hour <x>% · weekly <y>%`.
 
 Then show a compact table with these columns:
 - item, title, column
