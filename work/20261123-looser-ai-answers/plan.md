@@ -39,7 +39,7 @@ Technical:
 - New libraries: none
 
 ## Steps (in order)
-1. Add the FedEx Freight Workday gender page to `smart-filler/test/fixtures/` (needs a real saved page from the owner, or a faithful mock if they prefer).
+1. Add a hand-made mock of the Workday gender question (Female | Male | Undisclosed) to `smart-filler/test/fixtures/`, served on localhost. No real page, real site or real application is used or fetched.
 2. test-writer writes acceptance tests from the spec; commit `test: acceptance tests for 20261123-looser-ai-answers`.
 3. `server/ai.py`: `classify_question`, `repair_field` changes.
 4. `smart-filler/src/recovery.js` + `engine.js`: classify, vet, blank-vs-stop, source logging.
@@ -70,7 +70,8 @@ Technical:
 Revert the PR on GitHub; no data or schema changes.
 
 ## Divergences
-None yet.
+Spec's Real-world check mentions a saved real FedEx page; per the owner (2026-11-23: no work on real applications or URLs) a local mock is used instead.
 
 ## Progress
 - 2026-11-23 Plan committed
+- 2026-11-23 Plan updated: mock fixture only, no real pages or URLs (owner instruction)
