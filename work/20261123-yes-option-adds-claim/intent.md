@@ -2,7 +2,7 @@
 id: 20261123-yes-option-adds-claim
 title: The extension picks a "Yes, …" option that says something you never saved, such as needing sponsorship
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-11-23
 ---

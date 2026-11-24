@@ -99,7 +99,17 @@ Acceptance tests go in:
 Revert the PR on GitHub. The change is a few lines in one function, with no stored data or settings involved.
 
 ## Divergences
-None yet.
+- Code: none. The fix is the rule described in *Approach*, at +5 / -0 lines in `filler/lib/match.js` (budget ~+8 / -1).
+- Tests: the test-writer added a third test file the plan didn't list,
+  `smart-filler/test/fixtures/greenhouse-yes-options.json`. It holds the real option lists (read on 2026-11-23 from the
+  public Greenhouse job-board API, read only) that the spec's *Real-world check* asks for, since the intent only
+  described most of them. It also covers Databricks and two more Airbnb/Brex questions, and a saved "No" against two
+  "No, …" options.
+- Spec's flagged concern ("same question" callers): no existing test changed result. The one visible effect is the
+  intended one. A loose match whose saved "Yes" fits none of a crowded list is now dropped at `content.js:1153`, so
+  Datadog's question shows as `unknown` (for the AI or the person) instead of a wrong `fuzzy` pick.
+- Size: `git diff --shortstat origin/main...HEAD` is `6 files changed, 499 insertions(+), 1 deletion(-)`. Of that, 5
+  lines are code, 371 are tests and the real-data fixture, and the rest is this work folder.
 
 ## Progress
 The builder adds one line after each step, so a fresh session can pick up exactly here.
@@ -109,3 +119,4 @@ The watchdog also reads it.
 - 2026-11-23 16:45 Fix in `bestOption` (`filler/lib/match.js`, +5 lines): acceptance file 23/23 pass, `All 105 checks passed.`
 - 2026-11-23 17:30 Full suites on the fix: smart-filler `ℹ tests 288 ℹ pass 288 ℹ fail 0`, finder `ℹ pass 152 ℹ fail 0`, `server/test_server.py` `Ran 146 tests … OK`, syntax check clean.
 - 2026-11-23 18:05 Verify round 1: PASS. Fix mode off.
+- 2026-11-23 18:15 Simplifier: nothing to change. Re-ran: `All 105 checks passed.`, acceptance file 23/23, evidence check holds up. Close-out done, intent status: done.
