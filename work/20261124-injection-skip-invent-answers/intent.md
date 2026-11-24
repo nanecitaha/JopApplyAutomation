@@ -2,7 +2,7 @@
 id: 20261124-injection-skip-invent-answers
 title: Skip prompt-injection questions, invent safe answers, and set the start date by rule
 type: feature        # feature | bugfix | chore
-status: draft        # draft → ready (the spec PR sets this) → done (the build PR sets this) | parked
+status: ready        # draft → ready (the spec PR sets this) → done (the build PR sets this) | parked
 originator: owner
 created: 2026-11-24
 ---
