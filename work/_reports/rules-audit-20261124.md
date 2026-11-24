@@ -113,3 +113,43 @@ Tier 3 means the AI may make up an answer.
 These change the AI safety checks and the Auto Submit rules. Each one was asked and answered one at a time in chat.
 They still need to go into `work/20261124-injection-skip-invent-answers/spec.md` through a docs PR, with README.md and
 `docs/no-stop-filler.md` added to its areas, so all three files say the same thing.
+
+## Rerun, later on 2026-11-24 (main at `01f1daf`, plus PR #35)
+
+Since the first run, PRs #32, #33 (rule wording) and #34 (CI on your Mac) were merged, and #35 is open.
+
+### Status of the first run's findings
+| # | Status |
+|---|---|
+| A1 never invent | **Fixed** on main (#32) |
+| A2 "never invents an employer, date, degree, certification or skill" | **Open, on purpose.** #33 added "for any other question it may make an answer up" to the same README sentence (`README.md:155`), so it now says both. Waiting for your decision (PR #35, concern 7). |
+| A3 citizenship claims | Fixed in **PR #35** (not merged) |
+| A4 protected topics in tier 3 | Fixed in **PR #35** |
+| A5 Auto Submit | Fixed in **PR #35** |
+| Old design doc reversed | Fixed in **PR #35** (marked as history) |
+| B1 generic sentence | **Open** in code (`server/ai.py:572`). The builder's spec replaces it. |
+| B2 "experience → Yes, accuracy not checked" | **Open** (`docs/no-stop-filler.md:34`). The doc is now marked as history in PR #35, so README wins. |
+| B3 recovery model wording | **Open** (`README.md:259`) |
+| B4 "nothing here is built" | Fixed in **PR #35** |
+| B5 README runs all server tests at once | **Open** (`README.md:201`) |
+| B6 README rules out of date | **Fixed** on main (#32) |
+| C kit paths and "policy skills" | **All open**, the same 8 places |
+
+### New findings
+**N1 (important). Once the live Workday tests are built, every test run would submit real applications, including CI on every PR.**
+- `CLAUDE.md` (Conventions, #32): tests may submit real applications, at most 3 per run.
+- `work/20261123-workday-real-url-tests/spec.md:36,47`: the live tests run inside `cd smart-filler && npm test`, and "they are not skipped". They use the owner's real name, phone and answers from `~/.jobapply-live/`.
+- `.github/workflows/ci.yml:46` (#34): CI runs `cd smart-filler && npm test` on every pull request and on main, now on your Mac (`runs-on: [self-hosted, macOS]`). If the runner runs as your user (not checked), it can read `~/.jobapply-live/`.
+- `.github/workflows/ci.yml:7` still says "Nothing here reaches a real job site".
+- Builders (`CLAUDE.md` "Before you report done"), the verifier and the evidence check all run the tests too.
+
+Result, once built: every PR, every builder's final check and every evidence re-run could send up to 3 real applications in your name. The ledger stops repeats on the same posting, so the 3 postings get used up quickly. Nothing is live yet: `smart-filler/test/live/` doesn't exist on main. This is a conflict between three files, not a reproduced bug.
+Decision for you: should the live tests run only through their own command (`npm run test:workday-live`), not inside `npm test` and CI?
+
+**N2 (fixed in PR #35 during this rerun).** PR #35's requirement 8 told the builder to rewrite the rule files, but #33's amendment says the builder "does not rewrite these files again". Requirement 8 now says the builder checks the merged text instead (commit on `docs/20261124-injection-skip-invent-answers-topics`).
+
+**N3 (minor).** `work/20261124-injection-skip-invent-answers/spec.md` *Real-world check* still says "No real site is opened". #33 notes that the *Policies applied* line is out of date, but not this one. It is now a choice, not a rule.
+
+**N4 (no conflict).** #33's rule "never hold or stop a builder because of usage" (`.claude/skills/orchestrate/SKILL.md:48`) and the context-window restart in `kit.conf` (`CONTEXT_RESTART_AT=70`) are different things. A restart replaces a builder; it doesn't hold it.
+
+**Kept as is:** "stops at Review" in `filler/`, `smart-filler/src/` and `server/server.py` describes Manual mode, not a test rule. Old "never submit while testing" lines in finished work items (`20261122-workday-fewer-stops`, `20261123-answers-by-meaning`, `20261123-e2e-checks-stale`) are history.
