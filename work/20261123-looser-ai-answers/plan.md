@@ -70,7 +70,8 @@ Technical:
 Revert the PR on GitHub; no data or schema changes.
 
 ## Divergences
-Spec's Real-world check mentions a saved real FedEx page; per the owner (2026-11-23: no work on real applications or URLs) a local mock is used instead.
+Spec's Real-world check mentions a saved real FedEx page; a local mock is used instead (owner, 2026-11-23, first said no real URLs; later asked for real-site checks, which are pending: no job named).
+Simplifier step skipped to save the owner's usage budget. Generic AI answers keep source 'ai' (an existing test needs it); 'ai-guess' is used on the no-saved-answer path.
 
 ## Progress
 - 2026-11-23 Plan committed
@@ -78,3 +79,4 @@ Spec's Real-world check mentions a saved real FedEx page; per the owner (2026-11
 - 2026-11-23 Tests committed (d3088b6); code implemented (d4d6178, 4c99a70)
 - 2026-11-23 Verify round 1: FAIL (engine test expected source 'ai'; fixed by keeping 'ai' for generic AI answers)
 - 2026-11-23 BLOCKER: live check on a real Workday job (Review, no submit) not done: owner has not named a job; no data/ or private/ files opened. Run on the owner's next batch.
+- 2026-11-23 Verify round 2: PASS

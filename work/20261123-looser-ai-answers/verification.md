@@ -1,6 +1,6 @@
 # Verification: 20261123-looser-ai-answers
-**Result:** FAIL (1 failing)
-**Build:** none (no build step) · **Tests:** server acceptance 9 pass, 0 fail; smart-filler acceptance 10 pass, 0 fail; engine.test.js 1 existing test FAILS because of this change · **Lint:** syntax-check.sh passed (exit 0)
+**Result:** PASS
+**Build:** none (no build step) · **Tests:** server acceptance Ran 9 OK; test_server.py Ran 146 OK; smart-filler choices+engine+acceptance: tests 102, pass 102, fail 0 · **Lint:** syntax-check.sh passed
 
 | Criterion | Status | Evidence | Notes |
 |---|---|---|---|
@@ -16,7 +16,7 @@
 | AC-10 Nothing submitted, no real sites | PASS | test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac10_nothing_is_submitted | Mock pages on http://test.local, Submit never pressed. |
 
 **Notes for the owner:**
-- **One failing check, caused by this change.** The existing Smart Filler test "a guest Workday application is filled page by page and stops at Review without submitting" (smart-filler/test/engine.test.js, line 102) fails because it expects an AI-filled field to be logged as source "ai", and the new code logs "ai-guess". I ran that test at the commit this branch started from and on current main: it PASSES on both. On this branch it fails every time (2 runs). CLAUDE.md lists this test as failing on main, but that is out of date. So it is a regression from this branch, not a pre-existing failure. The builder needs to fix the code (for example keep the old source value, or log both), not the locked test.
-- Not covered: no real site was tested in this run. The live check against a real job is pending the owner naming one. The browser tests use a hand-made mock page rather than the saved FedEx Workday page, and the AI answers are faked stand-ins that follow the plan's contract, so real model behaviour on identity questions is untested.
-- To run the server tests in this worktree I linked server/venv to the main checkout's venv (untracked, no code changed). Without it the server test cannot import anthropic.
+- Round 2: the earlier failure (the existing Workday guest test expected source "ai") is fixed. Generic AI answers keep source "ai" and the full engine and choices tests pass.
+- Not covered: no real site was tested in this run. The live check against a real job is pending the owner naming one. The browser tests use a hand-made mock page rather than the saved FedEx Workday page, and the AI answers are faked stand-ins, so real model behaviour on identity questions is untested.
+- To run the server tests in this worktree, server/venv is linked to the main checkout's venv (untracked).
 - Spec concerns still open for you: this loosens the AI safety checks, and AI guesses can be sent unseen under Auto Submit.
