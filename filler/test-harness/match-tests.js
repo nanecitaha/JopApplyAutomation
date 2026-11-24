@@ -105,5 +105,43 @@ for (const [opts, answer, want] of [[PHONE_GH, 'United States', 'United States+1
 check(M.isJunkEntry(bank.l_select), '"Select" should be a junk entry');
 check(!M.isJunkEntry(bank.email), 'email should not be a junk entry');
 
-console.log(failures ? `${failures} failure(s)` : `All ${MUST.length + MUST_NOT.length + 31} checks passed.`);
+// A saved "Yes" never picks a "Yes, ..." option that adds something you never saved (work item
+// 20261123-yes-option-adds-claim). When two or more options say "Yes, ..." and none is just "Yes", none is picked; a
+// saved "No" still picks the one "No, ..." option. Real lists, word for word from public Greenhouse forms on 2026-11-23
+// (smart-filler/test/fixtures/greenhouse-yes-options.json), then the intent's reproduction. [options, what "No" picks]
+const YES_LISTS = [
+  [['Yes, no restriction.', 'Yes, but I will need sponsorship in the future.', 'No, I need sponsorship now.'], 'No, I need sponsorship now.'], // Datadog
+  [['No', 'Yes, Netherlands Highly Skilled Migrant Visa', 'Yes, Ireland Highly Skilled Worker Visa', 'Yes, EU Blue Card',
+    'Yes, USMCA Professional (TN) Visa (USA)', 'Yes, F-1 Visa OPT (USA)', 'Yes, but not one of the visas listed here'], 'No'], // GitLab
+  [['No, I am not a current or former Government Official', 'Yes, I am a current Government Official', 'Yes, I am a former Government Official'],
+    'No, I am not a current or former Government Official'], // Coinbase
+  [['Yes, I will require immigration sponsorship now to legally work in the country where the job is located.',
+    'Yes, I will require immigration sponsorship in the future to legally work in the country where the job is located.',
+    'No, I do not and will not require immigration sponsorship to legally work in the country where the job is located.'],
+    'No, I do not and will not require immigration sponsorship to legally work in the country where the job is located.'], // Airbnb
+  [['Yes, I am based in Tokyo.', 'Yes, I am based in Kanto region.', 'Yes, I am based in Japan outside of Tokyo/Kanto region', 'No, I am based outside of Japan'],
+    'No, I am based outside of Japan'], // Airbnb, Japan
+  [['Yes, former employee', 'Yes, former contingent worker or vendor', 'No, I have not previously worked for Dropbox'], 'No, I have not previously worked for Dropbox'], // Dropbox
+  [['No', 'Yes - I currently work at Databricks', 'Yes - Previous Full-Time Employee', 'Yes - Previous Contractor', 'Yes - Previous Intern'], 'No'], // Databricks
+  [['Yes, I live here', 'Yes, I plan to relocate', 'No'], 'No'], // Brex
+  [['Yes, I’m currently located here', 'Yes, I’d relocate prior to the start of the role', 'No, I’m not located nearby'], 'No, I’m not located nearby'], // Brex, in office
+  [['Yes, but I will require sponsorship now or in the future', 'Yes, and I will not require sponsorship', 'No'], 'No'], // the intent's steps
+];
+for (const [opts, noPick] of YES_LISTS) {
+  const y = M.bestOption(opts, 'Yes', []);
+  check(y === -1, `"Yes" should pick nothing from ${JSON.stringify(opts)}, got ${opts[y]}`);
+  check(opts[M.bestOption(opts, 'No', [])] === noPick, `"No" should pick ${noPick}, got ${opts[M.bestOption(opts, 'No', [])]}`);
+}
+// Plain answers still pick as before; the last one is the same rule on the "No" side. [options, saved answer, pick or null]
+const PLAIN_PICKS = [
+  [['Yes', 'No'], 'Yes', 'Yes'], [['Yes, I agree', 'No'], 'Yes', 'Yes, I agree'], [['Y', 'N'], 'Yes', 'Y'], [['Yes.', 'No.'], 'Yes', 'Yes.'],
+  [['Yes', 'Yes, but I will need sponsorship', 'No'], 'Yes', 'Yes'],
+  [['Yes', 'No, I am a U.S. citizen', 'No, I have a green card'], 'No', null],
+];
+for (const [opts, answer, want] of PLAIN_PICKS) {
+  const got = opts[M.bestOption(opts, answer, [])] ?? null;
+  check(got === want, `"${answer}" should pick ${want === null ? 'nothing' : want} from ${JSON.stringify(opts)}, got ${got}`);
+}
+
+console.log(failures ? `${failures} failure(s)` : `All ${MUST.length + MUST_NOT.length + 31 + 2 * YES_LISTS.length + PLAIN_PICKS.length} checks passed.`);
 process.exit(failures ? 1 : 0);

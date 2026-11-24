@@ -1,0 +1,148 @@
+{
+  "about": "Real Greenhouse application questions whose options include two or more \"Yes, ...\" answers. Copied word for word from the public Greenhouse job board API (boards-api.greenhouse.io, GET with ?questions=true, read only, nothing sent) on 2026-11-23 for work item 20261123-yes-option-adds-claim.",
+  "readOn": "2026-11-23",
+  "questions": [
+    {
+      "id": "datadog-work-authorization",
+      "company": "datadog",
+      "question": "Are you legally authorised to work full-time in the country where this job is based?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "Yes, no restriction.",
+        "Yes, but I will need sponsorship in the future.",
+        "No, I need sponsorship now."
+      ],
+      "jobId": 8257324,
+      "jobTitle": "Accounts Payable Analyst",
+      "jobUrl": "https://careers.datadoghq.com/detail/8257324/?gh_jid=8257324",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/datadog/jobs/8257324?questions=true"
+    },
+    {
+      "id": "gitlab-visa-sponsorship",
+      "company": "gitlab",
+      "question": "Will you now or in the future require sponsorship for a visa to remain in your current location?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "No",
+        "Yes, Netherlands Highly Skilled Migrant Visa",
+        "Yes, Ireland Highly Skilled Worker Visa",
+        "Yes, EU Blue Card",
+        "Yes, USMCA Professional (TN) Visa (USA)",
+        "Yes, F-1 Visa OPT (USA)",
+        "Yes, but not one of the visas listed here"
+      ],
+      "jobId": 8638232002,
+      "jobTitle": "AI Transformation Owner, CRO",
+      "jobUrl": "https://job-boards.greenhouse.io/gitlab/jobs/8638232002",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/gitlab/jobs/8638232002?questions=true"
+    },
+    {
+      "id": "coinbase-government-official",
+      "company": "coinbase",
+      "question": "Are you a current government official or were you a government official in the last five years (e.g., employee of a government agency or a government owned/controlled company, holder of public office or a civil service position)?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "No, I am not a current or former Government Official",
+        "Yes, I am a current Government Official",
+        "Yes, I am a former Government Official"
+      ],
+      "jobId": 8175363,
+      "jobTitle": "Acceleration Programs Intern",
+      "jobUrl": "https://www.coinbase.com/careers/positions/8175363?gh_jid=8175363",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/coinbase/jobs/8175363?questions=true"
+    },
+    {
+      "id": "airbnb-sponsorship",
+      "company": "airbnb",
+      "question": "Will you now or in the future require company sponsorship to retain or extend your work authorization in the country where the job is located?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "Yes, I will require immigration sponsorship now to legally work in the country where the job is located.",
+        "Yes, I will require immigration sponsorship in the future to legally work in the country where the job is located.",
+        "No, I do not and will not require immigration sponsorship to legally work in the country where the job is located."
+      ],
+      "jobId": 8365363,
+      "jobTitle": "Account Executive (Hotels)",
+      "jobUrl": "https://careers.airbnb.com/positions/8365363?gh_jid=8365363",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/airbnb/jobs/8365363?questions=true"
+    },
+    {
+      "id": "airbnb-based-in-japan",
+      "company": "airbnb",
+      "question": "Are you based in Japan?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "Yes, I am based in Tokyo.",
+        "Yes, I am based in Kanto region.",
+        "Yes, I am based in Japan outside of Tokyo/Kanto region",
+        "No, I am based outside of Japan"
+      ],
+      "jobId": 7789554,
+      "jobTitle": "Associate Legal Counsel, Japan",
+      "jobUrl": "https://careers.airbnb.com/positions/7789554?gh_jid=7789554",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/airbnb/jobs/7789554?questions=true"
+    },
+    {
+      "id": "dropbox-former-worker",
+      "company": "dropbox",
+      "question": "Have you previously worked for Dropbox?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "Yes, former employee",
+        "Yes, former contingent worker or vendor",
+        "No, I have not previously worked for Dropbox"
+      ],
+      "jobId": 8328511,
+      "jobTitle": "Application Security Engineer",
+      "jobUrl": "https://jobs.dropbox.com/listing/8328511?gh_jid=8328511",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/dropbox/jobs/8328511?questions=true"
+    },
+    {
+      "id": "databricks-former-worker",
+      "company": "databricks",
+      "question": "Do you currently or have you previously worked for Databricks in the past?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "No",
+        "Yes - I currently work at Databricks",
+        "Yes - Previous Full-Time Employee",
+        "Yes - Previous Contractor",
+        "Yes - Previous Intern"
+      ],
+      "jobId": 8805655002,
+      "jobTitle": "デリバリーソリューションアーキテクト",
+      "jobUrl": "https://databricks.com/company/careers/open-positions/job?gh_jid=8805655002",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/databricks/jobs/8805655002?questions=true"
+    },
+    {
+      "id": "brex-live-here-or-relocate",
+      "company": "brex",
+      "question": "Do you currently live in, or plan to relocate to, the specified location to meet this in-office requirement?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "Yes, I live here",
+        "Yes, I plan to relocate",
+        "No"
+      ],
+      "jobId": 8686667002,
+      "jobTitle": "Account Executive, Small Business",
+      "jobUrl": "https://www.brex.com/careers/8686667002?gh_jid=8686667002",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/brex/jobs/8686667002?questions=true"
+    },
+    {
+      "id": "brex-in-office",
+      "company": "brex",
+      "question": "This role requires in-office work three days per week (Mon, Wed, Thurs). Do you acknowledge and agree to this requirement?",
+      "fieldType": "multi_value_single_select",
+      "options": [
+        "Yes, I’m currently located here",
+        "Yes, I’d relocate prior to the start of the role",
+        "No, I’m not located nearby"
+      ],
+      "jobId": 8686667002,
+      "jobTitle": "Account Executive, Small Business",
+      "jobUrl": "https://www.brex.com/careers/8686667002?gh_jid=8686667002",
+      "apiUrl": "https://boards-api.greenhouse.io/v1/boards/brex/jobs/8686667002?questions=true"
+    }
+  ]
+}
