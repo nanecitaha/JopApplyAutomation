@@ -1,6 +1,9 @@
 # CI for the AI-native SDLC kit, set up for Job Apply Automation.
 # Runs every test suite on every pull request and on main. On pull requests it also runs the
 # evidence check, which re-runs every test the verifier cites.
+# Jobs run on the owner's own Mac (a self-hosted runner), because GitHub's paid runners were
+# refused for a billing reason. The runner works in its own folder, not in the repo folder, so
+# `private/` and `data/` are not there. Switch `runs-on` back to `ubuntu-latest` to use GitHub's.
 # Nothing here reaches a real job site, the real answer bank or the AI: the tests use mock forms,
 # saved pages and a fake AI.
 name: CI
@@ -16,7 +19,7 @@ permissions:
 jobs:
   node:
     name: Node tests and syntax check
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v4
 
@@ -47,7 +50,7 @@ jobs:
 
   python:
     name: Python tests
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v4
 
@@ -75,7 +78,7 @@ jobs:
   evidence:
     name: Evidence check
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v4
         with:
