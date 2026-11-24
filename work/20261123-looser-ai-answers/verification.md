@@ -1,6 +1,6 @@
 # Verification: 20261123-looser-ai-answers
 **Result:** PASS
-**Build:** none (no build step) · **Tests:** server acceptance Ran 9 OK; test_server.py Ran 146 OK; smart-filler choices+engine+acceptance: tests 102, pass 102, fail 0 · **Lint:** syntax-check.sh passed
+**Build:** none (no build step) · **Tests:** server acceptance Ran 11 OK; test_server.py Ran 146 OK; smart-filler acceptance 10/10, choices 50/50, engine 42/42, recovery 5/5, repair-actions 21/21 (fail 0); match-tests.js All 79 checks passed · **Lint:** syntax-check.sh passed
 
 | Criterion | Status | Evidence | Notes |
 |---|---|---|---|
@@ -9,14 +9,15 @@
 | AC-3 Required identity, nothing saved: stops, names question | PASS | test:server/test_acceptance_20261123_looser_ai_answers.py::test_ac3_ac4_identity_with_nothing_saved_never_asks_the_ai; test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac3_required_identity_with_nothing_saved_stops_and_names_the_question | |
 | AC-4 Optional identity, nothing saved: blank, run goes on | PASS | test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac4_optional_identity_with_nothing_saved_is_left_blank_and_goes_on | |
 | AC-5 Required ordinary question gets "AI guess" | PASS | test:server/test_acceptance_20261123_looser_ai_answers.py::test_ac5_ordinary_question_with_nothing_saved_gets_an_ai_guess; test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac5_required_ordinary_question_with_nothing_saved_gets_an_ai_guess | |
-| AC-6 Required work-auth/sponsorship still stops | PASS | test:server/test_acceptance_20261123_looser_ai_answers.py::test_ac6_ac7_strict_questions_with_nothing_saved_never_ask_the_ai; test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac6_required_work_authorization_with_nothing_saved_still_stops | |
+| AC-6 Required work-auth/sponsorship still stops | PASS | test:server/test_acceptance_20261123_looser_ai_answers.py::test_ac6_ac7_strict_questions_with_nothing_saved_never_ask_the_ai; test:server/test_acceptance_20261123_looser_ai_answers.py::test_r2_work_status_with_related_saved_facts_is_reasoned_never_from_nothing; test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac6_required_work_authorization_with_nothing_saved_still_stops | |
 | AC-7 Optional salary left blank | PASS | test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac7_optional_salary_with_nothing_saved_is_left_blank | |
 | AC-8 No same-meaning choice: required stops, optional blank | PASS | test:server/test_acceptance_20261123_looser_ai_answers.py::test_ac8_no_choice_means_the_saved_answer_is_a_stop; test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac8_no_choice_means_the_saved_answer_required_stops_optional_is_left_blank | |
 | AC-9 Every field logs its source | PASS | test:server/test_acceptance_20261123_looser_ai_answers.py::test_ac9_every_answer_names_its_source; test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac9_every_field_in_the_log_shows_where_its_answer_came_from | |
 | AC-10 Nothing submitted, no real sites | PASS | test:smart-filler/test/acceptance-20261123-looser-ai-answers.test.js::test_ac10_nothing_is_submitted | Mock pages on http://test.local, Submit never pressed. |
 
 **Notes for the owner:**
-- Round 2: the earlier failure (the existing Workday guest test expected source "ai") is fixed. Generic AI answers keep source "ai" and the full engine and choices tests pass.
-- Not covered: no real site was tested in this run. The live check against a real job is pending the owner naming one. The browser tests use a hand-made mock page rather than the saved FedEx Workday page, and the AI answers are faked stand-ins, so real model behaviour on identity questions is untested.
-- To run the server tests in this worktree, server/venv is linked to the main checkout's venv (untracked).
-- Spec concerns still open for you: this loosens the AI safety checks, and AI guesses can be sent unseen under Auto Submit.
+- Round 3. Owner-approved test change: the owner said "yes" in chat (2026-11-23) to renaming the source labels (default / ai-guess) and changing the locked AC-5 and AC-9 tests; commit 5c07d65 carries this line. AC-5 now checks the label "ai-guess"; AC-9 accepts the new labels.
+- New owner-approved rule: a strict work-status question with related saved facts may be answered by the AI reasoning from those facts (source ai-reasoned); with no facts it still stops (AC-6 still holds, checked by the new test_r2_work_status test). IDs, money, age, bank and consent stay saved-answer-only.
+- Not covered: no real site or real job was tested (live check pending). The work-status reasoning is wired only into the repair step, not the first-pass /ai/answer path. The browser tests use a hand-made mock page, not the saved FedEx page, and the AI is a fake stand-in.
+- Running the Smart Filler test files together in one npm command hung in this environment; I ran each file on its own and all passed. CI cannot run (GitHub billing), so this local output is the evidence.
+- Spec concerns still open: this loosens the AI safety checks, and AI guesses can be sent unseen under Auto Submit.
