@@ -80,3 +80,4 @@ Simplifier step skipped to save the owner's usage budget. Generic AI answers kee
 - 2026-11-23 Verify round 1: FAIL (engine test expected source 'ai'; fixed by keeping 'ai' for generic AI answers)
 - 2026-11-23 BLOCKER: live check on a real Workday job (Review, no submit) not done: owner has not named a job; no data/ or private/ files opened. Run on the owner's next batch.
 - 2026-11-23 Verify round 2: PASS
+- 2026-11-23 Review fixes: round 1 (finding 1 fixed: age, bank, routing, DOB, licence, work permit, immigration now strict on server and filler; findings 2-5 and nits left for the owner, see PR comment)

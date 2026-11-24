@@ -38,9 +38,11 @@ export const isProtected = (field) => !SOURCE_Q.test(field.question || '') && PR
 // plainly identity stays strict. Only identity accepts the AI's same-meaning pick (the server marks it match "closest").
 const IDENTITY_Q = /\b(race|racial|ethnic\w*|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit\w*|disabled|veteran|military service|armed forces)\b/i;
 const STRICT_Q = /\b(work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|sponsor\w*|visa|consent|i agree|i acknowledge|terms (and|&) conditions|terms of (use|service)|privacy (policy|notice)|salary|compensation|pay (expectation|rate)|social security|ssn|passport|national id|date of birth|birth ?date|convict\w*|criminal|felony|background check|drug test)/i;
+// Age, money, ID and immigration words: the saved answer only (same words as server/ai.py).
+const MORE_STRICT_Q = /\b(dob|bank|routing|account number|driver.?s licen[sc]e|work permit|immigration|age|old are you|years of age|ssn|salary|compensation)\b/i;
 export function classifyQuestion(field) {
   const text = `${field.question || ''} ${(field.options || []).join(' ')}`;
-  return STRICT_Q.test(text) ? 'strict' : IDENTITY_Q.test(text) ? 'identity' : 'ordinary';
+  return STRICT_Q.test(text) ? 'strict' : IDENTITY_Q.test(text) ? 'identity' : MORE_STRICT_Q.test(text) ? 'strict' : 'ordinary';
 }
 
 const RYES = /^(yes|y|true|on|checked)$/i;

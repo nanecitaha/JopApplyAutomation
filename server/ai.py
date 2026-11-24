@@ -879,6 +879,7 @@ REPAIR_SCHEMA = {
 # The same words are in smart-filler/src/recovery.js (classifyQuestion).
 IDENTITY_Q = re.compile(r'\b(race|racial|ethnic\w*|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit\w*|disabled|veteran|military service|armed forces)\b', re.I)
 STRICT_Q = re.compile(r'\b(work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|sponsor\w*|visa|consent|i agree|i acknowledge|terms (and|&) conditions|terms of (use|service)|privacy (policy|notice)|salary|compensation|pay (expectation|rate)|social security|ssn|passport|national id|date of birth|birth ?date|convict\w*|criminal|felony|background check|drug test)', re.I)
+_MORE_STRICT = re.compile(r'\b(dob|bank|routing|account number|driver.?s licen[sc]e|work permit|immigration|age|old are you|years of age)\b', re.I)
 _OPT_OUT = re.compile(r'prefer not|decline|undisclosed|not to (say|answer|disclose)|do not wish|don.?t wish|choose not', re.I)
 
 
@@ -887,7 +888,11 @@ def classify_question(question, options=()):
     text = f"{question or ''} {' '.join(map(str, options or ()))}"
     if STRICT_Q.search(text):
         return 'strict'
-    return 'identity' if IDENTITY_Q.search(text) else 'ordinary'
+    if IDENTITY_Q.search(text):
+        return 'identity'
+    if is_private_id(text) or WORK_TOPIC.search(text) or _MORE_STRICT.search(text) or DEMOGRAPHIC.search(text):
+        return 'strict'
+    return 'ordinary'
 
 
 def _means(saved, pick):
