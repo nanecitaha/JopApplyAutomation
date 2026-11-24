@@ -57,9 +57,11 @@ The project rule that forbids inventing answers is rewritten to match.
    invented (tier 3) answer is sent without waiting for the owner. The answer is logged as source `ai` and waits on the
    dashboard's review list afterwards. A required question that stops under tier 1, tier 2 or "own words only" still
    sends the job to NeedsHuman, as today.
-8. **One rule, every copy** (rules audit, `work/_reports/rules-audit-20261124.md`): the same PR that changes the code
-   brings every file stating these rules into line with requirements 3 and 7: CLAUDE.md, README.md ("Rules for Auto
-   Submit", "AI safety", "Rules for working on this", "Choices") and `docs/no-stop-filler.md` (rule 6, the EEO chain).
+8. **One rule, every copy** (rules audit, `work/_reports/rules-audit-20261124.md`): every file stating these rules
+   agrees with requirements 3 and 7: CLAUDE.md, README.md ("Rules for Auto Submit", "AI safety", "Rules for working on
+   this") and `docs/no-stop-filler.md`. This docs PR and PR #32 already updated them, so the builder checks the merged
+   text (AC-11) and does not rewrite it, as the PR #32 amendment below says. If the code can't match the merged text,
+   the builder stops and asks the owner.
 
 ## Design
 Plain language: when a question is refused by the AI-check patterns, the filler leaves it empty and moves on; the
