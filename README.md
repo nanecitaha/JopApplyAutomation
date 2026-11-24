@@ -224,7 +224,7 @@ node --no-warnings filler/test-harness/e2e-batch.js
 ## Rules for working on this
 
 - The owner's own words in chat override this file and CLAUDE.md. Follow them, name the rule they override, and write the change down here.
-- Tests may submit real applications on real sites (owner's choice, 2026-11-24). Smart Filler's live Workday tests use `smart-filler/test/live/postings.json` with the test-only email, at most 3 submissions per run. Real batches start only when the owner starts them.
+- Workday is tested only on real postings, with your real account, and the test stops at Review: `npm run test:workday-live` in `smart-filler/`. It submits only when you run it with `--submit` and type `submit` for that posting; agents never do. `npm test` opens no real site. There are no mock Workday tests (owner's choice, 2026-11-24). Real batches start only when the owner starts them.
 - Never commit `private/`, `data/` or anything personal. Agents may read the database in `data/`.
 - Don't change the AI safety checks or the Auto Submit rules without asking. The owner's chat approval counts as asking.
 - Answers follow the three tiers in CLAUDE.md: ID numbers stop the filler, sensitive topics only from saved answers, everything else the AI may answer or invent (logged, never saved to the bank unapproved). Never delete answer bank entries without being asked.
