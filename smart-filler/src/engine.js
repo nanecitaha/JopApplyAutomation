@@ -2021,7 +2021,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   // left blank for you to look at on Review. Each needs a more specific saved answer to be filled next time.
   const reviewOf = () => pages.flatMap((p) => p.fields.filter((f) => f.review).map((f) => ({ page: p.step, question: f.question, saved: f.saved, required: !!f.required, reason: f.reason })));
   // aiChoices: every option the AI chose because none said the saved answer (aiPick).
-  const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => f.source === 'ai-choice' && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer, ...(f.protected ? { protected: true } : {}) })));
+  const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => ['ai-choice', 'closest-match'].includes(f.source) && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer, ...(f.protected ? { protected: true } : {}) })));
   // missingFacts: a work-authorization or sponsorship option needed a fact that isn't saved; nothing was chosen.
   const missingFacts = () => pages.flatMap((p) => p.fields.filter((f) => f.missing?.length).map((f) => ({ page: p.step, question: f.question, facts: f.missing })));
   const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices(), missingFacts: missingFacts(), audit: ctx.audit.finish(status, reason, reportOf(ctx.blockers || [])) });
