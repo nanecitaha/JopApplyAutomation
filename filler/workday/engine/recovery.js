@@ -34,6 +34,18 @@ export const PROTECTED = /\b(race|racial|ethnic|hispanic|latin[oax]|gender|sex|s
 export const SOURCE_Q = /how did you (first )?(hear|find|learn|come across)|where did you (hear|find|see|learn)|how were you (referred|introduced)|(referral|recruiting|candidate|job|application) source|^source$|hear about (us|this)/i;
 export const isProtected = (field) => !SOURCE_Q.test(field.question || '') && PROTECTED.test(`${field.question || ''} ${(field.options || []).join(' ')}`);
 
+// identity, strict or ordinary: the same words as server/ai.py (classify_question). Anything protected-looking that is not
+// plainly identity stays strict. Only identity accepts the AI's same-meaning pick (the server marks it match "closest").
+const IDENTITY_Q = /\b(race|racial|ethnic\w*|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit\w*|disabled|veteran|military service|armed forces)\b/i;
+const STRICT_Q = /\b(work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|sponsor\w*|visa|consent|i agree|i acknowledge|terms (and|&) conditions|terms of (use|service)|privacy (policy|notice)|salary|compensation|pay (expectation|rate)|social security|ssn|passport|national id|date of birth|birth ?date|convict\w*|criminal|felony|background check|drug test)/i;
+// Age, money, ID and immigration words: the saved answer only (same words as server/ai.py).
+const MORE_STRICT_Q = /\b(dob|bank|routing|account number|driver.?s licen[sc]e|work permit|immigration|age|old are you|years of age|ssn|salary|compensation)\b/i;
+const NEVER_REASONED = /social security|ssn|passport|national id|date of birth|birth ?date|\bdob\b|bank|routing|account number|driver|\bage\b|old are you|years of age|salary|compensation|pay (expectation|rate)|consent|i agree|i acknowledge|terms|privacy|convict|criminal|felony|background|drug/i;
+export function classifyQuestion(field) {
+  const text = `${field.question || ''} ${(field.options || []).join(' ')}`;
+  return STRICT_Q.test(text) ? 'strict' : IDENTITY_Q.test(text) ? 'identity' : MORE_STRICT_Q.test(text) ? 'strict' : 'ordinary';
+}
+
 const RYES = /^(yes|y|true|on|checked)$/i;
 const RNO = /^(no|n|false|off|unchecked)$/i;
 // Complete opt-out answers, compared as whole answers (after case, punctuation and an identity question's display
@@ -474,7 +486,7 @@ export function preserves(original, value, field = null) {
 //   guard   for a protected question: { label } the one choice the saved answer allows, or { reason } why there is none
 //   choice  what the normal fill was given for this question (resolveChoice: alternates, hints, listed)
 // Returns { ok: true, action, value } or { ok: false, reason }.
-export function vetRepair(action, field, { target, original = '', guard = null, choice = {} } = {}) {
+export function vetRepair(action, field, { target, original = '', guard = null, choice = {}, related = [] } = {}) {
   const no = (reason) => ({ ok: false, reason });
   if (!action || typeof action !== 'object') return no('no action came back');
   // Reasons never quote what the AI sent (it can be anything): only the page's own options and the saved answer.
@@ -493,6 +505,9 @@ export function vetRepair(action, field, { target, original = '', guard = null, 
   // Outside protected questions the AI adapts an answer that already exists (saved, or given by the AI through its own
   // checks when the page was filled); it never starts one here.
   if (!guard && !original) return no('no saved answer to adapt');
+  // A legal-status question with no saved answer of its own: the AI may reason from the related saved facts the filler
+  // sent (source "ai-reasoned"). Never from nothing, and never an ID, money, age or consent question.
+  const reasoned = !!guard && !guard.label && !original && related.length > 0 && action.source === 'ai-reasoned' && isWorkStatus(field.question) && !NEVER_REASONED.test(field.question || '');
 
   if (act === 'select' || field.kind === 'checkgroup') {
     const many = field.kind === 'multiselect' || field.kind === 'checkgroup';
@@ -503,6 +518,9 @@ export function vetRepair(action, field, { target, original = '', guard = null, 
     const missing = picks.find((p, i) => !labels[i]);
     if (missing) return no(picks.length > 1 ? 'a proposed option is not offered on the page now' : 'the proposed option is not offered on the page now');
     if (guard) {
+      // An identity question with a saved answer also takes the one offered option the server marked as meaning the same.
+      if (!guard.label && action.match === 'closest' && original && labels.length === 1 && classifyQuestion(field) === 'identity') return { ok: true, action: act, value: labels[0] };
+      if (reasoned && labels.length === 1) return { ok: true, action: act, value: labels[0] };
       if (!guard.label) return no(guard.reason || 'no saved answer for this question');
       if (labels.length !== 1 || labels[0] !== guard.label) return no(`only your saved answer ("${guard.label.slice(0, 60)}") can be chosen here`);
       return { ok: true, action: act, value: labels.join('; ') };
@@ -522,6 +540,7 @@ export function vetRepair(action, field, { target, original = '', guard = null, 
   if (act === 'check') {
     const yes = RYES.test(value);
     if (!yes && !RNO.test(value)) return no('a checkbox takes Yes or No');
+    if (reasoned) return { ok: true, action: act, value: yes ? 'Yes' : 'No' };
     const allowed = guard ? guard.label : (RYES.test(String(original).trim()) ? 'Yes' : RNO.test(String(original).trim()) ? 'No' : null);
     if (!allowed) return no(guard ? (guard.reason || 'no saved answer for this box') : 'no saved yes or no for this box');
     if ((allowed === 'Yes') !== yes) return no(`your saved answer is ${allowed}`);
@@ -529,6 +548,7 @@ export function vetRepair(action, field, { target, original = '', guard = null, 
   }
   // fill
   if (guard) {
+    if (reasoned) return { ok: true, action: act, value };
     if (!guard.label) return no(guard.reason || 'no saved answer for this question');
     if (!preserves(guard.label, value, field)) return no('only your saved answer can go here');
     return { ok: true, action: act, value };

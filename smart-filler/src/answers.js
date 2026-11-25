@@ -1,4 +1,4 @@
-import { resolveChoice, SOURCE_Q } from './recovery.js';
+import { classifyQuestion, resolveChoice, SOURCE_Q } from './recovery.js';
 import { AiCallError, refusal } from './audit.js';
 
 // This file also runs inside Smart Filler (a copy in filler/workday/engine/, docs/phase-3-workday.md), where the
@@ -47,13 +47,14 @@ export function bankAnswer(field, entries) {
     const saved = Object.values(entries).find((e) => e.id === 'how_heard')?.answer || M.matchQuestion(q, entries, THRESHOLD)?.entry.answer || '';
     const alternates = [...new Set([saved, ...SOURCES].filter(Boolean))];
     // listed: in a list of sources, an option naming several ("Indeed/Glassdoor") says each of them.
-    return { answer: alternates[0], alternates, listed: true, source: 'bank', kind: 'exact', matched: 'How did you hear about us?' };
+    return { answer: alternates[0], alternates, listed: true, source: saved ? 'bank' : 'default', kind: 'exact', matched: 'How did you hear about us?' };
   }
   let m = M.matchQuestion(q, entries, THRESHOLD, { options });
   // A non-exact match whose answer is nothing like any of the choices is most likely a different question. This loose
   // look (words in common, a hint) only says whether it is the same question; which option is chosen, if any, is
   // decided by resolveChoice.
-  if (m && m.kind !== 'exact' && CHOICE.has(field.kind) && options.length && m.entry.answer &&
+  // An identity question keeps its saved answer: the same-meaning choice is found later (engine.js aiPick).
+  if (m && m.kind !== 'exact' && CHOICE.has(field.kind) && options.length && m.entry.answer && classifyQuestion(field) !== 'identity' &&
     !String(m.entry.answer).split(/\s*;\s*/).every((part) => M.bestOption(options, part, m.entry.hints) >= 0 || resolveChoice(options, part, field).ok) &&
     // The owner's saved second choice counts too ("Decline", else "No"): a Yes/No list is still the same question.
     !(m.entry.fallback && resolveChoice(options, String(m.entry.fallback), field).ok)) m = null;

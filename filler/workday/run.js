@@ -113,7 +113,11 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       }
       return { ok: false, status: 'needs_human', reason: 'Sign in to this site, then press Fill again.' };
     };
-    const BY_HAND = 'Sign in or create your account on this site in this tab. Smart Filler goes on by itself once you\'re in.';
+    // A copy linked to a website talks to <site>/ext. One that isn't can't reach job-site accounts, so it says where to get the one that can.
+    const linked = /\/ext\/?$/.test(String(base));
+    const BY_HAND = 'Sign in or create your account on this site in this tab. Smart Filler goes on by itself once you\'re in.'
+      + (linked ? '' : ' Smart Filler can sign in for you once it\'s the copy from your Job Apply\'s download page: '
+        + 'http://localhost:8470/gateway/extension. Load that one in Chrome and remove this one.');
 
     // Job-site accounts (docs/site-accounts.md): this person's account on one site, from the website.
     const siteOf = () => { try { return new URL(page.url()).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; } };

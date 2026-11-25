@@ -45,7 +45,8 @@ From that, find:
 
 **Usage:** if a usage tool is available (the Claude desktop app has one), read the account's
 5-hour and weekly usage, and the context window fill of each builder session. If it isn't
-available, write "usage: unknown" on the board.
+available, write "usage: unknown" on the board. Usage is for information only: never hold,
+delay or stop a builder because of it (owner's rule, 2026-11-24).
 
 **Sessions:** find sessions by their titles in the session list. Title every session you
 start as `build <id>` or `review #<n>`, so any later run can find it.

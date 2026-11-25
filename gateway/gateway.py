@@ -1681,9 +1681,11 @@ class Gateway:
         self.extension_id = extension_id or (extension_id_of(manifest['key']) if manifest.get('key') else None)
         self.people = people
         self.public_origin = public_origin.rstrip('/')
+        origin = urlsplit(self.public_origin)
+        self.local_host = origin.netloc if origin.scheme == 'http' else None
         # Old or other addresses (like the server's IP) that send people to public_origin with a 301. The new address
         # always comes from public_origin, never from the request.
-        self.redirect_hosts = {host_only(h) for h in redirect_hosts} - {host_only(urlsplit(self.public_origin).netloc)}
+        self.redirect_hosts = {host_only(h) for h in redirect_hosts} - {host_only(origin.netloc)}
         self.secret = secret
         self.dashboard_port = dashboard_port
         self.clock = clock
@@ -1997,6 +1999,9 @@ class Gateway:
                     return self.reply(400, page('Bad request', ''))
                 if gw.redirect_hosts and host_only(self.headers.get('Host')) in gw.redirect_hosts:
                     return self.reply(301, '', headers={'Location': gw.public_origin + self.path})
+                # On the Mac's own http://localhost address, only that exact name is served (stops DNS rebinding).
+                if gw.local_host and (self.headers.get('Host') or '').lower() != gw.local_host:
+                    return self.reply(421, '')
                 path = urlsplit(self.path).path
                 if path.startswith('/ext/'):
                     return self.extension(path)
@@ -2526,6 +2531,11 @@ def ask_password():
             return first
 
 
+def local_origin(origin):
+    """True for exactly http://localhost or http://localhost:<port>: the one plain-http address allowed."""
+    return re.fullmatch(r'http://localhost(:[0-9]{1,5})?', origin.rstrip('/')) is not None
+
+
 def app_config():
     path = os.environ.get('JOB_APPLY_CONFIG') or os.path.join(ROOT, 'private', 'config.json')
     with open(path, encoding='utf-8') as f:
@@ -2561,7 +2571,7 @@ def main(argv=None):
         return 0
 
     if args.command == 'serve':
-        if not urlsplit(args.public_origin).scheme == 'https':
+        if not (urlsplit(args.public_origin).scheme == 'https' or local_origin(args.public_origin)):
             raise SystemExit('--public-origin must be an https:// address.')
         secret = load_gateway_secret(os.path.join(os.path.dirname(os.path.abspath(config_path)), 'gateway-secret'))
         made = people.ensure_keys(secret)
