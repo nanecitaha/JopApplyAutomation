@@ -2175,20 +2175,20 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (entries.length) { filled.push(...entries); state = await look(page); }
     // Only a required job or school field, a wrong "I currently work here", or extra saved jobs stop the run;
     // an optional field that couldn't be filled is left in the report.
-    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
+    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, url: page.url(), fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
     const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));
     for (let round = 0; round < 4; round++) {
       const got = await fillPage(page, state, ctx);
       filled.push(...got);
-      if (ctx.aiCheck) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', ctx.aiCheck); }
+      if (ctx.aiCheck) { pages.push({ step: label, url: page.url(), fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', ctx.aiCheck); }
       await sleep(500);
       state = await look(page);
-      { const trap = aiCheckOn(state); if (trap) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', aiCheckReason(trap)); } }
+      { const trap = aiCheckOn(state); if (trap) { pages.push({ step: label, url: page.url(), fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', aiCheckReason(trap)); } }
       if (!untried(state)) { await sleep(1500); state = await look(page); if (!untried(state)) break; }
     }
-    pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled);
+    pages.push({ step: label, url: page.url(), fields: filled }); ctx.audit.recordPage(label, filled);
     if (snapshot) await snapshot(label).catch(() => {});
     // One list (blockersOf) decides what gets repaired and whether the page can go on. Repairs first, then read again.
     let { list } = await blockersOf(page, state);

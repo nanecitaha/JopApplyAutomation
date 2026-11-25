@@ -79,8 +79,10 @@ All new code is in `smart-filler/test/live/` unless named otherwise.
     `account_issue`), or `captcha` or `skipped`. It holds no answers, passwords or email.
   - Then `node --test --test-force-exit --test-concurrency=1 "test/live/*.test.js"` with `WORKDAY_LIVE_RUN=<run.json>`.
     Exit with its code.
-  - Pure helpers exported for offline tests: `maskEmail(email)`;
-    `outcomeOf(status, { site, submitMode, submitThis }) -> { status, message }`. That maps a CAPTCHA or "human
+  - Pure helpers exported for offline tests: `maskEmail(email)`; `shouldSubmit({ submitMode, alreadySubmitted,
+    submittedThisRun }) -> bool` (named by the test-writer);
+    `outcomeOf(stop, { site, submitMode, submitThis }) -> { status, message }`, where `stop` is the filler's whole
+    status-file entry. That maps a CAPTCHA or "human
     verification" stop to `CAPTCHA at <site> — not solved by design`, a declined question to `skipped`, and a Gmail
     timeout to `No verification email from <site> to your job-site email after 3 minutes`.
 - `smart-filler/test/live/*.test.js`: the live tests. They read `WORKDAY_LIVE_RUN`. Without it they fail at once with
@@ -92,6 +94,8 @@ All new code is in `smart-filler/test/live/` unless named otherwise.
   `--confirm-submit` flag, used only with `--submit`. The engine's existing `beforeSubmit` hook then asks on the
   terminal `Type submit to send <company> (<url>), anything else to leave it:` and goes on only on exactly `submit`.
   Without the flag, nothing changes.
+- `smart-filler/src/engine.js`: each page in the report records its address (`pages[].url`), so the live AC-2 check can
+  see that every page stayed on the posting's own site (the test-writer's live test needs it).
 - `smart-filler/package.json`: `"test": "node --test --test-force-exit \"test/*.test.js\""` (no live test). Remove
   `"e2e"` once `e2e/server.mjs` is deleted.
 
@@ -205,6 +209,10 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - **Ledger in its own file** (`data/workday-live-ledger.db`), not a table in `jobs.db`. This settles the old "No admin
   yet" blocker: accounts come from the real database, where the admin exists, and the ledger needs no user setup.
 - **The locked acceptance tests are rewritten,** with the owner's OK (concern B).
+- **`smart-filler/src/engine.js` records each page's address** in the run's report (`pages[].url`, 4 places), for
+  the live AC-2 check. Report only: nothing the filler does changes.
+- **`acceptance-20261123-yes-option-adds-claim` stays:** spec R10 lists it, but it has no Workday case (it tests
+  Greenhouse, Lever and Ashby), so Amendment 3's rule keeps it.
 
 ## Progress
 - 2026-11-24 Builder started. Branch `work/20261123-workday-real-url-tests` created from `origin/main`
@@ -216,3 +224,5 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - 2026-11-25 Resumed: stuck (no commit for 24h; spec amended on main after the last commit). Merged origin/main; took main's CLAUDE.md and README.md rule text (Amendments 1-2: the builder doesn't rewrite it).
 - 2026-11-25 Plan rewritten for Amendments 2 and 3. Gate: risk high. Waiting for the owner on three things: the rewritten plan, the rewrite of the locked tests, and the postings.
 - 2026-11-25 Owner approved the rewritten plan in chat ("Approve"), the rewrite of the locked tests ("Yes, rewrite"), and the postings ("Alkami, Green Dot, Hagerty"). Step 2: postings.json committed; settings.js and list.js (old design) removed.
+- 2026-11-25 Step 3: test-writer rewrote the offline acceptance tests and wrote the live ones; committed as `test: acceptance tests for 20261123-workday-real-url-tests` (f4a619f). Owner-approved test change: the old locked tests checked the removed settings-folder design.
+- 2026-11-25 Steps 4-5: `HOME` and `JOB_APPLY_PROFILE_DIR` in accounts config; `--confirm-submit` and the `HOME` resume path in cli.js; page addresses in the engine's report; `preflight.js`, `ledger.js`, `run.js`, npm scripts. Offline acceptance: 23 of 27 pass (AC-11 deletions and AC-14 left).

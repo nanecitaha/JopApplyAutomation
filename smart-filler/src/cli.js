@@ -9,8 +9,9 @@
 // (--sign-in-wait-ms, 10 minutes). Off, you sign in yourself in the window.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { CONFIG_PATH, ROOT, loadConfig } from '../../accounts/src/config.js';
+import { CONFIG_PATH, HOME, loadConfig } from '../../accounts/src/config.js';
 import { createGmail, loadCredentials, waitForVerification } from '../../accounts/src/gmail.js';
 import { NO_EMAIL, codeAsked, createAccount } from '../../accounts/src/signup.js';
 import { findAccount, openDb, profileFromBank, saveAccount, siteKeyOf } from '../../accounts/src/store.js';
@@ -30,6 +31,7 @@ const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   submit: { type: 'boolean', default: false }, 'no-ai': { type: 'boolean', default: false }, headless: { type: 'boolean', default: false },
   resume: { type: 'string' }, 'job-region': { type: 'string' }, 'status-file': { type: 'string' }, server: { type: 'string', default: 'http://127.0.0.1:5070' }, company: { type: 'string' },
   'application-id': { type: 'string' }, observe: { type: 'boolean', default: false }, 'sign-in-wait-ms': { type: 'string' },
+  'confirm-submit': { type: 'boolean', default: false },
 } });
 // How long a run waits for you (to sign in yourself, open the verification link, or type the code), and how often it
 // tries to sign in while you open the link: the same as Smart Filler in your tab (filler/workday/run.js).
@@ -82,6 +84,21 @@ function accountStore(db, config, settings) {
 
 let observer;
 
+// --submit --confirm-submit (the live Workday tests' --submit): at Review, ask in the terminal and send only when you
+// type exactly "submit". Anything else, or no answer, leaves it on Review.
+async function confirmInTerminal() {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const answer = await new Promise((done) => {
+      rl.once('close', () => done(''));
+      rl.question(`\n${values.company || siteKeyOf(url)} (${url}) is on Review. Type submit to send it, anything else to leave it: `).then(done, () => done(''));
+    });
+    return answer.trim() === 'submit';
+  } finally {
+    rl.close();
+  }
+}
+
 async function fill() {
   progress({ state: 'running', message: 'Starting…' });
   if (!url) throw new Error('Give the job or apply page address.');
@@ -91,7 +108,7 @@ async function fill() {
   }
   const config = loadConfig();
   const app = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
-  let resume = resolve(values.resume || resolve(ROOT, app.backup_resume_path || 'private/resume-backup.pdf'));
+  let resume = resolve(values.resume || resolve(HOME, app.backup_resume_path || 'private/resume-backup.pdf'));
   if (!existsSync(resume)) throw new Error(`No resume at ${resume}. Pass --resume <file>.`);
   // Reports, page copies and uploads sit next to the database (data/smart-filler for the app, a temp folder in tests).
   const reportsDir = resolve(dirname(config.dbPath), 'smart-filler');
@@ -392,7 +409,7 @@ async function fill() {
     if (!/^\d+$/.test(applicationId)) return false;
     const r = await fetch(`${values.server}/applications/${applicationId}/submitting`, { method: 'POST', headers: keyHeaders({ 'Content-Type': 'application/json' }), body: '{}', signal: AbortSignal.timeout(10000) });
     return r.ok && (await r.json()).ok === true;
-  } : null;
+  } : values.submit && values['confirm-submit'] ? confirmInTerminal : null;
   const r = await fillApplication(page, { url, bank, resume, coverLetter, jobRegion: values['job-region'] || '', experience, snapshot, onJobPage, trace, auditEvent, submit: values.submit, signIn, beforeSubmit,
     repair: values['no-ai'] ? null : field => api.repair(field),
     choose: values['no-ai'] ? null : choice => api.choose(choice),
