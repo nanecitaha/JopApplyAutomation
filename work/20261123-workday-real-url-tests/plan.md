@@ -5,107 +5,206 @@ risk: high
 
 # Plan: Workday is tested against real Workday URLs
 
+> **Rewritten 2026-11-25 for spec Amendments 2 and 3** (owner's real account, stop at Review, submit only with
+> `--submit` plus a typed `submit`, every fake Workday test deleted). The first plan, approved 2026-11-24, used a
+> separate settings folder, a test-only email and submitted inside `npm test`. That design is gone. What changed and
+> why is under *Divergences*.
+
 ## Approach
-Plain language: Workday tests stop using the pretend Workday site and the saved pages. Instead, a new live suite in
-`smart-filler/test/live/` runs against 2–3 real Workday job postings listed in a committed file. Private settings
-(the test-only email, the owner's own answers, a read-only Gmail token and a small accounts database) live in
-`~/.jobapply-live/`, outside the repo and outside `private/` and `data/`. For each posting the suite makes or reuses a
-test account, reads the verification email, fills every page, and submits only if the posting is not yet in a ledger.
-Every submission is recorded, and `--list` shows the accounts and submissions. The project rule in `CLAUDE.md` and
-`README.md` is rewritten at the owner's request.
+Plain language: `npm run test:workday-live` (in `smart-filler/`) checks that Job Apply is ready (your job-site email,
+your Gmail token, the server running). If anything is missing, it stops before opening any site and says what is
+missing. Then, for each of the 2–3 approved postings, it runs the **real filler command**, the same one Job Apply runs
+for a Workday job, with your real account, answers, resume and the real AI. Each posting is filled to Review and its
+Chrome window is left open there for you to check. Nothing is submitted. Only when you run it with `--submit` does the
+filler stop at Review and ask in the terminal. It sends that application only if you type `submit`, once per posting,
+and at most 3 per run. After the fills, the live tests read what each run recorded and check it, so each posting is
+filled once per run however many live tests there are.
 
-Simplest route: reuse `accounts/src/signup.js` (`createAccount`), `accounts/src/gmail.js` (`waitForVerification`),
-`accounts/src/store.js` (accounts table) and Smart Filler's `fillApplication` with `submit: true`. Add only the folder
-switch, the ledger table and the posting check.
+Every Workday test that uses something fake (the pretend Workday site, saved Workday pages, a fake AI, or a made-up
+Workday page) is deleted, file by file, and listed in the PR. Other tests stay.
 
-## Open items the owner must settle before approval
-- **Postings are not chosen yet.** The spec asks the builder to pick 2–3 public `myworkdayjobs.com` postings. Before the
-  first live run, the owner approves the list in `smart-filler/test/live/postings.json`. This plan does not invent URLs.
-  Candidate list to be filled in once the owner approves this plan (see Steps, step 1).
-- **Test email and Gmail token** are made by the owner (spec *Flagged concerns* 7). Until then only AC-1, AC-2 (no
-  sites contacted when folder is missing), AC-3, AC-9, AC-10, AC-12, AC-13 can be checked.
-- **Rule text** in `CLAUDE.md` (Conventions) and `README.md` is `CLAUDE.md`-protected; the owner approves the exact
-  wording (Requirement 11).
+Simplest route: reuse the real command (`smart-filler/src/cli.js fill`) as a child process instead of rebuilding its
+account, sign-in, Gmail and server logic. Add only what the live command needs: a readiness check, the posting
+allow-list, the ledger, the run record, a way to reach your real folder from a worktree, and one question before Submit.
+
+## Owner decisions this plan needs (asked 2026-11-25)
+1. Approve this rewritten plan (risk is high).
+2. The tests locked for the old plan (commit `45552b7`) check things the amendments removed: the settings folder, the
+   test email, submitting inside `npm test`, never reading `private/`. Spec *Flagged concerns* B says each change needs
+   the owner's OK. The ask: let the test-writer rewrite that file to the amended spec.
+3. The postings. Candidates from your own job list, open on 2026-11-25 (checked with Workday's public job API):
+   - Alkami Technology, Sr. Staff Software Engineer. You already have a verified account there.
+     `https://alkami.wd12.myworkdayjobs.com/alkami/job/US-Remote/Sr-Staff-Software-Engineer_JR-000916-1`
+   - Green Dot, Lead Software Engineer. You already have a verified account there.
+     `https://greendotcorp.wd1.myworkdayjobs.com/gdc/job/United-States-USA/Lead-Software-Engineer_R4193`
+   - Hagerty, Solution Architect II. No account yet, so the first run makes one with your job-site email (AC-4).
+     `https://hagerty.wd5.myworkdayjobs.com/hagerty/job/United-States/Solution-Architect-II_R5430`
 
 ## Interface
-- `smart-filler/test/live/settings.js`: `liveDir() -> string` (`JOBAPPLY_LIVE_DIR` or `~/.jobapply-live`);
-  `loadLiveSettings({ dir }) -> { config, gmailFile, dbPath }`; throws `LiveSettingsMissing` listing the missing files.
-- `smart-filler/test/live/postings.js`: `loadPostings(file) -> [{ company, url, datePicked }]`;
-  `assertAllowed(url, postings) -> void` (throws `NotListed` unless url is an exact listed URL on `*.myworkdayjobs.com`).
-- `smart-filler/test/live/ledger.js`: `hasSubmitted(db, url) -> bool`;
-  `recordSubmission(db, { company, url, email, confirmation, date, submitted }) -> void`;
-  `listAll(db) -> rows` (never includes `password`).
-- `smart-filler/test/live/run-site.js`: `runPosting(posting, settings, { submitAllowed }) -> { status: 'submitted'|'stopped-at-review'|'captcha'|'failed', message }`.
-  Messages: `"CAPTCHA at <site> — not solved by design"`, `"No verification email from <site> to <email> after 5 minutes"`.
-- `smart-filler/test/live/list.js` CLI: `npm run test:workday-live -- --list` prints company, site, email, date made,
-  submitted yes/no. No password printed.
-- `smart-filler/test/live/*.live.test.js`: the moved Workday checks, run by `node --test test/live/`.
-- `accounts/src/config.js`: `loadConfig(path = CONFIG_PATH)` already accepts a path; no signature change, only the
-  caller passes `~/.jobapply-live/config.json`.
-- `accounts/src/store.js`: `openDb(path, user)` already accepts a path; the live suite passes `dbPath` from settings.
+All new code is in `smart-filler/test/live/` unless named otherwise.
+- `postings.json` (committed): `[{ company, url, datePicked }]`, 2–3 entries on `*.myworkdayjobs.com`.
+- `postings.js` (kept): `loadPostings(file) -> postings`. `assertAllowed(url, postings)` throws `NotListed` unless the
+  URL is exactly a listed one on a `myworkdayjobs.com` host.
+- `preflight.js`: `preflight({ config, server, fetchImpl = fetch }) -> Promise<string[]>`. It returns one plain line
+  per missing thing (empty list = ready):
+  - `accounts.email` missing from `private/config.json`
+  - the Gmail token (`config.gmailFile`) missing
+  - `GET <server>/test` not answering `{"status":"success"}`
+
+  It only reads `config` (from `accounts/src/config.js` `loadConfig()`) and file existence. It never opens
+  `private/` files itself.
+- `ledger.js`: `ledgerPath(config) -> <folder of config.dbPath>/workday-live-ledger.db`. `openLedger(path) -> db`
+  uses `node:sqlite` and applies `schema.sql` (`live_submissions`: url, company, email, confirmation, submitted_at).
+  `hasSubmitted(db, url) -> bool`. `recordSubmission(db, { url, company, email, confirmation, submittedAt })`.
+  `listSubmissions(db) -> rows`.
+- `run.js`, the live command: `npm run test:workday-live [-- --list | --submit] [--server URL]`
+  (`package.json`: `"test:workday-live": "node test/live/run.js"`).
+  - **Your real folder:** `JOB_APPLY_HOME` if set, else the main checkout (the parent of `git rev-parse
+    --git-common-dir`). Children get `JOB_APPLY_HOME=<that>` and `JOB_APPLY_CONFIG=<that>/private/config.json`
+    (unless already set), and `JOB_APPLY_USER` removed, so the filler runs as the admin, as Job Apply does.
+  - **`--list`:** prints each Workday account (company, site, masked email, date made, status) and each ledger row
+    (company, URL, date, submitted yes). It never prints a password. The email is masked (`t…@gmail.com`).
+  - **Otherwise:** `preflight` → on any missing item, print `The live Workday tests can't start: <items>. No site was
+    opened.` and exit 1. Then, one posting at a time: `assertAllowed`. Close the window an earlier live run left open
+    for the same site. Note the site's account (status only) and the number of saved accounts for that site. Decide
+    `submitThis = submitMode && !hasSubmitted(url) && submittedThisRun < 3`. Spawn `node src/cli.js fill <url>
+    --company <company> --status-file <tmp> [--submit --confirm-submit]` with `JOB_APPLY_PROFILE_DIR=<data>/live-profiles/<site>`.
+    Its stdout and stderr go to a log file under `<data>/smart-filler/live/<runId>/`, never to the console, because the
+    filler prints answers. In submit mode, its stdin and the question come through the terminal. Poll the status file
+    until `state` is `waiting` or `done` (cap 20 minutes), then record the outcome. Leave the filler running so its
+    window stays open on Review (detached when not in submit mode).
+  - **Run record:** `<data>/smart-filler/live/<runId>/run.json` = `{ runId, startedAt, submitMode, postings: [{
+    company, url, site, accountBefore, accountAfter, accountsForSite, status, reason, message, report, audit, log, pid,
+    submitted, typedSubmit }] }`. `status` is the filler's (`ready`, `submitted`, `needs_human`, `failed`,
+    `account_issue`), or `captcha` or `skipped`. It holds no answers, passwords or email.
+  - Then `node --test --test-force-exit --test-concurrency=1 "test/live/*.test.js"` with `WORKDAY_LIVE_RUN=<run.json>`.
+    Exit with its code.
+  - Pure helpers exported for offline tests: `maskEmail(email)`;
+    `outcomeOf(status, { site, submitMode, submitThis }) -> { status, message }`. That maps a CAPTCHA or "human
+    verification" stop to `CAPTCHA at <site> — not solved by design`, a declined question to `skipped`, and a Gmail
+    timeout to `No verification email from <site> to your job-site email after 3 minutes`.
+- `smart-filler/test/live/*.test.js`: the live tests. They read `WORKDAY_LIVE_RUN`. Without it they fail at once with
+  "run npm run test:workday-live", and they never start a browser themselves.
+- `accounts/src/config.js`: `export const HOME = process.env.JOB_APPLY_HOME ? resolve(process.env.JOB_APPLY_HOME) :
+  ROOT`. The default `CONFIG_PATH` and every relative path in `loadConfig` resolve against `HOME` (same as today when
+  unset). `profileDir` honours `JOB_APPLY_PROFILE_DIR`.
+- `smart-filler/src/cli.js`: (a) the default resume path resolves against `HOME`, not `ROOT`. (b) A new
+  `--confirm-submit` flag, used only with `--submit`. The engine's existing `beforeSubmit` hook then asks on the
+  terminal `Type submit to send <company> (<url>), anything else to leave it:` and goes on only on exactly `submit`.
+  Without the flag, nothing changes.
+- `smart-filler/package.json`: `"test": "node --test --test-force-exit \"test/*.test.js\""` (no live test). Remove
+  `"e2e"` once `e2e/server.mjs` is deleted.
+
+## Deletion rule (Amendment 3) and the expected list
+A test case is deleted when it runs Workday code (Smart Filler's engine, account sign-up or sign-in, the Workday AI
+calls, the extension's hand-off to Smart Filler) against anything fake: the mock site, a saved page, inline HTML or text
+made to look like Workday, or a fake AI. A case that only uses a Workday URL or company name as a data value
+(database rows, settings, lists) checks the dashboard or database, not Workday behaviour, and stays. A file left with
+no test is deleted. Each file is re-read while deleting. The PR lists every deleted case by file and name.
+
+Expected from the inventory (2026-11-25):
+- **Deleted whole:** `smart-filler/mock/mock-workday.js`, `smart-filler/e2e/server.mjs`, the five saved Workday pages,
+  `smart-filler/test/fixtures/fewer-stops-server.py`. Smart Filler: `extension-workday`, `extension-panel-workday`,
+  `workday-agent`, `workday-controls`, `engine`, `fixtures`, `acceptance-20261122-workday-fewer-stops`,
+  `acceptance-20261123-workday-account-creator`, `acceptance-20261123-looser-ai-answers`. Server:
+  `test_acceptance_20261122_workday_fewer_stops.py`, `test_acceptance_20261123_looser_ai_answers.py`. Accounts:
+  `acceptance-20261123-workday-account-creator.test.js` (if every case uses a fake site).
+- **Cases deleted, rest kept:** `smart-filler/test/choices.test.js` (cases on Workday-shaped pages, the mock, or a fake
+  AI; pure `pick()` rule cases stay), `submission.test.js` (2), `acceptance-20261123-local-gateway.test.js` (AC-10,
+  AC-11 mock cases), `acceptance-20261123-yes-option-adds-claim.test.js` (Workday cases), `blockers`, `verify`,
+  `recovery-report`, `repair-actions`, `starr-source`, `account-hold`, `checkbox-ladder` (cases on Workday markup).
+  Also `server/test_server.py` (about 9 Workday cases), `accounts/test/signup.test.js` (Workday-like site cases) and
+  `accounts/test/parts.test.js` (made-up Workday text cases).
+- **Kept:** `finder/test/*` (Workday only as data), `server/test_multi_user_migrate.py`, `filler/test-harness/`,
+  `gateway/`, `test_launcher.py`, `greenhouse-yes-options.json`.
 
 ## Size budget
-- Files to change: ~18 (listed in Steps). Several are deletions.
-- Lines added: ~450 (new `test/live/` ~300, ledger and settings ~80, docs ~20, config and store ~10, tests ~40).
-  Lines removed: ~1,200 (mock site, e2e mock part, saved fixtures are large files; counts are estimates).
-- New libraries: none. Gmail reading uses the existing `fetch`-based reader.
+- Files: about 45 touched, most of them deletions or case removals.
+- Lines added: about 350 (`run.js` ~160, `preflight.js` ~30, `ledger.js` ~30, config and cli ~15, docs ~15, the
+  rewritten acceptance tests ~100 by the test-writer).
+- Lines removed: several thousand (mock site, saved pages, deleted test files and cases).
+- New libraries: none (`node:sqlite`, `node:readline`, `node:child_process`).
 
 ## Steps (in order)
-1. **Owner step (before code):** owner approves this plan; builder proposes 2–3 Workday postings in `postings.json`
-   for approval. Nothing live is run until the owner approves the list.
-2. `smart-filler/test/live/settings.js`, `postings.js`: folder and host checks (no network yet). Covers AC-1, AC-3, AC-10.
-3. `accounts/src/config.js`: no logic change; live suite passes the path. `accounts/src/store.js`: no change; live
-   suite opens the db at the settings path and creates `live_submissions` in its own schema file
-   `smart-filler/test/live/schema.sql` (not `db/schema.sql`).
-4. `smart-filler/test/live/ledger.js`: write, read, list without passwords. Covers AC-6, AC-7, AC-9.
-5. `smart-filler/test/live/run-site.js`: for each posting, open page, sign in or `createAccount` with `readEmail` from
-   `waitForVerification` (5-minute cap), fill with `fillApplication`, `submit: !alreadySubmitted`, detect CAPTCHA via
-   `smart-filler/src/page.js`, write ledger. Covers AC-4, AC-5, AC-6, AC-7, AC-8. Enforces max 3 submissions per run.
-6. `smart-filler/test/live/list.js` and `package.json`: add `test:workday-live` script; change `test` to
-   `node --test --test-force-exit test/ test/live/` (AC-2).
-7. Move checks from `engine.test.js`, `choices.test.js`, `extension-workday.test.js`,
-   `extension-panel-workday.test.js`, `fixtures.test.js` into `test/live/*.live.test.js`, pointing at the postings.
-   Any loosened exact count is listed under *Divergences* for owner approval. (AC-11)
-8. Delete `smart-filler/mock/mock-workday.js`, the mock section of `smart-filler/e2e/server.mjs`, and the Workday files
-   in `smart-filler/test/fixtures/`. Update `.gitignore` for nothing under the repo's private paths (AC-10).
-9. `CLAUDE.md` and `README.md`: rewrite the rule and the healthy-output lines (AC-12). Owner approves the wording.
-10. Run `.claude/scripts/syntax-check.sh`, `cd smart-filler && npm test` (offline parts), then the verifier.
-    Live checks (AC-2, AC-4 to AC-8) run only once the owner has made the test email and Gmail token.
+1. **Owner:** approve this plan, the rewrite of the locked tests, and the postings.
+2. Commit `postings.json`. Remove `settings.js` and `list.js` (old design).
+3. Test-writer rewrites `smart-filler/test/acceptance-20261123-workday-real-url-tests.test.js` (offline checks: AC-1,
+   AC-2 `npm test` half, AC-3, AC-9, AC-10, AC-11, AC-12, AC-13, AC-14, and the pure helpers) and writes
+   `smart-filler/test/live/acceptance-20261123-workday-real-url-tests.test.js` (live checks from the run record: AC-2
+   live half, AC-4 to AC-8). Committed as `test: acceptance tests for 20261123-workday-real-url-tests`. Owner-approved
+   test change recorded in `verification.md`.
+4. `accounts/src/config.js` (`HOME`, `JOB_APPLY_PROFILE_DIR`) and `smart-filler/src/cli.js` (`HOME` resume path,
+   `--confirm-submit`).
+5. `preflight.js`, `ledger.js` (own file next to the app database), `run.js`, `package.json` scripts.
+6. Delete the fake Workday tests per the rule above, one part per commit (smart-filler, server, accounts), and add each
+   locked file of a finished item to `.claude/state/unlocked-tests` first (the owner's words in Amendment 3 cover them).
+7. README: remove `npm run e2e` "on a mock site" and the mock from the Tests section, and add the live command's
+   `--list` and `--submit` use. CLAUDE.md: only the healthy-output counts that the deletions change (owner approval is
+   part of step 1).
+8. Run `.claude/scripts/syntax-check.sh`, every changed part's tests (server one file at a time), then
+   `npm run test:workday-live` (never `--submit`, run in the background), then the verifier, then
+   `.claude/scripts/evidence-check.sh`.
 
 ## Tests that prove it
 | Acceptance criterion | Test or check |
 |---|---|
-| AC-1 | `smart-filler/test/acceptance-20261123-workday-real-url-tests.test.js`: with `JOBAPPLY_LIVE_DIR` set to an empty temp dir, `loadLiveSettings` throws naming each missing file, and no browser launches |
-| AC-2 | same file: run `npm test` with settings present; check that only `postings.json` hosts and Gmail are contacted (network log in test) |
-| AC-3 | same file: `assertAllowed` rejects an unlisted URL before any page opens |
-| AC-4, AC-5 | live test with settings present: first run creates one account; second run signs in; `--list` shows one row per site |
-| AC-6, AC-7 | live test: first run submits and waits for confirmation text; posting already in ledger ends at Review; max 3 per run |
-| AC-8 | live test with CAPTCHA-marked page: result `captcha`, other postings still run |
-| AC-9 | grep of test output and `--list` output for the stored password string: none |
-| AC-10 | `grep -rE "private/|data/" smart-filler/test/live/` returns nothing; run with `private/` and `data/` absent |
-| AC-11 | `test ! -e smart-filler/mock/mock-workday.js`; the five moved test files exist under `test/live/` |
-| AC-12 | `grep` of the exact rewritten sentence in `CLAUDE.md` and `README.md` |
-| AC-13 | `git diff origin/main -- server/server.py` is empty |
+| AC-1 | offline: `run.js` with a temp `JOB_APPLY_CONFIG` (no `accounts.email`, no Gmail file) and a dead server port exits 1, names each missing item, and starts no filler (no live folder made) |
+| AC-2 | offline: the `test` script runs `test/*.test.js` only, and a live test file run without `WORKDAY_LIVE_RUN` fails at once without a browser. Live: every page URL in each run's report is on its posting's host |
+| AC-3 | offline: `postings.json` has 2–3 `myworkdayjobs.com` entries, and `assertAllowed` refuses an unlisted URL |
+| AC-4, AC-5 | live: run record shows one saved account for each posting's site after the run (Hagerty: none before, one after) |
+| AC-6 | live: without `--submit`, every posting's status is `ready`, its audit has no Submit click and no "Submitting…", and its filler is still running (window open) |
+| AC-7 | offline: `outcomeOf` and the submit decision (ledger, 3 per run). Live with `--submit`: owner only. Agents mark it UNVERIFIED |
+| AC-8 | offline: `outcomeOf` maps a CAPTCHA stop to the message, and a failed posting does not stop the next. Live: only if a site shows one |
+| AC-9 | offline: `--list` on a temp database with a known password never prints it |
+| AC-10 | offline: grep of `test/live/` for direct reads of `private/` files; `run.js`'s console output and `run.json` hold no answer, password or email |
+| AC-11 | offline: `smart-filler/mock/`, the five pages, `e2e/server.mjs` are gone, and no test outside `test/live/` imports them |
+| AC-12, AC-14 | offline: the rule text in `CLAUDE.md`, `README.md`, `verifier.md`, `test-writer.md`, `build-item/SKILL.md` |
+| AC-13 | offline: `git diff origin/main -- server/server.py server/ai.py` is empty |
 
 ## Risks
-- Riskiest step: step 5 (real submission and real account). A bug could submit more than intended. Mitigations: ledger
-  check before `submit: true`, 3-per-run cap, host allow-list checked before a page opens.
-- What could break: a live Workday page changes and the moved checks fail. Each failure is reported as a site failure,
-  not a skip, so the owner sees it.
-- `npm test` now needs the internet and the settings folder; without it, `npm test` fails by design (spec concern 3).
+- **Riskiest step: the `--submit` path.** A bug could send an application you didn't mean. Guards: the engine still
+  clicks Submit only when `submit` is on; `run.js` passes `--submit` only in submit mode, for a posting not in the
+  ledger, at most 3 per run; the filler asks at Review and needs exactly `submit`. Agents never pass `--submit`, so
+  only you can test this path.
+- The `cli.js` change touches the real filler. Without `--confirm-submit` it behaves as today (the resume path is the
+  same unless `JOB_APPLY_HOME` is set). The live run checks it.
+- Deleting tests loses checks for cases a real site can't show on demand (spec concern G). Ordinary `npm test` keeps no
+  Workday coverage.
+- A posting can close. The live test then fails, and a new posting needs your OK.
+- Windows left open hold a browser profile per site. The next live run closes them first.
+- Each run spends real AI calls. Hagerty's first run makes a real account with your email.
 
 ## Options considered and rejected
-- Keep the mock and add live tests beside it: rejected, the owner chose "replace" (intent decision 6).
-- Store the ledger in `private/`: rejected, the spec requires the settings folder, which is shared by every worktree.
-- Add a new mail library for verification: rejected, `fetch`-based `gmail.js` already does it.
-- Add a live-only table to `db/schema.sql`: rejected, the table is for the live suite only.
+- Rebuild the filler's account, sign-in and Gmail steps inside the test: rejected. Running the real command is what
+  "as a real Smart Filler run does" means, and it's less code.
+- Ask for `submit` before filling: rejected. You couldn't see the filled Review page first.
+- Fill again with `--submit` after you type `submit`: rejected. What gets sent could differ from what you checked.
+- Symlink `private/` and `data/` into worktrees: rejected. Other tests run there could touch your real data.
+- Ledger table inside `jobs.db`: rejected. It would change the app's database outside `db/schema.sql`. A separate file
+  next to it is still in `data/`.
+- Change the app's verification-email wait from 3 to 5 minutes: rejected. It would change real runs for a test.
 
 ## Rollback
-Revert the PR on GitHub. Real accounts and real submissions already made are not undone by a revert; the owner must
-delete them on each employer's site, using `--list` to find them.
+Revert the PR on GitHub. That brings back the deleted tests and the mock site. Accounts the live runs made stay on
+the employers' sites: `--list` shows them, and you delete them there by hand. Drafts stay in those Workday accounts.
 
 ## Divergences
-None yet.
+- **Amendments 2 and 3 replace most of the first plan (2026-11-25).** Gone: `settings.js`, the `~/.jobapply-live/`
+  folder, the test email, `run-site.js`, live tests in `npm test`, and moving the old checks into the live suite
+  (Amendment 3: delete, don't move). The commits on this branch before the resume (`settings.js`, `list.js`, the
+  `npm test` script) are undone in step 2.
+- **The live command runs the real `cli.js fill` per posting**, then the live tests check its run record. The spec's
+  design text said `fillApplication` with `submit: true`. The real command calls exactly that.
+- **Two source files outside the spec's areas:** `smart-filler/src/cli.js` (resume path under `HOME`,
+  `--confirm-submit`) and the env overrides in `accounts/src/config.js`. Without them a run from a worktree can't
+  reach your real folder, and the question at Review has no hook.
+- **Email masked** in `--list` and messages. Amendment 2's AC-10 (nothing printed from `private/`) wins over R9's
+  "prints email".
+- **Verification wait is the app's own 3 minutes,** not 5 (R5), so the live run is a real run. The message says
+  "after 3 minutes".
+- **Ledger in its own file** (`data/workday-live-ledger.db`), not a table in `jobs.db`. This settles the old "No admin
+  yet" blocker: accounts come from the real database, where the admin exists, and the ledger needs no user setup.
+- **The locked acceptance tests are rewritten,** with the owner's OK (concern B).
 
 ## Progress
 - 2026-11-24 Builder started. Branch `work/20261123-workday-real-url-tests` created from `origin/main`
@@ -115,3 +214,4 @@ None yet.
 - 2026-11-24 08:35 Steps 2, 4, 6 partly done: settings.js, postings.js, ledger.js, list.js, schema.sql, npm scripts, CLAUDE.md and README rule (AC-1, AC-10, AC-12, AC-13 pass). Not done: run-site.js (step 5), moving the five tests and deleting mock (steps 7-8). AC-3 needs postings.json (owner). AC-9 test calls openDb with user 'live-test', which does not exist; the test needs a fix approved by the owner.
 - 2026-11-24 08:37 Owner-approved test change: AC-9 test opened the store with user 'live-test', which does not exist. Owner said yes; the test now calls openDb with no user. New blocker: the shared database needs an admin set up first (server/multi_user_migrate.py), so AC-9 still fails with 'No admin yet'. Needs a decision: make the live ledger use its own database file without the user setup, or ask the owner to run the migration on the test folder.
 - 2026-11-25 Resumed: stuck (no commit for 24h; spec amended on main after the last commit). Merged origin/main; took main's CLAUDE.md and README.md rule text (Amendments 1-2: the builder doesn't rewrite it).
+- 2026-11-25 Plan rewritten for Amendments 2 and 3. Gate: risk high. Waiting for the owner on three things: the rewritten plan, the rewrite of the locked tests, and the postings.
