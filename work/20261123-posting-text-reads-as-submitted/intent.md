@@ -2,7 +2,7 @@
 id: 20261123-posting-text-reads-as-submitted
 title: A Workday job whose posting text mentions a submitted application is recorded as Applied without applying
 type: bugfix
-status: ready
+status: parked
 originator: bug-hunt
 created: 2026-11-23
 ---

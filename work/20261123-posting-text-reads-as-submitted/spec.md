@@ -70,3 +70,4 @@ real account and the real AI, stopping at Review. The saved page, the mock `/don
 - **Real-world check (replaced):** the live command on the listed postings.
 - **Flagged concern:** this bug fix has no test that proves it. The owner may prefer to park the item
   (`status: parked`) until a real posting with this wording turns up.
+- **Parked by the owner (chat, 2026-11-24).** No builder starts it. Bring it back (`status: ready`) when a real Workday posting with this wording is found.
