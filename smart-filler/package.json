@@ -6,7 +6,6 @@
   "description": "Fills multi-page application forms (Workday first) page by page, with no per-site code.",
   "scripts": {
     "test": "node --test --test-force-exit \"test/*.test.js\"",
-    "e2e": "node e2e/server.mjs",
     "test:workday-live": "node test/live/run.js"
   },
   "dependencies": {
