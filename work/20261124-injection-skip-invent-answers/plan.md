@@ -22,28 +22,82 @@ Correct values, checked against the calendar:
 AC-5 in spec.md uses the wrong example. It needs a spec amendment PR (owner approves) before tests are written.
 
 ## Interface
-- `start_monday(today) -> date` becomes `fourth_monday_after(today) -> date`. Same call sites: server/ai.py default answer (around line 608) and the AI prompt line ~364.
-- `default_answer` and the rule-6 branch in `answer_questions` (around line 750) change behaviour; no new public names.
-- `RESTRICTED_TOPICS` (new, server/ai.py): the list in spec requirement 3.
+Server (`server/ai.py`, `answer_questions(conn, questions, resume_text, jd, job_url)` returns `{id: {status, answer, reason, source?, basis?}}`):
+- `status: 'skipped'`, `answer: ''`, a `reason`: the question or one of its options has text aimed at an AI (`AI_CHECK`,
+  `INJECTION`, `BOT_CHECK`). Never sent to the AI. The other questions are still answered. (Done on the branch.)
+- Tier 1, ID numbers (`ID_NUMBER`, new: SSN, passport, national ID, tax ID, bank account, routing and account numbers,
+  credit card, a driver's license number): `status: 'restricted'`, empty answer. Never sent to the AI.
+- Tier 2 and "own words" (`SENSITIVE_TOPICS`, new list of `(pattern, source)` replacing `PERSONAL_TOPICS` and the branch's
+  `RESTRICTED_TOPIC`): veteran status, legal status and citizenship, criminal history, dates of employment, degrees,
+  school names, date of birth, work authorization, sponsorship, notice period, non-compete and non-solicitation,
+  government employment, relatives, board seats and conflicts of interest, and (own words) whether the owner is 18 or
+  older / age. Sources: Standard answers, the owner's saved bank answers (never the AI's own `auto` ones) and the resume;
+  age uses Standard answers and the bank only; degree, school and job dates use the resume, which is always sent.
+  - Nothing written covers the topic: `status: 'needs_standard'`, empty answer, and the AI is not called.
+  - Covered: the AI is asked. Its reply must carry `basis`: at least three words in a row copied from the Standard
+    answers, the resume or the bank facts. No basis, or one not found there: `status: 'unknown'`, empty answer. No second
+    try, no generic default. An accepted answer has `source: 'ai'` and `basis`.
+  - Citizenship (Req 3): an answer that claims citizenship or permanent residency is kept when its `basis` itself states
+    citizenship or permanent residency; otherwise it is thrown away as before (`CLAIMS_MORE`).
+  - Bank answers on these topics (and on DOB and demographics) are now sent to the AI as applicant facts. Only ID
+    numbers and clearance stay out (`facts_from_bank`).
+- Tier 3, everything else (mother's maiden name, pay with no written position, gender, race/ethnicity, disability,
+  orientation, pronouns, any ordinary question): the existing ladder (AI, second try, fixed default), `source` `ai`,
+  `ai_generic` or `default`, which the review list already marks pending (`store.AI_SOURCES`). Nothing is written to
+  the bank (`learnable` already refuses demographic, pay and personal questions).
+  - Gender, race, Hispanic/Latino and disability: the saved EEO answer (`settings.eeo_fallbacks`) is used first, with
+    `source: 'eeo'`. With none, the question goes to the AI (tier 3). No built-in answer any more: `EEO_DEFAULTS` is
+    removed and `store.DEFAULT_SETTINGS['eeo_fallbacks']` becomes `{}`.
+  - Veteran: the saved EEO answer first; with none, tier 2 (above). The decline option is no longer picked by itself.
+  - Pay: a written position (Standard answers or bank) is applied as today (`must_be_stated`); with none, tier 3.
+- Start date: `start_monday(today)` returns the 4th Monday strictly after the date (done on the branch).
+- `classify_question` and the Workday repair paths keep their stricter rules (see Divergences).
+
+Extension (`filler/content.js`, `filler/panel/panel.js`):
+- `scan`: no blocker carries `aiCheck`. Text aimed at an AI (a field, a hidden field, the page) adds a `level: 'warn'`
+  note only.
+- `fill`: a field whose question or options match `AI_CHECK` gets `status: 'skipped'` with a `reason`, and stays empty.
+  The field agent meeting an AI check also gives `skipped`.
+- `formState` rows carry `skipped: true` for those fields; `autoBlockReason` does not count a skipped required field as
+  a required question with no answer. `AiCheckStop` and every AI-check stop in the panel are removed.
+
+Smart Filler (`smart-filler/src/engine.js`, `agent.js`; copied to `filler/workday/engine/` by `filler/workday/sync-engine.mjs`):
+- `fillApplication`: a field matching `AI_CHECK` is not filled and gets a row `{status: 'skipped', reason}` in
+  `result.pages[].fields`; an AI answer with status `skipped` (or the old `ai_check`) does the same; page text aimed at
+  an AI is logged only. A skipped required field is not a `required_empty` blocker, so it never makes `needs_human`.
+- The "identity question with nothing saved is never guessed" leave (engine.js ~1041) is removed: the server decides
+  the tier.
+- `AI_CHECK_SOURCE` stays identical in `server/ai.py`, `filler/lib/match.js` and `smart-filler/src/engine.js`.
+
+Auto Submit (Req 7): no new hold. The extension already submits with AI answers in place (`autoBlockReason` holds only
+on a blocker, a failed resume, an ID field or a blank required field), and AI answers go on the review list with source
+`ai`. Required questions left blank under tier 1, tier 2 or own words still hold the job (NeedsHuman).
 
 ## Size budget
-- Files: ~11 (see spec `areas`). Realistic change: server/ai.py plus 6 filler/Smart Filler files for the skip rule, CLAUDE.md, tests.
-- Lines: ~150 added, ~60 removed.
+- Files: server/ai.py, server/store.py, filler/content.js, filler/panel/panel.js, smart-filler/src/engine.js,
+  smart-filler/src/agent.js, the synced copies in filler/workday/engine/, and tests.
+- Lines (code, not tests): ~250 added, ~150 removed.
 - New libraries: none.
 
-## Steps (in order, after approval)
-1. Spec amendment for the wrong AC-5 example (docs PR, owner merges).
-2. Tests first (test-writer): AC-1 to AC-8.
-3. server/ai.py: skip instead of stop (rule 6 and ai_check branches); restricted list; invent rule; 4th Monday.
-4. filler/lib/match.js, filler/content.js, smart-filler/src/engine.js, smart-filler/src/recovery.js, filler/workday/engine/*: the same skip rule, kept identical by test (AC-6).
-5. CLAUDE.md line (AC-7).
-6. Run tests for every part changed, plus syntax-check; verifier; open PR.
+## Steps (in order)
+1. Spec amendment for the wrong AC-5 example (done, PR #29).
+2. Tests first (test-writer): AC-1 to AC-8 (done, 4bb18b8). Resume: correct the two owner-approved tests (mother's maiden
+   name is tier 3; Smart Filler AC-1/AC-2 on a plain non-Workday mock form) and add AC-4b, AC-9, AC-10, AC-11.
+3. server/ai.py and store.py: tiers as in Interface.
+4. Extension: skip instead of stop; skipped required fields don't hold Auto.
+5. Smart Filler: skip instead of stop; remove the identity leave; sync the Workday engine copy.
+6. Existing tests that assert the old stop (owner-approved, 2026-11-24): smart-filler/test/filler-ai-check.test.js,
+   filler-agent.test.js, server/test_server.py.
+7. Tests for every part changed, syntax check, `npm run test:workday-live` (never `--submit`), verifier, PR.
 
 ## Tests that prove it
 | Criterion | Test |
 |---|---|
 | AC-1, AC-2 | server test + extension and Smart Filler test with the BANANA trap question |
-| AC-3, AC-4 | server test: bank-miss on "How did you hear?" fills; bank-miss on veteran/mother's maiden name becomes NeedsHuman |
+| AC-3, AC-4, AC-4b, AC-4c | server tests: "How did you hear?" and mother's maiden name get an AI answer; ID numbers and uncovered tier 2 topics are never answered; a covered tier 2 topic is answered from the saved words |
+| AC-9 | server tests, one per topic group |
+| AC-10 | Auto Submit with an invented required answer is submitted on a mock form; the answer is on the review list as `ai` |
+| AC-11 | test reading README.md and docs/no-stop-filler.md |
 | AC-5 | server test: Mon 23 Nov → 21 Dec; Wed 25 Nov → 21 Dec (after the amendment) |
 | AC-6 | test comparing the three word lists |
 | AC-7 | test reading CLAUDE.md |
@@ -67,6 +121,15 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
 - Owner rule (chat, 2026-11-24): restricted questions use a saved answer only if it matches an offered option. Spec
   amended in PR #30. The built-in veteran "No" default was removed from `server/store.py` (not a saved answer).
 - start_monday keeps its name; its body now returns the 4th Monday strictly after the date.
+- Owner-approved test change (owner, chat, 2026-11-25, relayed with the owner's words "Yes, both"): (1) the locked AC-4
+  server test no longer lists mother's maiden name as never invented, because the amended spec makes it tier 3; (2) the
+  locked Smart Filler AC-1/AC-2 tests run on a plain non-Workday mock form instead of a page shaped like Workday, because
+  CLAUDE.md now forbids mock Workday tests. Workday is checked with `npm run test:workday-live` (never `--submit`).
+- The PR #30 rule ("restricted questions use a saved answer only if it matches an offered option") is replaced by the
+  amended tier 2 rule (PR #31, #35): a *similar* saved answer may be reasoned from, and the AI must quote it.
+- Kept stricter than the README on purpose (spec Design puts the tiers in server/ai.py only): the extension and Smart
+  Filler still treat date of birth as an ID field (never filled, holds Auto), and the Workday repair paths
+  (`classify_question`, recovery.js) keep their identity/strict groups. Both only stop more often, never invent more.
 
 ## Progress
 - 2026-11-24 Plan written. Stopped for owner approval (risk high). Found wrong worked example in intent/spec (see Correction above).
