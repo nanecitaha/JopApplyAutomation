@@ -142,3 +142,5 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
 - 2026-11-24 Still NOT DONE: extension (filler/content.js, filler/panel/panel.js), Smart Filler (smart-filler/src/engine.js, recovery.js, agent.js), Workday engine (filler/workday/engine/*), and their JS tests (smart-filler/test/ai-check.test.js, filler-ai-check.test.js, filler-agent.test.js).
 
 - 2026-11-25 Resumed: stuck (no commit for 24h; spec amended on main after the last commit: tiers, per-topic lists, Req 7-8, AC-9 to AC-11). Locked AC-4 test treats mother's maiden name as never invented; amended spec makes it tier 3. Asked the owner before changing it.
+- 2026-11-25 Owner approved the two locked-test changes ("Yes, both"). Tests corrected and AC-4b, AC-4c, AC-9, AC-10, AC-11 added (commit 267c7f2): server 20 of 24 failing before the code, Node 5 of 5.
+- 2026-11-25 Server tiers done (commit 39b0186): server acceptance 24 of 24 OK. 10 existing server tests check rules the amended spec replaced (identity, pay, bank-for-legal, start date 3 weeks); to be updated only with the owner's OK. test_repair's 1 error is pre-existing on main.
