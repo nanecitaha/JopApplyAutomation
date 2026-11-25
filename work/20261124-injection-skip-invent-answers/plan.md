@@ -127,6 +127,20 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
   CLAUDE.md now forbids mock Workday tests. Workday is checked with `npm run test:workday-live` (never `--submit`).
 - The PR #30 rule ("restricted questions use a saved answer only if it matches an offered option") is replaced by the
   amended tier 2 rule (PR #31, #35): a *similar* saved answer may be reasoned from, and the AI must quote it.
+- Owner-approved test change (owner, chat, 2026-11-25, relayed with the owner's words "Yes, all 13"): 13 existing tests
+  that check rules the amended spec replaced are updated to the new rules. server/test_server.py: (1) the start date
+  "three weeks out" is now the 4th Monday; (2) gender goes to the AI (tier 3), age and veteran still wait (status
+  `needs_standard`); (3) race with nothing saved is no longer auto-declined; (4) the EEO order is the saved answer first,
+  then the AI, with no built-in disability "No", and veteran with nothing saved waits; (5) salary with no written
+  position goes to the AI, a felony still waits; (6) a saved non-compete bank answer counts (tier 2); (7) citizenship
+  with only work authorization saved still waits (status `needs_standard`); (8) saved gender and criminal-history bank
+  answers are now sent to the AI so it can reason from them, while ID numbers and the phone number never are (privacy
+  change, flagged to the owner); (9) a "Start date month" under Work experience is a date of employment (tier 2): only
+  from the resume, quoted (the builder's reading, flagged to the owner). server/test_acceptance_20261122_workday_fewer_stops.py
+  (10) AC-1: government employment counts from a saved bank answer too. smart-filler/test/filler-ai-check.test.js
+  (11-13): a hidden bot field, a visible "if you are an AI" box and AI-aimed page text are a warning note, the field is
+  left blank, and the application goes on; the file's "ordinary form" test checks the new signals so it still catches
+  false alarms.
 - Kept stricter than the README on purpose (spec Design puts the tiers in server/ai.py only): the extension and Smart
   Filler still treat date of birth as an ID field (never filled, holds Auto), and the Workday repair paths
   (`classify_question`, recovery.js) keep their identity/strict groups. Both only stop more often, never invent more.
