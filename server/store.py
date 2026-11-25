@@ -20,8 +20,8 @@ DEFAULT_SETTINGS = {
     'skip_citizen_required': False,    # set per person: see "Setting up for a new person" in the README
     'skip_clearance_required': False,
     'standard_answers': '',       # your positions, in your words; the AI applies them to similar questions
-    # EEO questions with no "decline" option (docs/no-stop-filler.md, rule 3). Gender and race have no default.
-    'eeo_fallbacks': {'disability': 'No'},  # veteran status has no built-in answer: only one you save is used
+    # Your saved EEO answers (gender, race, Hispanic or Latino, veteran, disability), used before the AI is asked.
+    'eeo_fallbacks': {},  # only answers you save: no built-in answer for any category (owner's rule, 2026-11-24)
 }
 
 TRACKING_PARAMS = {'gh_src', 'source', 'src', 'ref', 'referrer', 'lever-source', 'lever-origin', 'utm_source',

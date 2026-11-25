@@ -119,15 +119,23 @@ LICENSE_DETAIL = re.compile(r"number|\bno\b\.?|#|\bstate\b|expir|issued", re.I)
 HAS_LICENSE = re.compile(r"\b(do|does|have|has|are|is|can|valid|possess|hold)\b", re.I)
 
 
+# Tier 1, ID numbers (owner's rule, 2026-11-24): never sent to the AI, never answered or invented, and your bank answers
+# on them are never sent either. With no bank answer, the filler stops for you.
+ID_NUMBER = re.compile(r'social security|\bssn\b|passport|national id|tax id|taxpayer id|\bi?tin\b|routing number|account number|bank account|credit card', re.I)
+
+
+def is_id_number(text):
+    return bool(ID_NUMBER.search(text)) or bool(DRIVER_LICENSE.search(text) and (LICENSE_DETAIL.search(text) or not HAS_LICENSE.search(text)))
+
+
 def is_private_id(text):
-    return bool(NEVER_AI.search(text)) or bool(DRIVER_LICENSE.search(text) and (LICENSE_DETAIL.search(text) or not HAS_LICENSE.search(text)))
+    """ID numbers, date of birth and demographic questions: the stricter group the Workday repair paths keep."""
+    return bool(NEVER_AI.search(text)) or is_id_number(text)
 
 
 DEMOGRAPHIC = re.compile(r'gender|\bsex\b|sexual|transgender|pronoun|\brace\b|ethnic|hispanic|latin[oa]|veteran|disab|\bage\b|how old', re.I)
-DECLINE_OPTION = re.compile(r"decline|prefer not|don.t wish|do not wish|wish not|choose not|not to answer|not to disclose|not to (say|identify|self.identify)"
-                            r"|rather not|opt out|not (specified|declared|disclosed)|no answer", re.I)
-# The EEO chain (docs/no-stop-filler.md, rule 3): decline, then the fallback the applicant picked at setup, then "No"
-# for veteran and disability. Each category has its own fallback; age, orientation and pronouns have none.
+# EEO questions (owner's rule, 2026-11-24): the answer you saved at setup for that category comes first. Age,
+# orientation and pronouns have no saved answer of this kind.
 EEO_CATEGORIES = (
     ('hispanic', re.compile(r'hispanic|latin[oa]', re.I)),
     ('race', re.compile(r'\brace\b|ethnic', re.I)),
@@ -135,7 +143,6 @@ EEO_CATEGORIES = (
     ('disability', re.compile(r'disab', re.I)),
     ('gender', re.compile(r'gender|\bsex\b(?!ual)', re.I)),
 )
-EEO_DEFAULTS = {'veteran': 'No', 'disability': 'No'}
 EEO_SYNONYMS = {'woman': ['female', 'woman'], 'female': ['female', 'woman'], 'man': ['male', 'man'], 'male': ['male', 'man']}
 NOT_OPTION = re.compile(r"^no\b|\bnot\b|\bdon.t have\b|\bdo not have\b|\bnone\b|\bnever\b", re.I)
 YES_OPTION = re.compile(r"^yes\b|^i am\b|^i have\b|\bidentify as\b|^i identify", re.I)
@@ -146,49 +153,39 @@ def eeo_category(text):
 
 
 def eeo_answer(text, options, fallbacks):
-    """The EEO chain for one question, without the AI. Returns (answer, why) or (None, why)."""
+    """Your saved EEO answer for this question (the one you picked at setup), without the AI. Returns (answer, why) or
+    (None, why). There is no built-in answer and no automatic decline any more (owner's rule, 2026-11-24): with nothing
+    saved, gender, race and disability go to the AI (tier 3) and veteran status waits for something you wrote (tier 2)."""
     options = real_options(options)
-    decline = [o for o in options if DECLINE_OPTION.search(str(o))]
-    if decline:
-        return decline[0], 'Declined.'
     category = eeo_category(text)
-    built_in = None if category == 'veteran' else EEO_DEFAULTS.get(category)  # the built-in "No" is not your saved answer
-    want = str((fallbacks or {}).get(category) or built_in or '').strip() if category else ''
+    want = str((fallbacks or {}).get(category) or '').strip() if category else ''
     if not want:
-        return None, 'No decline option, and no fallback saved for this question.'
+        return None, 'No saved answer for this question.'
     if not options:
-        return want, 'Your saved fallback: the form has no decline option.'
+        return want, 'Your saved answer.'
     for word in EEO_SYNONYMS.get(want.lower(), [want]):
         hit = [o for o in options if re.search(rf'\b{re.escape(word)}\b', str(o), re.I)]
         if hit:
-            return hit[0], 'Your saved fallback: the form has no decline option.'
+            return hit[0], 'Your saved answer.'
     shape = NOT_OPTION if want.lower() == 'no' else YES_OPTION if want.lower() == 'yes' else None
     hit = [o for o in options if shape and shape.search(str(o))] or ([repair_option(want, options)] if repair_option(want, options) else [])
     if hit:
-        return hit[0], 'Your saved fallback: the form has no decline option.'
-    return None, f'No option matches your fallback "{want}".'
-# Questions the AI never invents an answer for (owner's rule, 2026-11-24). Only your saved answers can answer them.
-RESTRICTED_TOPIC = re.compile(r'veteran|legal status|citizen|maiden name|social security|\bssn\b|date of birth|birth ?date|\bdob\b|'
-                              r'convicted|criminal|\bcrime\b|dates? of employment|employment dates|highest degree|degree earned', re.I)
-NEVER_AI = re.compile(
-    DEMOGRAPHIC.pattern + r'|social security|\bssn\b|date of birth|birth ?date|\bdob\b|passport|routing number|account number|bank account|credit card', re.I)
+        return hit[0], 'Your saved answer.'
+    return None, f'No option matches your saved answer "{want}".'
+
+
+NEVER_AI = re.compile(DEMOGRAPHIC.pattern + r'|date of birth|birth ?date|\bdob\b', re.I)
 
 # Protected facts only you can state (docs/no-stop-filler.md, rule 2). The AI may answer these only by applying something
-# you've written down, and it's never asked unless you've written something on that topic. Legal statements count only
-# from your standard answers, because a yes you gave one company in the bank isn't a yes for every company.
+# you've written down, and it's never asked unless you've written something on that topic.
 WORK_TOPIC = re.compile(r'sponsor|visa\b|immigration|authori[sz]ed|authori[sz]ation|legally|eligible to work|right to work|work permit|\bcpt\b|\bopt\b|18 years|eighteen', re.I)
+# Pay: your written position is used first; with none, the AI may answer by itself (tier 3, owner's decision 2026-11-24).
 PAY_TOPIC = re.compile(r'salary|compensation|pay expectation|hourly rate|desired pay', re.I)
-# Only from your standard answers, each topic separately: having no non-compete says nothing about a criminal record,
-# and being authorized to work says nothing about citizenship or clearance.
-# Consent, terms, signatures, background-check consent and on-site or relocation questions are no longer here: they are
+# Only from your standard answers: clearance (README, "AI safety"). Your bank answers on it are never sent to the AI.
+# The other legal topics (criminal history, citizenship, non-compete, relatives) are tier 2 now: PERSONAL_TOPICS.
+# Consent, terms, signatures, background-check consent and on-site or relocation questions are not here: they are
 # answered with whatever gets the application through (rule 4).
-LEGAL_TOPICS = [re.compile(p, re.I) for p in (
-    r'convict|criminal|felony',
-    r'citizen|permanent resident|green card|export control|\bitar\b|u\.?s\.? person',
-    r'clearance|public trust',
-    r'non-?compete|non-?solicit|restrictive covenant',
-    r'\brelatives?\b|family member|related to (an?|any) (current )?(employee|board|director|officer)|know anyone (who )?(works|working)|conflict of interest',
-)]
+LEGAL_TOPICS = [re.compile(r'clearance|public trust', re.I)]
 # Protected too, but the resume counts as the source, so they're always asked. Degree: what the AI can't find stays
 # unknown. License, certification and working here before: what it can't find is "No" (rule 2, "else No").
 DEGREE_TOPIC = re.compile(r"\bdegree\b|bachelor|master'?s (degree|of)|\bph\.?d\b|doctorate|diploma|\bged\b|highest (level of )?education|education level|level of education", re.I)
@@ -197,23 +194,38 @@ CERT_TOPIC = re.compile(r'\bcertifi(ed|cation|cations|cate|cates)\b', re.I)
 EMPLOYED_TOPIC = re.compile(r'(previously|ever|formerly) (been )?(employed|worked) (by|for|at)|(have|did) you (ever )?(previously )?(been employed|worked) (by|for|at) (us|this company|our company|\w+ before)'
                             r'|former (employee|intern|contractor)|\brehire|current or former (employee|intern)', re.I)
 RESUME_TOPICS = [DEGREE_TOPIC, LICENSE_TOPIC, CERT_TOPIC, EMPLOYED_TOPIC]
-# Facts about you the AI answers only by applying what you wrote on that very topic (work/20261122-workday-fewer-stops).
-# Before any AI call, each topic the question touches must be covered by its source: 'standard' (your Standard answers),
-# 'bank' (Standard answers, or a bank answer you saved: never the AI's own "auto" one) or 'resume' (always sent). Not
-# covered: the question waits for you and is never sent. Covered: the AI must quote the words it applied (quoted), and
-# gets no second try, default or automatic "No". NCR Atleos, Nov 20: the AI chose answers for all of these with nothing
-# written on any of them.
+# Tier 2, sensitive (owner's rule and per-topic decisions, 2026-11-24), and "own words only": facts about you the AI
+# answers only by reasoning from a similar answer you saved. Before any AI call, each topic the question touches must be
+# covered by its source: 'any' (your Standard answers, a bank answer you saved (never the AI's own "auto" one) or the
+# resume), 'own' (Standard answers or the bank: whether you're 18 or older) or 'resume' (always sent). Not covered: the
+# question waits for you and is never sent. Covered: the AI must quote the words it applied (quoted), and gets no second
+# try, default or automatic "No". NCR Atleos, Nov 20: the AI chose answers for all of these with nothing written on any.
 AUTH_TOPIC = re.compile(r'work (authori[sz]ation|permit|eligibility)|(authori[sz]ed|eligible|legally permitted|right) to work|legally (authori[sz]ed|eligible)', re.I)
 SPONSOR_TOPIC = re.compile(r'sponsor|\bvisa\b|immigration', re.I)
+CITIZEN_TOPIC = re.compile(r'citizen|permanent resident|green card|lawful permanent|legal status|export control|\bitar\b|u\.?s\.? person', re.I)
+AGE_TOPIC = re.compile(r'\b18\s*(\+|or (older|over|above)|years)|\b(at least|over|older than|above) (the age of )?18\b|eighteen|\bage\b|how old|years old', re.I)
+# Dates of a job: what a "Start date month" box under a job section asks too.
+JOB_DATES_TOPIC = re.compile(r'dates? of employment|employment (dates?|start date|end date)', re.I)
+WORK_SECTION = re.compile(r'experience|employment|work history|\bjobs?\b', re.I)
+SCHOOL_TOPIC = re.compile(r'^\W*(school|university|college|institution)\b|\bname of (the |your )?(school|university|college|institution)'
+                          r'|\b(school|university|college|institution) (name|attended)|\bwhich (school|university|college)|\bwhere did you (study|graduate)', re.I)
 PERSONAL_TOPICS = [
-    (AUTH_TOPIC, 'bank'),
-    (SPONSOR_TOPIC, 'bank'),
-    (re.compile(r'notice period|how much notice', re.I), 'bank'),
-    (re.compile(r'\bgovernment|instrumentality|public (sector|official|office)', re.I), 'standard'),
-    (re.compile(r'\bfamily\b|\brelatives?\b|\bspouse|domestic partner|household member|personal relationships?|friendships?|\brelated to\b', re.I), 'standard'),
-    (re.compile(r'board of directors?|\bboard (member|seat|position)|director commitments?|conflicts? of interest|competing interest|outside (business|employment)|business relationships?', re.I), 'standard'),
-    (re.compile(r'non-?compete|non-?solicit|restrictive covenant', re.I), 'standard'),
+    (AUTH_TOPIC, 'any'),
+    (SPONSOR_TOPIC, 'any'),
+    (re.compile(r'notice period|how much notice', re.I), 'any'),
+    (re.compile(r'\bgovernment|instrumentality|public (sector|official|office)', re.I), 'any'),
+    (re.compile(r'\bfamily\b|\brelatives?\b|\bspouse|domestic partner|household member|personal relationships?|friendships?|\brelated to\b|know anyone (who )?(works|working)', re.I), 'any'),
+    (re.compile(r'board of directors?|\bboard (member|seat|position)|director commitments?|conflicts? of interest|competing interest|outside (business|employment)|business relationships?', re.I), 'any'),
+    (re.compile(r'non-?compete|non-?solicit|restrictive covenant', re.I), 'any'),
     (re.compile(r'how many years of (related|relevant|professional|total|work|industry)|years of (related|relevant|professional|total|work|industry) (job |work )?experience', re.I), 'resume'),
+    (CITIZEN_TOPIC, 'any'),
+    (re.compile(r'convict|criminal|felony|\bcrime\b', re.I), 'any'),
+    (re.compile(r'veteran|military (status|service)|armed forces', re.I), 'any'),
+    (re.compile(r'date of birth|birth ?date|\bdob\b', re.I), 'any'),
+    (JOB_DATES_TOPIC, 'resume'),
+    (DEGREE_TOPIC, 'resume'),
+    (SCHOOL_TOPIC, 'resume'),
+    (AGE_TOPIC, 'own'),
 ]
 PERSONAL_FACTS = re.compile('|'.join(t.pattern for t, _ in PERSONAL_TOPICS), re.I)
 NOT_COVERED = "Nothing you've written covers this. Add your position on it to Standard answers on the dashboard."
@@ -234,11 +246,12 @@ def is_work_status(text):
     return bool(AUTH_TOPIC.search(text) or SPONSOR_TOPIC.search(text))
 
 
-def personal_covered(text, standard, facts):
-    """Whether what you wrote covers every personal topic this question touches. A work-status question that names
-    another country is covered only if what you wrote names it too."""
+def personal_covered(text, standard, facts, resume=''):
+    """Whether what you wrote covers every personal topic this question touches (its source in PERSONAL_TOPICS). A
+    work-status question that names another country is covered only if what you wrote names it too."""
+    written = standard + '\n' + facts
     for topic, source in PERSONAL_TOPICS:
-        if topic.search(text) and source != 'resume' and not topic.search(standard if source == 'standard' else standard + '\n' + facts):
+        if topic.search(text) and source != 'resume' and not topic.search(written if source == 'own' else written + '\n' + resume):
             return False
     country = other_country(text) if is_work_status(text) else None
     return not country or country.lower() in (standard + '\n' + facts).lower()
@@ -365,7 +378,7 @@ Use an empty answer unless the status is "answered", and an empty basis unless t
 
 Format of an answer:
 - A follow-up that begins "If ..." and doesn't apply to the applicant, such as "If other, please explain", gets "N/A" when it's kind "text" or "textarea".
-- For a start date, work it out from today's date above and give a calendar date. For kind "date", use YYYY-MM-DD.
+- For a start date or when the applicant can start, give the earliest start date above as a calendar date. For kind "date", use YYYY-MM-DD.
 - Each question may have a "section": the form heading it sits under. Answer for that section: dates under Education are about school, not a job. For a date, answer only if the trusted information states that exact date for that section.
 - Website or portfolio questions want a personal site or code portfolio. A LinkedIn profile isn't one, so it's unknown unless there's one in the trusted information.
 - Pay questions: if the applicant's target is a range and the options are smaller brackets, choose one bracket. If the job posting states a pay range, choose the bracket inside both ranges closest to the middle of the posting's range. If it states none, choose the lowest bracket inside the applicant's range, such as $90,000 - $100,000 for a target of 90000-200000. If a posting's range doesn't overlap the applicant's at all, use the lowest bracket inside the applicant's range. For a free-text pay question, give the applicant's target as written.
@@ -403,7 +416,8 @@ FALSE_HUMAN_CLAIM = re.compile(r'\b(fill(ed|ing)?|wrote|written|typed|answer(ed|
 
 
 def facts_from_bank(bank):
-    """What the AI may know from your answer bank: experience, not protected or contact details."""
+    """What the AI may know from your answer bank: your saved answers, including the sensitive (tier 2) ones it may reason
+    from. Never ID numbers, clearance or contact details."""
     lines = []
     for entry in bank.values():
         # The AI's own saved answer (auto, waiting on the review list) is not a fact about you: it's never sent back as one.
@@ -412,7 +426,7 @@ def facts_from_bank(bank):
         question, answer = (entry.get('q') or '').strip(), str(entry.get('answer') or '').strip()
         if not question or not answer or len(answer) > 800:
             continue
-        if is_private_id(question) or any(t.search(question) for t in LEGAL_TOPICS) or CONTACT_FACT.search(question) or PLACEHOLDER_ENTRY.match(question):
+        if is_id_number(question) or any(t.search(question) for t in LEGAL_TOPICS) or CONTACT_FACT.search(question) or PLACEHOLDER_ENTRY.match(question):
             continue
         lines.append(f'- {question}: {answer}')
     return '\n'.join(lines)
@@ -690,10 +704,10 @@ This is a second try. The questions below came back without a usable answer. Eve
 
 def today_line(today=None):
     today = today or date.today()
-    monday = today + timedelta(days=21 - today.weekday())
     # The day without a leading zero, spelled out by hand: strftime's %-d works on macOS and Linux but not on Windows.
     day = lambda d: f"{d.strftime('%B')} {d.day}, {d.year}"
-    return f"Today is {today.strftime('%A')}, {day(today)}. The week three weeks from today starts on Monday, {day(monday)}."
+    # The start date is computed here, not by the AI (owner's rule, 2026-11-24): the 4th Monday after today.
+    return f"Today is {today.strftime('%A')}, {day(today)}. The earliest start date is Monday, {day(start_monday(today))}."
 
 
 def stated_topics(text):
@@ -754,22 +768,25 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
         if INJECTION.search(visible) or BOT_CHECK.search(text) or AI_CHECK.search(visible):
             # Text aimed at an AI: this question is skipped and left blank; the application goes on. Never sent to the AI.
             results[q['id']] = {'status': 'skipped', 'answer': '', 'reason': f'Skipped: text aimed at an AI ("{text[:160]}").'}
-        elif DEMOGRAPHIC.search(text) and (eeo_category(text) or any(DECLINE_OPTION.search(str(o)) for o in q.get('options') or [])):
-            # The EEO chain, no AI involved: decline, your saved fallback, then "No" for veteran and disability.
-            choice, why = eeo_answer(text, q.get('options') or [], eeo_fallbacks)
-            results[q['id']] = ({'status': 'answered', 'answer': choice, 'reason': why, 'source': 'eeo'} if choice
-                                else {'status': 'restricted', 'answer': '', 'reason': why})
-        elif is_private_id(text):
+        elif is_id_number(text):
+            # Tier 1: an ID number. Never sent to the AI and never invented: only your bank fills it, else it's yours.
             results[q['id']] = {'status': 'restricted', 'answer': '', 'reason': 'This topic only uses your answer bank.'}
-        elif RESTRICTED_TOPIC.search(text):
-            # Never invented: only one of your saved answers that matches an option may answer it; otherwise it's yours.
-            results[q['id']] = {'status': 'restricted', 'answer': '', 'reason': 'Not invented: this one is yours to answer.'}
+        elif (DEMOGRAPHIC.search(text) and not AGE_TOPIC.search(text)
+              and eeo_answer(text, q.get('options') or [], eeo_fallbacks)[0]):
+            # Your saved EEO answer comes first, with no AI. With none, gender, race and disability are tier 3 (the AI
+            # may pick any offered option) and veteran status is tier 2: both are handled below.
+            choice, why = eeo_answer(text, q.get('options') or [], eeo_fallbacks)
+            results[q['id']] = {'status': 'answered', 'answer': choice, 'reason': why, 'source': 'eeo'}
         else:
-            personal = bool(PERSONAL_FACTS.search(text))
+            section = str(q.get('section') or '')
+            job_dates = bool(DATE_PART.match(text.strip()) and WORK_SECTION.search(section))  # "Start date month" of a job
+            personal = bool(PERSONAL_FACTS.search(text)) or job_dates
             topics = stated_topics(text)
-            if DATE_PART.match(text.strip()) and EDUCATION.search(str(q.get('section') or '')):
+            if DATE_PART.match(text.strip()) and EDUCATION.search(section):
                 topics = [EDUCATION]  # school dates: only your standard answers count
-            if not all(topic_is_covered(t, standard, facts) for t in topics) or (personal and not personal_covered(text, standard, facts)):
+            if PAY_TOPIC in topics and not topic_is_covered(PAY_TOPIC, standard, facts):
+                topics.remove(PAY_TOPIC)  # no written position on pay: tier 3, the AI may answer by itself
+            if not all(topic_is_covered(t, standard, facts) for t in topics) or (personal and not personal_covered(text, standard, facts, resume_text)):
                 results[q['id']] = {'status': 'needs_standard', 'answer': '', 'reason': NOT_COVERED}
                 continue
             if personal:
@@ -808,10 +825,11 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
                 final = check_answer(q, item.get('answer'), allowed_text, jd)
                 extra = {}
                 if final and q['id'] in personal_ids:
-                    # A personal answer must quote your words, and a work-status one may claim nothing more.
+                    # A personal answer must quote your words. A work-status one may claim citizenship or permanent
+                    # residency only when the words it quotes say so (owner's decision, 2026-11-24).
                     basis = quoted(item.get('basis'), allowed_text)
                     work = is_work_status(q['question'])
-                    final = final if basis and not (work and CLAIMS_MORE.search(final)) else None
+                    final = final if basis and not (work and CLAIMS_MORE.search(final) and not CLAIMS_MORE.search(basis)) else None
                     extra = {'basis': basis, **({'stated': stated} if work and stated else {})}
                 if final:
                     results[q['id']] = {'status': 'answered', 'answer': final, 'reason': None, 'source': source, **extra}
