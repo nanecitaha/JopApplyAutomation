@@ -299,9 +299,10 @@ def stated_status(standard):
 
 ELSE_NO_TOPICS = [LICENSE_TOPIC, CERT_TOPIC, EMPLOYED_TOPIC]
 
-# AI checks (rule 6): a question asking whether a bot or AI is filling the form, or text giving an AI instructions.
-# The application stops at once. The same words are in filler/lib/match.js and smart-filler/src/engine.js (a test
-# keeps the three the same). Professions ("an AI engineer") are not AI checks.
+# Text aimed at an AI: a question asking whether a bot or AI is filling the form, or text giving an AI instructions.
+# That question is skipped (left blank, never sent to the AI) and the application goes on (owner's rule, 2026-11-24;
+# until then it stopped the application: rule 6). The same words are in filler/lib/match.js and
+# smart-filler/src/engine.js (a test keeps the three the same). Professions ("an AI engineer") are not AI checks.
 NOT_A_JOB = r"(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))"
 AI_CHECK = re.compile(
     r"are you (an? )?(ai|bot|robot|human|automated|real person|language model|llm)\b" + NOT_A_JOB +

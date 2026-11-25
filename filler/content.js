@@ -26,7 +26,7 @@
   }
 
   // There for the code but not for a person (docs/no-stop-filler.md, rule 6): see-through, tiny or off the page. Such
-  // a text box is never filled; one that mentions bots or AI stops the application (aiCheck).
+  // a text box is never filled; one that mentions bots or AI is noted on the page (aiCheck), and the application goes on.
   function concealed(el) {
     if (!el || !el.isConnected) return true;
     for (let n = el, i = 0; n && n.nodeType === 1 && i < 6; n = n.parentElement, i++) if (getComputedStyle(n).opacity === '0') return true;
@@ -509,7 +509,7 @@
 
   // Every question still empty after filling, whatever the reason: no match, a failed fill, or a fill that didn't stick.
   function blanks() {
-    return { items: collect().filter(f => f.question && !SENSITIVE.test(f.question) && !getValue(f)).map(f => {
+    return { items: collect().filter(f => f.question && !SENSITIVE.test(f.question) && !isAiCheck(f) && !getValue(f)).map(f => {
       const r = report.get(f.fid) || {};
       return { fid: f.fid, question: f.question, kind: f.kind, options: f.options || [], required: isRequired(f), entryId: r.entryId || null, filled: r.status || 'unknown', isNew: !report.has(f.fid), section: sectionOf(f.el) };
     }) };
@@ -991,10 +991,13 @@
     document.querySelectorAll('[data-jaf-hl]').forEach(t => { t.style.outline = ''; t.style.outlineOffset = ''; delete t.dataset.jafHl; });
   }
 
-  // ---------- AI checks (rule 6) ----------
+  // ---------- text aimed at an AI (owner's rule, 2026-11-24) ----------
+  // A question whose text or options are aimed at an AI is skipped: left blank, never sent to the AI, and the
+  // application goes on. (Until 2026-11-24 it stopped the application: docs/no-stop-filler.md, rule 6.)
   const isAiCheck = f => M.AI_CHECK.test([f.question, ...(f.options || [])].join(' '));
-  // The words that make this form an AI check, or null. Fields and their hints use the full list; a hidden field also
-  // stops on "bot" or "honeypot"; the page as a whole (it holds the job posting) only on words aimed straight at an AI.
+  const SKIPPED = 'Skipped: text aimed at an AI. Left blank; the application goes on.';
+  // The words aimed at an AI on this form, or null. Fields and their hints use the full list; a hidden field also
+  // counts on "bot" or "honeypot"; the page as a whole (it holds the job posting) only on words aimed straight at an AI.
   function aiCheck() {
     for (const f of collect()) {
       if (isAiCheck(f)) return f.question || (f.options || []).join(' ');
@@ -1018,7 +1021,7 @@
   function blockers() {
     const b = [];
     const trap = aiCheck();
-    if (trap) b.push({ level: 'block', aiCheck: true, text: `AI check: "${String(trap).slice(0, 160)}". This application stops here and is never answered.` });
+    if (trap) b.push({ level: 'warn', text: `Text aimed at an AI: "${String(trap).slice(0, 160)}". That question is skipped and left blank; the application goes on.` });
     const widgets = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey]')];
     // Invisible reCAPTCHA still renders an anchor iframe (size=invisible) inside the corner badge.
     const invisible = w => /invisible/.test((w.getAttribute('data-size') || '') + (w.getAttribute('src') || '')) || !!w.closest('.grecaptcha-badge');
@@ -1137,7 +1140,7 @@
         out.push(before.item);
         continue;
       }
-      if (isAiCheck(f)) { out.push({ ...base, status: 'ai_check' }); highlight(f, 'unknown'); continue; } // never answered (rule 6)
+      if (isAiCheck(f)) { out.push({ ...base, status: 'skipped', reason: SKIPPED }); continue; } // left blank, never answered
       if (SENSITIVE.test(q)) { out.push({ ...base, status: 'sensitive' }); highlight(f, 'unknown'); continue; }
 
       // "Start date year" means something different on every form, so a saved answer can't be trusted for it.
@@ -1160,7 +1163,7 @@
       else if (!m.entry.answer) { status = m.kind === 'exact' ? 'needs' : 'unknown'; if (status === 'unknown') m = null; }
       else {
         const r = await fillOrAgent(f, m.entry.answer, m.entry.hints, agent);
-        if (r.aiCheck) { out.push({ ...base, status: 'ai_check' }); highlight(f, 'unknown'); continue; } // the panel stops (rule 6)
+        if (r.aiCheck) { out.push({ ...base, status: 'skipped', reason: SKIPPED }); continue; } // the field agent met text aimed at an AI
         status = !r.ok ? 'failed' : (m.kind === 'exact' && !m.entry.verify ? 'filled' : 'fuzzy');
         if (r.ok) progressed();
       }
@@ -1276,7 +1279,7 @@
       const answer = sensitive ? '' : getValue(f);
       const r = report.get(f.fid);
       return { question: f.question, kind: f.kind, options: f.options || [], required: isRequired(f), answer, sensitive,
-        entryId: r && r.entryId, source: sensitive ? 'none' : sourceOf(r, answer) };
+        skipped: isAiCheck(f), entryId: r && r.entryId, source: sensitive ? 'none' : sourceOf(r, answer) };
     }) };
   }
 

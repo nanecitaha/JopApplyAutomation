@@ -174,9 +174,6 @@ async function fillPage(tab) {
   const uploadFrame = scans.find(s => s.res.resumeInput);
   if (!fieldCount && !uploadFrame) blockers.push({ level: 'block', text: "No form fields found. Click the site's Apply button first, then press Fill again." });
   renderBlockers(blockers);
-  // An AI check (docs/no-stop-filler.md, rule 6): nothing is filled, uploaded or asked, and nothing is ever submitted.
-  const trap = blockers.find(b => b.aiCheck);
-  if (trap) { status(trap.text); return { blockers, fieldCount, resume: { attempted: false }, hasUpload: !!uploadFrame, aiCheck: trap.text }; }
   // Don't pay for a resume or AI answers on a page that can't be submitted anyway.
   const blocked = blockers.some(b => b.level === 'block');
 
@@ -189,35 +186,24 @@ async function fillPage(tab) {
   checkStalled();
 
   status('Filling fields…');
-  try {
-    // An in-person job's resume shows that job's city; the form's location questions must say the same.
-    const place = await jobApi('/job-location', { url: (currentJob && currentJob.jobUrl) || tab.url });
-    fillOverrides = place && place.inPerson && place.formLocation ? { location: place.formLocation } : {};
-    const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides, agent: !!settings.useAi });
-    items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
-    stopOnAiCheck(items);
+  // An in-person job's resume shows that job's city; the form's location questions must say the same.
+  const place = await jobApi('/job-location', { url: (currentJob && currentJob.jobUrl) || tab.url });
+  fillOverrides = place && place.inPerson && place.formLocation ? { location: place.formLocation } : {};
+  const fills = await sendAll({ type: 'fill', threshold: Number(settings.threshold) || 0.6, overrides: fillOverrides, agent: !!settings.useAi });
+  items = fills.flatMap(f => (f.res.items || []).map(it => ({ ...it, frameId: f.frameId })));
+  checkStalled();
+  await fillAgainIfNeeded();
+  checkStalled();
+  // Before paying for AI answers: a form this person can't qualify for gets skipped in a batch.
+  if (currentJob) {
+    const check = await jobApi('/job-check', { questions: items.map(i => i.question) });
+    if (check.skipReason) { renderResults(); return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, skipReason: check.skipReason }; }
+  }
+  if (settings.useAi && !blocked) {
+    await askAi();
+    // An answer can reveal a follow-up question, so look once more.
+    if (await fillAgainIfNeeded()) await askAi();
     checkStalled();
-    await fillAgainIfNeeded();
-    stopOnAiCheck(items);
-    checkStalled();
-    // Before paying for AI answers: a form this person can't qualify for gets skipped in a batch.
-    if (currentJob) {
-      const check = await jobApi('/job-check', { questions: items.map(i => i.question) });
-      if (check.skipReason) { renderResults(); return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, skipReason: check.skipReason }; }
-    }
-    if (settings.useAi && !blocked) {
-      await askAi();
-      // An answer can reveal a follow-up question, so look once more.
-      if (await fillAgainIfNeeded()) { stopOnAiCheck(items); await askAi(); }
-      checkStalled();
-    }
-  } catch (e) {
-    if (!(e instanceof AiCheckStop)) throw e;
-    blockers.push({ level: 'block', aiCheck: true, text: e.message });
-    renderBlockers([blockers[blockers.length - 1]]);
-    renderResults();
-    status(e.message);
-    return { blockers, fieldCount, resume, hasUpload: !!uploadFrame, aiCheck: e.message };
   }
   renderResults();
   refreshSpend();
@@ -264,13 +250,9 @@ async function run() {
   }
 }
 
-// An AI check on the form (docs/no-stop-filler.md, rule 6): the application stops at once, nothing more is filled.
-class AiCheckStop extends Error {}
-const aiCheckText = q => `AI check: "${String(q || '').slice(0, 160)}". This application stops here and is never answered.`;
-function stopOnAiCheck(list) {
-  const hit = list.find(i => i.status === 'ai_check');
-  if (hit) throw new AiCheckStop(aiCheckText(hit.question));
-}
+// Text aimed at an AI (owner's rule, 2026-11-24): that question is skipped and left blank; the application goes on.
+const SKIPPED = 'Skipped: text aimed at an AI. Left blank; the application goes on.';
+const skipIt = it => { it.status = 'skipped'; it.reason = SKIPPED; };
 
 // Questions the bank couldn't answer go to the server. Whatever comes back has already passed its safety checks.
 async function askAi() {
@@ -302,15 +284,13 @@ async function askAi() {
     open.forEach(it => { it.aiNote = 'The AI could not be asked.'; });
     return;
   }
-  // Checked before anything is filled: one AI check means none of these answers go in.
-  const trap = open.find(it => (r.answers[key(it)] || {}).status === 'ai_check');
-  if (trap) { trap.status = 'ai_check'; throw new AiCheckStop(aiCheckText(trap.question)); }
   for (const it of open) {
     const a = r.answers[key(it)];
     if (!a) continue;
+    if (a.status === 'skipped' || a.status === 'ai_check') { skipIt(it); continue; } // the server read it as aimed at an AI
     if (a.status !== 'answered') { it.aiNote = a.reason; continue; }
     const done = await sendFrame(it.frameId, { type: 'fillAi', fid: it.fid, answer: a.answer, source: a.source, agent: !!settings.useAi, searchBox: it.kind === 'combo' && !(it.options || []).length });
-    if (done && done.aiCheck) { it.status = 'ai_check'; throw new AiCheckStop(aiCheckText(it.question)); } // the field agent met one
+    if (done && done.aiCheck) { skipIt(it); continue; } // the field agent met text aimed at an AI
     if (done && done.ok) { it.status = 'ai'; it.answer = a.answer; it.aiSource = a.source || 'ai'; }
     else it.aiNote = "The AI's answer couldn't be put in this field.";
   }
@@ -459,6 +439,8 @@ function renderResults() {
     }
   }
   if (sens.length) ak.append(h('div', { class: 'blocker warn' }, `⚠ ${sens.length} sensitive field(s) (SSN, date of birth, IDs…) left for you. These are never stored.`));
+  const skipped = items.filter(i => i.status === 'skipped');
+  if (skipped.length) ak.append(h('div', { class: 'blocker warn' }, `⚠ ${skipped.length} question(s) with text aimed at an AI skipped and left blank: ${skipped.map(i => i.question).join('; ').slice(0, 200)}`));
 }
 
 async function resolveFuzzy(it, action) {
@@ -1007,7 +989,6 @@ async function applyToCurrent(tab) {
   batch.resumeSource = result.resume.source;
   batch.answers = await formState();
 
-  if (result.aiCheck) return { outcome: 'needs_human', reason: result.aiCheck }; // in Manual too: never waits for Submit
   if (result.skipReason) return { outcome: 'skipped', reason: result.skipReason };
   const closed = result.blockers.find(b => /looks closed/.test(b.text));
   if (closed) return { outcome: 'closed', reason: closed.text };
@@ -1031,7 +1012,9 @@ async function autoBlockReason(result) {
   const fields = batch.answers || [];
   const sensitive = fields.find(f => f.sensitive);
   if (sensitive) return `Sensitive question: ${sensitive.question}`;
-  const blank = fields.filter(f => f.required && !f.answer);
+  // A question skipped as text aimed at an AI is left blank on purpose and doesn't hold the job (owner, 2026-11-24).
+  const skipped = new Set(items.filter(i => i.status === 'skipped').map(i => i.question));
+  const blank = fields.filter(f => f.required && !f.answer && !f.skipped && !skipped.has(f.question));
   if (blank.length) return `Required question(s) with no answer: ${blank.map(f => f.question).join('; ').slice(0, 300)}`;
   return null;
 }
@@ -1043,25 +1026,22 @@ async function pageChecks() {
 const anyConfirmed = checks => checks.some(c => c.confirmed);
 
 // The site flagged fields after Submit (docs/no-stop-filler.md, step 5): each flagged question is answered by the
-// answer ladder and put in by the known ways or the field agent. Returns how many were fixed, or an AI-check reason.
+// answer ladder and put in by the known ways or the field agent. Returns how many were fixed. A flagged question aimed
+// at an AI stays blank.
 async function repairFlagged() {
-  const flagged = (await sendAll({ type: 'errorFields' })).flatMap(({ frameId, res }) => (res.items || []).map(it => ({ ...it, frameId })));
+  const flagged = (await sendAll({ type: 'errorFields' })).flatMap(({ frameId, res }) => (res.items || []).map(it => ({ ...it, frameId })))
+    .filter(it => !it.aiCheck);
   if (!flagged.length || !settings.useAi) return { fixed: 0 };
-  const trap = flagged.find(it => it.aiCheck);
-  if (trap) return { aiCheck: aiCheckText(trap.question) };
   status(`The site flagged ${flagged.length} field(s). Fixing them…`);
   const key = it => `${it.frameId}:${it.key}`;
   const r = await jobApi('/ai/answer', { url: (currentJob && currentJob.jobUrl) || currentPageUrl, jd: $('jdOverride').value.trim(),
     questions: flagged.map(it => ({ id: key(it), question: it.question, kind: it.kind, options: it.options })) });
   if (!r.answers || r.ok === false) return { fixed: 0 };
-  const hit = flagged.find(it => (r.answers[key(it)] || {}).status === 'ai_check');
-  if (hit) return { aiCheck: aiCheckText(hit.question) };
   let fixed = 0;
   for (const it of flagged) {
     const a = r.answers[key(it)];
     if (!a || a.status !== 'answered') continue;
     const done = await sendFrame(it.frameId, { type: 'agentAnswer', key: it.key, answer: a.answer });
-    if (done && done.aiCheck) return { aiCheck: done.aiCheck };
     if (done && done.ok) fixed++;
   }
   return { fixed };
@@ -1095,7 +1075,6 @@ async function autoSubmit(again = false) {
       // Once: fix what the site flagged, then Submit again.
       if (!again) {
         const repair = await repairFlagged().catch(() => ({ fixed: 0 }));
-        if (repair.aiCheck) return { outcome: 'needs_human', reason: repair.aiCheck, submitted: true };
         if (repair.fixed) { batch.answers = await formState(); return autoSubmit(true); }
       }
       return { outcome: 'needs_human', reason: 'The site rejected the form: it shows errors.', submitted: true };
