@@ -96,7 +96,6 @@ try {
   check(pw.length >= 12 && /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /\d/.test(pw), 'the password is a strong random one');
 
   const db = new DatabaseSync(join(TMP, 'jobs.db'));
-  const testUser = db.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
   const acct = db.prepare("SELECT * FROM accounts WHERE email = 'testy@example.com'").get();
   check(acct && acct.password === pw, 'the account and its password were saved in the test database', JSON.stringify(acct));
   check(mock.log.steps.length >= 5, 'every page before Review was filled and moved on from', `${mock.log.steps.length} steps`);
@@ -111,11 +110,10 @@ try {
   // the app marks it as being sent. This second run signs in with the account the first one made.
   const autoUrl = `${mock.base}/job-wdaccount?auto=1`;
   const stamp = new Date().toISOString();
-  db.prepare("INSERT INTO jobs (url, ats, board, company, title, apply_url, first_seen, last_seen) VALUES (?, 'workday', 'acme', 'Acme', 'Engineer', ?, ?, ?)").run(autoUrl, autoUrl, stamp, stamp);
-  db.prepare("INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, ?, 'Applying', ?, ?)").run(testUser, autoUrl, stamp, stamp);
-  const runId = db.prepare("INSERT INTO application_runs (user_id, mode, requested, planned, started_at) VALUES (?, 'auto', 1, 1, ?)").run(testUser, stamp).lastInsertRowid;
-  const appId = Number(db.prepare("INSERT INTO applications (user_id, run_id, job_url, apply_url, company, title, mode, status, started_at) VALUES (?, ?, ?, ?, 'Acme', 'Engineer', 'auto', 'in_progress', ?)")
-    .run(testUser, runId, autoUrl, autoUrl, stamp).lastInsertRowid);
+  db.prepare("INSERT INTO jobs (url, ats, board, company, title, apply_url, first_seen, last_seen, status) VALUES (?, 'workday', 'acme', 'Acme', 'Engineer', ?, ?, ?, 'Applying')").run(autoUrl, autoUrl, stamp, stamp);
+  const runId = db.prepare("INSERT INTO application_runs (mode, requested, planned, started_at) VALUES ('auto', 1, 1, ?)").run(stamp).lastInsertRowid;
+  const appId = Number(db.prepare("INSERT INTO applications (run_id, job_url, apply_url, company, title, mode, status, started_at) VALUES (?, ?, ?, 'Acme', 'Engineer', 'auto', 'in_progress', ?)")
+    .run(runId, autoUrl, autoUrl, stamp).lastInsertRowid);
   const autoStart = await (await fetch(`${BASE}/smart-fill/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url: autoUrl, company: 'Acme', applicationId: appId }) })).json();
   check(autoStart.ok, 'the server started the filler for an Auto batch job', autoStart.message);
@@ -125,7 +123,7 @@ try {
   check(mock.log.submitted === 1, 'it was sent exactly once', `${mock.log.submitted} submits`);
   const sent = db.prepare('SELECT status, submitted_at FROM applications WHERE id = ?').get(appId);
   check(sent.status === 'submitting' && !!sent.submitted_at, 'the app recorded it as being sent before Submit', JSON.stringify(sent));
-  check(db.prepare('SELECT status FROM user_jobs WHERE user_id = ? AND url = ?').get(testUser, autoUrl).status === 'Unconfirmed', 'the job is never offered again (Unconfirmed until the panel records Applied)');
+  check(db.prepare('SELECT status FROM jobs WHERE url = ?').get(autoUrl).status === 'Unconfirmed', 'the job is never offered again (Unconfirmed until the panel records Applied)');
 
   // A checkout with no data folder of its own (a fresh worktree) has no live database beside it to check.
   const livePath = resolve(ROOT, 'data/jobs.db');

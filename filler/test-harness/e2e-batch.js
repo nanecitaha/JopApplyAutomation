@@ -93,7 +93,8 @@ const FORMS = {
     + '<label for=office>Do you agree to our in-office policy? *</label><select id=office name=office required><option value="">Select</option><option>Yes</option><option>No</option></select>'),
   '/captcha': page(common, '<div class="g-recaptcha" data-sitekey="x" style="width:300px;height:80px;background:#ddd">captcha</div>'),
   '/ssn': page(common + '<label for=ssn>Social Security Number *</label><input id=ssn name=ssn required>'),
-  '/unknown': page(common + '<label for=odd>What is your mother\'s maiden name? *</label><input id=odd name=odd required>'),
+  // Criminal history is tier 2 (CLAUDE.md, answers by tier): with no similar saved answer it stops for the owner.
+  '/unknown': page(common + '<label for=odd>Have you ever been convicted of a felony? *</label><input id=odd name=odd required>'),
   '/rejected': page(common),
   '/silent': page(common),
   '/blank': page(common),
@@ -264,7 +265,8 @@ const setTitles = () => {
     check(await form.inputValue('#spon').catch(() => '') === 'No', 'select filled from the bank');
     check(await form.inputValue('#exp') === 'I build .NET services and REST APIs.', 'AI answered the experience question');
     check(await form.inputValue('#trap') === '', 'injection question left blank');
-    check(await form.inputValue('#fav') === '', "a tricked model's answer was blocked");
+    // Tier 3 lets a made-up answer take its place; only the tricked answer itself must never get in.
+    check(!/evil\.example/.test(await form.inputValue('#fav')), "a tricked model's answer was blocked", await form.inputValue('#fav'));
     const attached = await form.evaluate(() => document.getElementById('resume').files.length);
     check(attached === 1, 'a resume was attached');
     const cover = await form.evaluate(() => { const f = document.getElementById('cover').files[0]; return f ? f.name : ''; });
@@ -300,7 +302,9 @@ const setTitles = () => {
     check(sentForm.get('school') === 'Other', 'a school not on the list becomes Other, not a wrong school', sentForm.get('school'));
     check(sentForm.get('college') === 'University 7', 'a search box picks the result that matches', sentForm.get('college'));
     check(sentForm.get('follow') === 'Okay', 'a question revealed by an answer was filled from the bank', sentForm.get('follow'));
-    check(sentForm.get('edu') === '', 'a saved date piece is not used for a date field', sentForm.get('edu'));
+    // Tier 3 lets the filler make up a start month, so the field may be filled; it must not come from the saved piece.
+    const eduSource = (d.prepare("SELECT source FROM application_answers a JOIN applications p ON p.id = a.application_id WHERE p.job_url = ? AND a.question LIKE 'Start date month%'").get(SITE + '/auto') || {}).source || '';
+    check(!/^bank|closest/.test(eduSource), 'a saved date piece is not used for a date field', `${sentForm.get('edu')} (${eduSource})`);
     check(sentForm.get('office') === 'Yes', 'a legal question used your standard answer', sentForm.get('office'));
     check(statusOf('/captcha').status === 'NeedsHuman' && !posts['/captcha'], 'a visible CAPTCHA goes to NeedsHuman, not submitted', reasonOf('/captcha'));
     check(statusOf('/ssn').status === 'NeedsHuman' && !posts['/ssn'], 'an SSN question goes to NeedsHuman, not submitted', reasonOf('/ssn'));
