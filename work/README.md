@@ -7,7 +7,7 @@ One folder per work item: `work/<id>/`, where `<id>` is the date plus a short sl
 | `intent.md` | `/intent-capture`, from the owner's own words | the owner says "accept" in chat |
 | `spec.md` | `/spec-writer` | the owner merges the `docs/<id>` PR |
 | `plan.md` | the builder (`/build-item`), including its *Progress* log | high risk: the owner approves it. Otherwise it is reviewed with the PR |
-| `verification.md` | the `verifier` subagent | CI's *Evidence check* re-runs every test it cites |
+| `verification.md` | the `verifier` subagent | CI's *Evidence check* re-runs every test it cites (CI is off for now, owner 2026-11-24: run `.claude/scripts/evidence-check.sh` locally) |
 | `evidence/` | the builder and verifier (screenshots and similar) | part of the code PR |
 
 The acceptance tests live in `tests/acceptance/` (`ACCEPTANCE_DIR` in `.claude/hooks/kit.conf`).

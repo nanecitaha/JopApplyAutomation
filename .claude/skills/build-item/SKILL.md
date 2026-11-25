@@ -89,6 +89,7 @@ spec names, and only so they check the behaviour the spec states.
 
 ## 5. Verify (at most MAX_VERIFY_ROUNDS rounds)
 1. Run build, test and lint from `CLAUDE.md`, and fix the code until all three pass. Never weaken, skip or delete a test to get to green.
+   **Workday change:** also run `cd smart-filler && npm run test:workday-live` until it passes. Never pass `--submit`.
 2. **UI work:** if a browser or screenshot tool is available, run the app, take a screenshot, compare it with the spec or mock, and adjust. Save the screenshots in `work/<id>/evidence/`.
 3. Ask the `verifier` subagent to verify `<id>`. It writes `work/<id>/verification.md` and runs the evidence check. Log the outcome as `Verify round <n>: PASS` or `FAIL`.
    - If the result is FAIL or INCOMPLETE, fix the problem and start the next round.

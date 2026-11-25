@@ -7,7 +7,7 @@ The reviewer comments only. It never edits, pushes, approves or merges. The owne
 - the PR diff and the surrounding code
 - `work/<id>/intent.md`, `spec.md`, `plan.md` and `verification.md`
 - `CLAUDE.md`
-- the PR's evidence pack and the CI result, including the *Evidence check* step
+- the PR's evidence pack and the CI result, including the *Evidence check* step. **CI is off for now** (owner, 2026-11-24). Use the evidence pack's local `evidence-check.sh` output, and run the script yourself.
 
 ## Passes (run every one, on every PR)
 1. **Correctness:** logic errors, unhandled inputs and edge cases, broken error handling, race conditions, data loss.
@@ -35,7 +35,7 @@ The reviewer comments only. It never edits, pushes, approves or merges. The owne
    - skip the spec's *Real-world check*
 8. **Conventions:** the project conventions written in `CLAUDE.md`.
 9. **Evidence:**
-   - CI is green, including *Evidence check*, which re-runs every test that `verification.md` cites.
+   - CI is green, including *Evidence check*, which re-runs every test that `verification.md` cites. While CI is off (owner, 2026-11-24), a PR with no checks is not a finding. Instead, `.claude/scripts/evidence-check.sh` must pass when you run it, and the evidence pack must quote its local result. A missing or failing local run is Important.
    - Every criterion is PASS.
    - UI changes have screenshots.
 

@@ -52,3 +52,13 @@ Low: test scripts only. No app code changes.
 
 ## Out of scope
 - Running these scripts in CI.
+
+## Amendment 2026-11-24: the Smart Filler half is dropped (owner's rule: no mock Workday tests)
+`20261123-workday-real-url-tests` (Amendment 3, merged in PR #37) deletes every mock Workday test, including the Workday
+part of `smart-filler/e2e/server.mjs` (`npm run e2e`). So this item fixes **only the extension's batch check**,
+`filler/test-harness/e2e-batch.js`, whose mock forms are not Workday.
+- **AC-1: dropped.** Don't fix `smart-filler/e2e/server.mjs`. If the builder's branch already changed it (commit
+  `54c1daa`), leave that file as it is on `main`.
+- **AC-2: unchanged.**
+- **AC-3 and AC-4: apply to `filler/test-harness/e2e-batch.js` only.**
+- `areas`: `smart-filler/e2e/` is no longer touched.

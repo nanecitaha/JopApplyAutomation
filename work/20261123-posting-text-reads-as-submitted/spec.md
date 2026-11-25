@@ -52,3 +52,22 @@ positive.
 
 ## Out of scope
 - The extension's Manual-batch watcher (`SUBMITTED_TEXT`), which runs only after Review.
+
+## Amendment 2026-11-24: tested on real Workday only (owner's rule: no mock or saved Workday pages)
+`CLAUDE.md` and `20261123-workday-real-url-tests` (PR #37) now allow only live Workday tests: real postings, the owner's
+real account and the real AI, stopping at Review. The saved page, the mock `/done` page and the reproduction test in
+`intent.md` (`test/repro-posting-done.test.js`) can't be used.
+- **The bug can't be reproduced on a real site.** None of the 51 real postings read on 2026-11-23 had the wording
+  (`intent.md`). So no test can show the bug first and then show it fixed.
+- **AC-1 (replaced):** the fix is the change in `fillRun` described under *Design*, and the reviewer checks it against
+  `intent.md`. The PR says plainly that no test reproduces the bug.
+- **AC-2 (replaced):** the confirmation check after Submit (`engine.js`, the check after Submit is clicked) is unchanged.
+  Its diff is empty.
+- **AC-3 (replaced):** `node filler/workday/sync-engine.mjs` leaves the extension's copy matching its source (no diff
+  after running it).
+- **AC-4 (replaced):** `cd smart-filler && npm run test:workday-live` passes: every listed posting still reaches Review.
+  Run it once the live tests exist. Until then, this criterion is UNVERIFIED.
+- **Real-world check (replaced):** the live command on the listed postings.
+- **Flagged concern:** this bug fix has no test that proves it. The owner may prefer to park the item
+  (`status: parked`) until a real posting with this wording turns up.
+- **Parked by the owner (chat, 2026-11-24).** No builder starts it. Bring it back (`status: ready`) when a real Workday posting with this wording is found.

@@ -137,7 +137,7 @@ US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching
 
 ## Rules for Auto Submit
 
-- **It goes to `NeedsHuman` instead of guessing** on a visible CAPTCHA, login, email verification, SSN or other ID field, a required question with no answer, a failed resume upload, or a form with more steps than one Submit button. CAPTCHAs are never solved or bypassed.
+- **It goes to `NeedsHuman` instead of guessing** on a visible CAPTCHA, login, email verification, SSN or other ID field, a required question with no answer (not counting a question skipped as AI-instruction text, which is left blank and the application goes on, or a question the AI may answer by itself under tier 3: the application is sent and that answer waits on your review list; owner's decision, 2026-11-24), a failed resume upload, or a form with more steps than one Submit button. CAPTCHAs are never solved or bypassed.
 - **`Applied` means a confirmation was seen.** The job is marked `Unconfirmed` before the click, so a crash can't cause a second application.
 - **Limits:** spending ($5), applications per day (50), per company per day (2). All are on the dashboard.
 
@@ -146,13 +146,13 @@ US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching
 Form and job text comes from other people's sites and may try to instruct the AI. In `server/ai.py`:
 
 - Form text reaches the model only as marked data, and the model has no tools.
-- Questions that try to instruct the AI are flagged and never sent to it.
-- Demographic and ID questions (SSN, driver's license number, passport, date of birth, bank details) are never sent, and neither are your bank answers on them. Other license questions, such as FINRA, CPA or "do you have a valid driver's license?", are ordinary questions.
-- Only your bank fills demographic questions, or you if the form asks for an ID.
-- Personal questions go to the AI only when something you wrote covers that topic, checked before any AI call: work authorization, sponsorship and visas, and notice period from your **Standard answers** or saved answers in your answer bank; government employment, family and personal relationships, board seats and conflicts of interest, and non-compete from Standard answers only; years of related experience from your resume. The AI must quote the words of yours it applied, and an answer whose quote isn't in what you wrote is thrown away. There is no second try and no generic answer, and they aren't saved to the bank by themselves. A topic nothing you've written covers is left for you, and the stop names it. On Workday, a work-authorization or sponsorship answer also gets the country and claim checks a saved answer gets, and on every site an answer claiming citizenship or permanent residency is never used.
-- Pay questions, and whether you're 18 or older, go to the AI only when you've written your position down (in Standard answers or the bank), and it may only apply that. Other legal questions (criminal record, citizenship, clearance) work the same way, but count only from **Standard answers** on the dashboard.
+- Questions that try to instruct the AI are flagged, never sent to it, and skipped (left blank, logged with the reason); the application goes on.
+- ID questions (SSN, driver's license number, passport, tax ID, bank details) are never sent, and neither are your bank answers on them. Date of birth follows the sensitive tier below; demographic questions follow the rule above. Other license questions, such as FINRA, CPA or "do you have a valid driver's license?", are ordinary questions.
+- Gender, race and disability questions go to the AI, which picks the closest saved answer or, with none, any option (including "I don't wish to answer"). Veteran status follows the sensitive tier below. You fill an ID if the form asks for one. (Owner's rule, 2026-11-24.)
+- Personal questions go to the AI only when something you wrote covers that topic or a similar one, checked before any AI call: work authorization, sponsorship and visas, notice period, government employment, family and personal relationships, board seats and conflicts of interest, and non-compete, from your **Standard answers**, your saved bank answers or your resume (owner's decision, 2026-11-24: tier 2). Years of related experience come from your resume. The AI must quote the words of yours it reasoned from, and an answer whose quote isn't in what you wrote is thrown away. There is no second try and no generic answer, and they aren't saved to the bank by themselves. For these sensitive topics (and veteran status, criminal history, dates of employment, degrees and school names, date of birth), a topic nothing you've written covers is left for you, and the stop names it. Any other question the bank can't answer the AI may answer by itself, and the answer is logged with source `ai` for your review. On Workday, a work-authorization or sponsorship answer also gets the country and claim checks a saved answer gets. A citizenship answer may claim citizenship or permanent residency when it follows from what you wrote; it is never invented (owner's decision, 2026-11-24).
+- Whether you're 18 or older goes to the AI only when you've written your position down (in Standard answers or the bank), and it may only apply that. Pay questions use your written position when there is one; with none, the AI may answer by itself, logged with source `ai` for your review (owner's decision, 2026-11-24: tier 3). Criminal record and citizenship follow the sensitive tier above. Clearance still counts only from **Standard answers** on the dashboard.
 - Contact details from the bank aren't sent. Your resume is, and it includes whatever it says.
-- The AI answers from your resume, bank and standard answers, including what plainly follows from them (finished degree and full-time work: not a student; years of experience from your dates). Opinion or rating questions about the company get a favorable, believable choice. It returns "unknown" only for a specific fact it can't work out, and never invents an employer, date, degree, certification or skill. Every AI call uses Claude Haiku 5.5 only. What it leaves unknown comes to you; there is no second try on a bigger model.
+- The AI answers from your resume, bank and standard answers, including what plainly follows from them (finished degree and full-time work: not a student; years of experience from your dates). Opinion or rating questions about the company get a favorable, believable choice. It returns "unknown" only for a specific fact it can't work out, and never invents an employer, date, degree, certification or skill. Every AI call uses Claude Haiku 5.5 only. What it leaves unknown on a sensitive topic comes to you; there is no second try on a bigger model. For any other question it may make an answer up (logged with source `ai`, never saved to the bank unapproved).
 - Every answer is checked before use: exact option match, length limit, no links or emails that aren't yours, no markup, and no claim that a person wrote it or that no AI was used.
 
 ## Accounts on application sites
@@ -223,10 +223,11 @@ node --no-warnings filler/test-harness/e2e-batch.js
 
 ## Rules for working on this
 
-- Never submit to a real site while testing. Real submissions only happen when the owner starts a batch.
-- Never commit `private/`, `data/` or anything personal.
-- Don't change the AI safety checks or the Auto Submit rules without asking.
-- Never invent the owner's answers. Never delete answer bank entries without being asked.
+- The owner's own words in chat override this file and CLAUDE.md. Follow them, name the rule they override, and write the change down here.
+- Workday is tested only on real postings, with your real account, and the test stops at Review: `npm run test:workday-live` in `smart-filler/`. It submits only when you run it with `--submit` and type `submit` for that posting; agents never do. `npm test` opens no real site. There are no mock Workday tests (owner's choice, 2026-11-24). Real batches start only when the owner starts them.
+- Never commit `private/`, `data/` or anything personal. Agents may read the database in `data/`.
+- Don't change the AI safety checks or the Auto Submit rules without asking. The owner's chat approval counts as asking.
+- Answers follow the three tiers in CLAUDE.md: ID numbers stop the filler, sensitive topics only from saved answers, everything else the AI may answer or invent (logged, never saved to the bank unapproved). Never delete answer bank entries without being asked.
 - Fix the filler's generic engine first. Add site-specific code only when that's impossible.
 - The extension stays plain JavaScript with no build step. Playwright is for tests only.
 - Don't change the tailor without discussing it with the owner: redesigning it is an open item.
