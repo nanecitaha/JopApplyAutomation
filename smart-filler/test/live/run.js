@@ -219,14 +219,20 @@ async function run(config, postings, { submitMode, server }) {
 
       let last = null;
       let outcome = null;
+      let stopped = false;
       const end = Date.now() + FILL_CAP_MS;
       while (!outcome) {
         await sleep(POLL_MS);
         try { last = JSON.parse(readFileSync(statusFile, 'utf8')); } catch { /* not written yet, or mid-write */ }
         if (last?.state === 'done' || (last?.state === 'waiting' && last.status)) outcome = outcomeOf(last, { site, submitMode, submitThis });
-        else if (last?.state === 'waiting') { outcome = outcomeOf(last, { site, submitMode, submitThis }); stop(child.pid, !submitThis); }
+        else if (last?.state === 'waiting') { outcome = outcomeOf(last, { site, submitMode, submitThis }); stopped = true; }
         else if (exited) outcome = { status: 'failed', message: scrub(`The filler ended before Review: ${last?.message || 'no status'}`) };
-        else if (Date.now() > end) { outcome = { status: 'failed', message: `${site} did not reach Review in 20 minutes.` }; stop(child.pid, !submitThis); }
+        else if (Date.now() > end) { outcome = { status: 'failed', message: `${site} did not reach Review in 20 minutes.` }; stopped = true; }
+      }
+      // A filler waiting for a person (or past the time limit) is closed, window and all.
+      if (stopped) {
+        stop(child.pid, !submitThis);
+        for (let t = 0; t < 20 && !exited && alive(child.pid); t++) await sleep(500);
       }
       await sleep(500);
       let audit = null;
