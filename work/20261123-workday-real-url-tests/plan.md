@@ -37,8 +37,10 @@ allow-list, the ledger, the run record, a way to reach your real folder from a w
      `https://alkami.wd12.myworkdayjobs.com/alkami/job/US-Remote/Sr-Staff-Software-Engineer_JR-000916-1`
    - Green Dot, Lead Software Engineer. You already have a verified account there.
      `https://greendotcorp.wd1.myworkdayjobs.com/gdc/job/United-States-USA/Lead-Software-Engineer_R4193`
-   - Hagerty, Solution Architect II. No account yet, so the first run makes one with your job-site email (AC-4).
-     `https://hagerty.wd5.myworkdayjobs.com/hagerty/job/United-States/Solution-Architect-II_R5430`
+   - ~~Hagerty, Solution Architect II~~: swapped out on 2026-11-25 (owner: "Swap in Highmark"). Live run 1 made its
+     account, which stays unverified because Job Apply's Gmail token had expired.
+   - Highmark Health, Senior Software Engineer. No account yet, so the next run makes one with your job-site email (AC-4).
+     `https://highmarkhealth.wd1.myworkdayjobs.com/highmark/job/PA-Working-at-Home---Pennsylvania/Senior-Software-Engineer_J274974`
 
 ## Interface
 All new code is in `smart-filler/test/live/` unless named otherwise.
@@ -243,3 +245,4 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - 2026-11-25 Live run 1 (no `--submit`): Alkami and Green Dot reached Review with their windows open, signed in with the saved accounts; Hagerty's account was made (verification_pending) but no verification email reached Gmail in the app's 3 minutes, so it stopped. Live tests: 4 pass, 2 fail (AC-4, AC-6 on Hagerty), 2 skipped (AC-7, AC-8). Fixed: a filler the live command closes is now recorded as closed. Suites: smart-filler 159/159, accounts 29/29, finder 155/155, match-tests 105/105, launcher OK, gateway 56 OK, server files OK except test_repair.py's one error, which a clean copy of main shows too. CLAUDE.md's accounts count 35 -> 29.
 - 2026-11-25 Live run 2: Alkami and Green Dot again reached Review, signed in with their saved accounts, one account each, windows open. Hagerty stopped again. Cause found: Job Apply's Gmail reader fails at once ("Gmail sign-in failed (HTTP 400). Run gmail-setup again."), audit event `account.verification_unavailable` within 2 s (also in a 2026-11-24 Zillow run, before this change). The readiness check now tries the token: the live command stops with "a working Gmail token: ..." and opens no site. Offline acceptance 27/27.
 - 2026-11-25 Blocked on the owner: (1) reconnect Gmail (`node accounts/src/cli.js gmail-setup --client-id ... --client-secret ...` in the main folder); (2) AC-4 needs a posting at a company with no account, and Hagerty now has one (verification_pending): swap in another posting, or keep Hagerty and leave AC-4 unverified. Verifier not run yet (it needs a live run that can pass).
+- 2026-11-25 Owner chose "Swap in Highmark" in chat: postings.json now lists Alkami, Green Dot and Highmark Health (open today, no saved account). Hagerty's unverified account stays in the database.
