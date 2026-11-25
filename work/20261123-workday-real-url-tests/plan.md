@@ -213,6 +213,16 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
   the live AC-2 check. Report only: nothing the filler does changes.
 - **`acceptance-20261123-yes-option-adds-claim` stays:** spec R10 lists it, but it has no Workday case (it tests
   Greenhouse, Lever and Ashby), so Amendment 3's rule keeps it.
+- **`server/test_server.py` is not touched** (the plan expected about 9 Workday cases to go). Its stand-in-AI cases
+  are being cut by `20261124-fewer-ai-tests`, which owns that file's AI tests; two items cutting the same cases would
+  collide. Its other Workday cases (the `SmartFiller` class and two more) use a stand-in filler program, which is not
+  one of the fakes Amendment 3 lists. They check the server's own rules, including the Auto Submit ones ("only an Auto
+  batch job is submitted", "a manual batch stops at Review"), which CLAUDE.md asks the owner about before changing.
+- **`accounts/test/parts.test.js` stays** (the plan expected some cases to go). On re-reading, it unit-tests the email,
+  password and storage helpers with Workday addresses only as data: no fake site, page or AI.
+- **The deletion line, as applied:** a case goes when its page uses Workday's own markup (`data-automation-id`), the
+  mock site or a saved page, a stand-in AI answers its Workday questions, or the test itself calls its page Workday.
+  Generic flows on plain pages stay (for example `signup.test.js`'s sign-up cases on plain forms).
 
 ## Progress
 - 2026-11-24 Builder started. Branch `work/20261123-workday-real-url-tests` created from `origin/main`
@@ -226,3 +236,4 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - 2026-11-25 Owner approved the rewritten plan in chat ("Approve"), the rewrite of the locked tests ("Yes, rewrite"), and the postings ("Alkami, Green Dot, Hagerty"). Step 2: postings.json committed; settings.js and list.js (old design) removed.
 - 2026-11-25 Step 3: test-writer rewrote the offline acceptance tests and wrote the live ones; committed as `test: acceptance tests for 20261123-workday-real-url-tests` (f4a619f). Owner-approved test change: the old locked tests checked the removed settings-folder design.
 - 2026-11-25 Steps 4-5: `HOME` and `JOB_APPLY_PROFILE_DIR` in accounts config; `--confirm-submit` and the `HOME` resume path in cli.js; page addresses in the engine's report; `preflight.js`, `ledger.js`, `run.js`, npm scripts. Offline acceptance: 23 of 27 pass (AC-11 deletions and AC-14 left).
+- 2026-11-25 Step 6-7: deleted the fake Workday tests, 211 cases in 22 files, one part per commit (smart-filler df9e11a, server 7958e9c, accounts 9dada45). Docs: README and test-writer.md (830f9ab). Offline acceptance AC-11 and AC-14 now pass. Live run 1 started (no `--submit`).
