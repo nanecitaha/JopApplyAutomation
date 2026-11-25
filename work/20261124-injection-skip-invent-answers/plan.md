@@ -78,3 +78,4 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
 - 2026-11-24 test_repair.py has 1 error that also fails on clean main (pre-existing, unrelated: test_no_authorized_answer_does_not_call_model).
 - 2026-11-24 Still NOT DONE: extension (filler/content.js, filler/panel/panel.js), Smart Filler (smart-filler/src/engine.js, recovery.js, agent.js), Workday engine (filler/workday/engine/*), and their JS tests (smart-filler/test/ai-check.test.js, filler-ai-check.test.js, filler-agent.test.js).
 
+- 2026-11-25 Resumed: stuck (no commit for 24h; spec amended on main after the last commit: tiers, per-topic lists, Req 7-8, AC-9 to AC-11). Locked AC-4 test treats mother's maiden name as never invented; amended spec makes it tier 3. Asked the owner before changing it.
