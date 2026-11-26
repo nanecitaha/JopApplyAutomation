@@ -240,8 +240,10 @@ async function run(config, postings, { submitMode, server }) {
       while (!outcome) {
         await sleep(POLL_MS);
         try { last = JSON.parse(readFileSync(statusFile, 'utf8')); } catch { /* not written yet, or mid-write */ }
-        if (last?.state === 'done' || (last?.state === 'waiting' && last.status)) outcome = outcomeOf(last, { site, submitMode, submitThis });
-        else if (last?.state === 'waiting') { outcome = outcomeOf(last, { site, submitMode, submitThis }); stopped = true; }
+        if (last?.state === 'done' || last?.state === 'waiting') {
+          outcome = outcomeOf(last, { site, submitMode, submitThis });
+          stopped = last.state === 'waiting' && !last.status; // waiting for a person, with no final status
+        }
         else if (exited) outcome = { status: 'failed', message: scrub(`The filler ended before Review: ${last?.message || 'no status'}`) };
         else if (Date.now() > end) { outcome = { status: 'failed', message: `${site} did not reach Review in 20 minutes.` }; stopped = true; }
       }
