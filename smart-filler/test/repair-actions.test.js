@@ -187,3 +187,12 @@ test('a date written another way is the same answer; a different day is not (Str
   assert.equal(vet({ action: 'fill', value: '30/11/2026' }, date, { original: '2026-11-30' }).ok, false, 'day first is not read as the same day');
   assert.equal(preserves('2026-11', '11/2026'), true);
 });
+
+test('a saved range is read first: one number inside it, never the two run together', () => {
+  const range = '$101,000–$120,000';
+  assert.equal(vet({ action: 'fill', value: '110000' }, text, { original: range }).ok, true);
+  assert.equal(vet({ action: 'fill', value: '101000120000' }, text, { original: range }).ok, false, 'the College Board failure');
+  assert.equal(vet({ action: 'fill', value: '101,000 - 120,000' }, text, { original: range }).ok, true, 'the same range, written another way');
+  assert.equal(vet({ action: 'fill', value: '95000' }, text, { original: range }).ok, false);
+  assert.equal(preserves('12 34', '1234'), false, 'two numbers never join into one');
+});

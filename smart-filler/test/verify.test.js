@@ -182,3 +182,42 @@ test('a repair that holds is not repaired again in a later round (College Board 
   } finally { await page.close(); }
 });
 
+test('what counts as the page holding the answer', () => {
+  const t = (value, answer, o = {}) => holds('text', value, answer, o);
+  // Text: the same words, any case and spacing.
+  assert.ok(t('Testy ', 'testy'));
+  assert.ok(!t('', 'Testy') && !t('Test', 'Testy'));
+  // A phone number in the site's own format, only in a phone field.
+  assert.ok(t('(555) 555-0123', '5555550123', { question: 'Phone Number' }));
+  assert.ok(t('+1 555 555 0123', '(555) 555-0123', { type: 'tel' }));
+  assert.ok(t('(555) 555-0123', '+1 555 555 0123', { type: 'tel' }));
+  // Another country's code is another number.
+  assert.ok(!t('+44 555 555 0123', '+1 555 555 0123', { type: 'tel' }));
+  assert.ok(!t('+44 555 555 0123', '(555) 555-0123', { type: 'tel' }));
+  assert.ok(!t('(555) 555-0123', '5555550123', { question: 'Employee ID' }));
+  assert.ok(!t('555', '5555550123', { question: 'Phone Number' }));
+  // A plain number with separators is the same number; a range is not its digits run together.
+  assert.ok(t('150,000', '150000'));
+  assert.ok(!t('100200', '100-200') && !t('100-200', '100200'));
+  // Cut text only counts when the box's own limit cut it.
+  assert.ok(t('I build .NET services', 'I build .NET services like these.', { maxLength: 21 }));
+  assert.ok(!t('I build .NET services', 'I build .NET services like these.'));
+  assert.ok(!t('I build .NET', 'I build .NET services like these.', { maxLength: 21 }));
+  // Dates: the same numbers in order, leading zeros or not.
+  assert.ok(holds('date', '11/9/2026', '11/09/2026') && holds('date', '07/2023', '07/2023'));
+  assert.ok(!holds('date', '', '07/2023') && !holds('date', '08/2023', '07/2023'));
+  // Choices: what the field shows is the option the fill clicked; a changed choice is not enough.
+  assert.ok(holds('listbox', 'Mobile', 'Mobile', { expect: { picked: ['Mobile'] } }));
+  assert.ok(!holds('listbox', 'Home', 'Mobile', { expect: { picked: ['Mobile'] } }));
+  assert.ok(!holds('listbox', 'Home', 'Mobile'));
+  assert.ok(!holds('listbox', '', 'Mobile'));
+  assert.ok(holds('checkgroup', 'I do not wish to answer.', "I don't wish to answer", { expect: { picked: ['I do not wish to answer.'] } }));
+  // Every requested box in a group, not just one of them.
+  assert.ok(!holds('checkgroup', 'Asian', 'Asian; White', { expect: { picked: ['Asian', 'White'] } }));
+  // "How did you hear": a site that settles on another job site than the one clicked still holds a true answer.
+  const heard = { alts: ['Other Job Board', 'Indeed', 'LinkedIn', 'Job Board'], listed: true, question: 'How Did You Hear About Us?' };
+  assert.ok(holds('multiselect', 'Indeed', 'Other Job Board', { ...heard, expect: { picked: ['Job Board'] } }));
+  assert.ok(!holds('multiselect', 'Friend or Family Member', 'Other Job Board', { ...heard, expect: { picked: ['Job Board'] } }));
+  // Anywhere else, a different option than the one clicked is not kept, even when it says the answer too.
+  assert.ok(!holds('multiselect', 'Indeed', 'Indeed', { alts: ['Indeed'], question: 'Source', expect: { picked: ['LinkedIn'] } }));
+});
