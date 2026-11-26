@@ -15,7 +15,7 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
   - `python3 -m unittest gateway.test_gateway`: `Ran 56 tests … OK`
   - Server: run each file on its own. Run together, they interfere with each other.
     `for f in server/test_*.py; do .claude/scripts/run-one-test.sh "$f"; done`
-    These failed on main at install time (2026-11-22): 3 tests in `test_server.Answers` (legal and standard answers), and 1 in `test_multi_user_migrate`. In Smart Filler, 1 test also failed before that run was stopped: "a guest Workday application is filled page by page and stops at Review without submitting".
+    These failed on main at install time (2026-11-22): 3 tests in `test_server.Answers` (legal and standard answers), and 1 in `test_multi_user_migrate`.
 - Run one test: `.claude/scripts/run-one-test.sh "<test file>::<test name>"`
 - Lint: there is no linter. `.claude/scripts/syntax-check.sh` checks that every file parses, and it runs after each edit.
 - Run the app: double-click **Job Apply**, or `python3 launcher.py` (`--help` lists the options).

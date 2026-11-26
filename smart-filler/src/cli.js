@@ -87,6 +87,8 @@ let observer;
 // --submit --confirm-submit (the live Workday tests' --submit): at Review, ask in the terminal and send only when you
 // type exactly "submit". Anything else, or no answer, leaves it on Review.
 async function confirmInTerminal() {
+  // The live command never stops a filler in this state, so the answer always belongs to this posting.
+  progress({ state: 'confirm', message: 'At Review: waiting for you to type submit in the terminal.' });
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
     const answer = await new Promise((done) => {

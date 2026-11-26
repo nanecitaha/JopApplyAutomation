@@ -157,13 +157,14 @@ async function closeEarlierWindows(file) {
 
 // The filler's output, line by line, as it goes into the log: from its closing summary (the per-field answers) only the
 // file names and the final status are kept, and the email, passwords and saved answers never reach the file.
-function logWriter(file, secrets) {
+// onSubmitting runs once, the moment the filler says it is clicking Submit.
+function logWriter(file, secrets, onSubmitting = () => {}) {
   let summary = false;
   let submitting = false;
   const clean = (line) => {
+    if (!submitting && /Submitting…/.test(line)) { submitting = true; onSubmitting(); }
     if (!summary && (line === '' || line.startsWith('Audit timeline:'))) summary = true;
     if (summary && !/^(Audit timeline|Report|Screenshot): |^(ready|submitted|needs_human|failed|dry_run|account_issue): |^The window stays open/.test(line)) return null;
-    if (/Submitting…/.test(line)) submitting = true;
     let text = line.replace(/(it showed )"[^"]*"/g, '$1"[hidden]"');
     for (const s of secrets()) text = text.split(s).join('[hidden]');
     return hideEmails(text);
@@ -218,6 +219,7 @@ async function run(config, postings, { submitMode, server }) {
       const accountBefore = statusAt(site);
       const statusFile = join(dir, `${site}.status.json`);
       const logFile = join(dir, `${site}.log`);
+      writeFileSync(statusFile, '', { mode: 0o600 }); // it holds saved answers: readable by the owner only
       const args = ['src/cli.js', 'fill', posting.url, '--company', posting.company, '--status-file', statusFile, '--server', server];
       if (submitThis) args.push('--submit', '--confirm-submit');
       // In submit mode the filler asks in this terminal (stdin, and its question on stderr); otherwise it runs on its own
@@ -227,7 +229,12 @@ async function run(config, postings, { submitMode, server }) {
         env: { ...process.env, JOB_APPLY_PROFILE_DIR: join(data, 'live-profiles', site) },
         stdio: [submitThis ? 'inherit' : 'ignore', 'pipe', submitThis ? 'inherit' : 'pipe'],
       });
-      const log = logWriter(logFile, secretsNow);
+      // Submit was clicked: in the ledger at once, so this posting is never sent again, even if this command is stopped.
+      const log = logWriter(logFile, secretsNow, () => {
+        recordSubmission(ledger, { url: posting.url, company: posting.company, email: config.email,
+          confirmation: 'Submit clicked', submittedAt: new Date().toISOString() });
+        submittedThisRun++;
+      });
       log.add(child.stdout);
       if (child.stderr) log.add(child.stderr);
       let exited = false;
@@ -236,10 +243,12 @@ async function run(config, postings, { submitMode, server }) {
       let last = null;
       let outcome = null;
       let stopped = false;
-      const end = Date.now() + FILL_CAP_MS;
+      let end = Date.now() + FILL_CAP_MS;
       while (!outcome) {
         await sleep(POLL_MS);
         try { last = JSON.parse(readFileSync(statusFile, 'utf8')); } catch { /* not written yet, or mid-write */ }
+        // At Review, asking you to type submit: never timed out or stopped, so your answer can only reach this posting.
+        if (last?.state === 'confirm' && !exited) { end = Date.now() + FILL_CAP_MS; continue; }
         if (last?.state === 'done' || last?.state === 'waiting') {
           outcome = outcomeOf(last, { site, submitMode, submitThis });
           stopped = last.state === 'waiting' && !last.status; // waiting for a person, with no final status
@@ -258,11 +267,6 @@ async function run(config, postings, { submitMode, server }) {
         try { audit = JSON.parse(readFileSync(last.report, 'utf8')).auditPath ?? null; } catch { /* no report */ }
       }
       const typedSubmit = submitThis && log.submitting();
-      if (typedSubmit) { // Submit was clicked: never again for this posting, even without the site's confirmation
-        recordSubmission(ledger, { url: posting.url, company: posting.company, email: config.email,
-          confirmation: scrub(last?.reason || ''), submittedAt: new Date().toISOString() });
-        submittedThisRun++;
-      }
       const windowOpen = !exited && alive(child.pid);
       if (windowOpen) windows.push({ pid: child.pid, group: !submitThis, site });
       child.unref();
