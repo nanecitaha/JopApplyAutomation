@@ -39,8 +39,8 @@ allow-list, the ledger, the run record, a way to reach your real folder from a w
      `https://greendotcorp.wd1.myworkdayjobs.com/gdc/job/United-States-USA/Lead-Software-Engineer_R4193`
    - ~~Hagerty, Solution Architect II~~: swapped out on 2026-11-25 (owner: "Swap in Highmark"). Live run 1 made its
      account, which stays unverified because Job Apply's Gmail token had expired.
-   - Highmark Health, Senior Software Engineer. No account yet, so the next run makes one with your job-site email (AC-4).
-     `https://highmarkhealth.wd1.myworkdayjobs.com/highmark/job/PA-Working-at-Home---Pennsylvania/Senior-Software-Engineer_J274974`
+   - ~~Highmark Health, Senior Software Engineer~~: added, then dropped before any run (owner, 2026-11-25: "Yes,
+     finish it", to finish without the posting that needs an email). No account was made there.
 
 ## Interface
 All new code is in `smart-filler/test/live/` unless named otherwise.
@@ -225,6 +225,10 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - **The readiness check also tries the Gmail token** (with a search that reads no message), once everything else is
   ready. Live runs 1 and 2 showed why: the token file was there, but Google refused it ("Gmail sign-in failed
   (HTTP 400)"), so Hagerty's new account could not be verified. Now a dead token stops the run before any site opens.
+- **Two postings, not three, and AC-4 is left unverified** (owner, chat, 2026-11-25: "Yes, finish it", to finish
+  without the posting that needs an email). Alkami and Green Dot already have verified accounts. AC-4 (a new account and
+  its verification email) needs a working Gmail token, and Job Apply's has expired. The Gmail check in the readiness
+  step now runs only when a posting's site has no verified account yet.
 - **The deletion line, as applied:** a case goes when its page uses Workday's own markup (`data-automation-id`), the
   mock site or a saved page, a stand-in AI answers its Workday questions, or the test itself calls its page Workday.
   Generic flows on plain pages stay (for example `signup.test.js`'s sign-up cases on plain forms).
@@ -248,4 +252,5 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - 2026-11-25 Owner chose "Swap in Highmark" in chat: postings.json now lists Alkami, Green Dot and Highmark Health (open today, no saved account). Hagerty's unverified account stays in the database.
 - 2026-11-25 Gmail checked again after the swap: still "Gmail sign-in failed (HTTP 400)". No live run started (the readiness check would stop it). Next, once the owner has reconnected Gmail: no builder live run first. The verifier's own `npm run test:workday-live` must be the run that makes Highmark's account, because an account is made only once per site (AC-4). Run the evidence check right after it, with `WORKDAY_LIVE_RUN=<that run.json>` and `JOB_APPLY_CONFIG=<main>/private/config.json`, within 30 minutes, while its windows are still open (AC-6).
 - 2026-11-25 Paused by the owner (chat, 2026-11-25): "let's skip this for now", in answer to reconnecting Gmail. Nothing is running. To resume: the owner reconnects Gmail (`node accounts/src/cli.js gmail-setup --client-id ... --client-secret ...`, then `gmail-check`), then `/build-item 20261123-workday-real-url-tests resume owner-unpaused`, starting at step 8 with the verifier's own live run (see the line above). No PR is open.
+- 2026-11-25 Resumed by the owner ("Yes, finish it", without the posting that needs an email verification): postings.json is Alkami and Green Dot; the readiness check asks Gmail only when a posting's site has no verified account. Offline acceptance 27/27. Next: simplifier, tests, builder live run, verifier, PR. AC-4 will be reported unverified.
 

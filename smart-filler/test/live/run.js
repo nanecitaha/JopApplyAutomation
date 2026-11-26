@@ -89,12 +89,28 @@ async function main() {
   const config = loadConfig();
   const postings = loadPostings(join(HERE, 'postings.json'));
   if (values.list) return list(config, postings);
-  const missing = await preflight({ config, server: values.server });
+  const missing = await preflight({ config, server: values.server, needsGmail: await needsEmail(config, postings) });
   if (missing.length) {
     console.error(`The live Workday tests can't start:\n${missing.map((m) => `  - ${m}`).join('\n')}\nNo site was opened.`);
     return 1;
   }
   return run(config, postings, { submitMode: values.submit, server: values.server });
+}
+
+// Gmail is needed when a posting's site has no verified account of the job-site email yet (a new account, or one still
+// waiting for its email). Opening the database reaches no site.
+async function needsEmail(config, postings) {
+  if (!config.email || !existsSync(config.dbPath)) return true;
+  try {
+    const { listAccounts, openDb, siteKeyOf } = await import('../../../accounts/src/store.js');
+    const db = await openDb(config.dbPath);
+    try {
+      const verified = new Set(listAccounts(db).filter((a) => a.email === config.email && a.status === 'verified').map((a) => a.site_key));
+      return postings.some((p) => !verified.has(siteKeyOf(p.url)));
+    } finally { db.close(); }
+  } catch {
+    return true;
+  }
 }
 
 async function list(config, postings) {
