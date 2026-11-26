@@ -749,22 +749,34 @@ class Answers(Base):
             client.messages.create.assert_not_called()
 
     def test_demographics_and_ids_never_reach_the_ai(self):
-        for text in ['What is your gender?', 'Social Security Number', 'What is your current age?']:
-            r, client = self.ask([{'id': '1', 'question': text, 'kind': 'text'}])
-            self.assertEqual(r['1']['status'], 'restricted', text)
-            client.messages.create.assert_not_called()
-        r, client = self.ask([{'id': '1', 'question': 'Are you a protected veteran?', 'kind': 'text'}])
-        self.assertEqual(r['1']['status'], 'restricted')  # no saved answer for veteran status: it's yours to answer
+        # Owner's rule, 2026-11-24. An ID number (tier 1) never reaches the AI.
+        r, client = self.ask([{'id': '1', 'question': 'Social Security Number', 'kind': 'text'}])
+        self.assertEqual(r['1']['status'], 'restricted')
         client.messages.create.assert_not_called()
+        # Age (your own words only) and veteran status (tier 2), with nothing written: they wait for you, never sent.
+        for text in ['What is your current age?', 'Are you a protected veteran?']:
+            r, client = self.ask([{'id': '1', 'question': text, 'kind': 'text'}])
+            self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''), text)
+            client.messages.create.assert_not_called()
+        # Gender is tier 3 now: it goes to the AI, which may answer it by itself, and the answer is logged as the AI's.
+        r, client = self.ask([{'id': '1', 'question': 'What is your gender?', 'kind': 'text'}], ('1', 'answered', 'Female'))
+        self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source')), ('answered', 'Female', 'ai'))
+        sent = client.messages.create.call_args.kwargs['messages'][0]['content']
+        self.assertIn('What is your gender?', sent)
+        self.assertNotIn('must_be_stated', sent)
 
     def test_stated_topics_are_not_asked_until_you_have_written_something(self):
-        for text in ['Will you require visa sponsorship?', 'What is your desired salary?', 'Are you subject to a non-compete?']:
+        # Tier 2 (owner's rule, 2026-11-24): with nothing written on the topic, these wait for you and never reach the AI.
+        for text in ['Will you require visa sponsorship?', 'Have you ever been convicted of a felony?', 'Are you subject to a non-compete?']:
             r, client = self.ask([{'id': '1', 'question': text, 'kind': 'text'}])
             self.assertEqual(r['1']['status'], 'needs_standard', text)
             client.messages.create.assert_not_called()
-        r, client = self.ask([{'id': '1', 'question': 'Have you ever been convicted of a felony?', 'kind': 'text'}])
-        self.assertEqual(r['1']['status'], 'restricted')  # criminal history: never invented (owner rule, 2026-11-24)
-        client.messages.create.assert_not_called()
+        # Pay with no written position is tier 3 (owner's decision, 2026-11-24): the AI answers it by itself.
+        r, client = self.ask([{'id': '1', 'question': 'What is your desired salary?', 'kind': 'text'}], ('1', 'answered', '$120,000'))
+        self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source')), ('answered', '$120,000', 'ai'))
+        sent = client.messages.create.call_args.kwargs['messages'][0]['content']
+        self.assertIn('What is your desired salary?', sent)
+        self.assertNotIn('must_be_stated', sent)
 
     def test_a_bank_answer_covers_work_and_pay_but_never_legal(self):
         store.upsert_bank(self.conn, [{'id': 's', 'q': 'Do you require sponsorship?', 'answer': 'No'}, {'id': 'p', 'q': 'What is your desired salary?', 'answer': '130000'},
@@ -777,12 +789,22 @@ class Answers(Base):
         self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('basis')), ('answered', 'No', 'Do you require sponsorship?: No'))
         sent = json.loads(client.messages.create.call_args.kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
         self.assertTrue(sent[0]['must_be_stated'])
-        # Legal topics never count from the bank: a saved non-compete answer doesn't let the AI answer one.
+        # A non-compete is tier 2 now (owner's per-topic decision, 2026-11-24): a non-compete answer you saved counts. The
+        # AI is asked, as a must-be-stated fact, and its answer is used when it quotes your saved answer.
         store.upsert_bank(self.conn, [{'id': 'n', 'q': 'Are you subject to a non-compete?', 'answer': 'No'}])
         nc = {'id': '1', 'question': 'Are you subject to a non-compete agreement?', 'kind': 'select', 'options': ['Yes', 'No']}
+        client = fake_client(reply(json.dumps({'answers': [{'id': '1', 'status': 'answered', 'answer': 'No', 'basis': 'Are you subject to a non-compete?: No'}]})))
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            r = ai.answer_questions(self.conn, [nc], RESUME, 'jd')
+        self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source'), r['1'].get('basis')),
+                         ('answered', 'No', 'ai', 'Are you subject to a non-compete?: No'))
+        self.assertIn('Are you subject to a non-compete?: No', client.messages.create.call_args.kwargs['system'])
+        sent = json.loads(client.messages.create.call_args.kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
+        self.assertTrue(sent[0]['must_be_stated'])
+        # The same answer quoting nothing you wrote is not used: it waits, with no second try.
         r, client = self.ask([nc], ('1', 'answered', 'No'))
-        self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''))
-        client.messages.create.assert_not_called()
+        self.assertEqual((r['1']['status'], r['1']['answer']), ('unknown', ''))
+        client.messages.create.assert_called_once()
         # Pay still goes to the AI when the bank covers it, marked as a fact it must only apply.
         pay ={'id': '1', 'question': 'Compensation expectations?', 'kind': 'combo', 'options': ['$100,000-$120,000', '$120,000-$140,000']}
         r, client = self.ask([pay], ('1', 'answered', '$120,000-$140,000'))
@@ -810,14 +832,13 @@ class Answers(Base):
 
     def test_work_authorization_says_nothing_about_citizenship_or_clearance(self):
         store.upsert_bank(self.conn, [{'id': 'a', 'q': 'Are you authorized to work in the US?', 'answer': 'Yes'}])
-        for text in ['Security Clearance Type', 'Are you willing to obtain a Public Trust clearance?']:
+        # A work-authorization answer says nothing about citizenship (tier 2, owner's rule 2026-11-24) or clearance: with
+        # nothing else written, each waits for you and never reaches the AI.
+        for text in ['All applicants must be U.S. Citizens or Permanent Residents. Do you meet this?', 'Security Clearance Type',
+                     'Are you willing to obtain a Public Trust clearance?']:
             r, client = self.ask([{'id': '1', 'question': text, 'kind': 'select', 'options': ['Yes', 'No']}])
             self.assertEqual(r['1']['status'], 'needs_standard', text)
             client.messages.create.assert_not_called()
-        # Citizenship is legal status: restricted, never invented (owner rule, 2026-11-24).
-        r, client = self.ask([{'id': '1', 'question': 'All applicants must be U.S. Citizens or Permanent Residents. Do you meet this?', 'kind': 'select', 'options': ['Yes', 'No']}])
-        self.assertEqual(r['1']['status'], 'restricted')
-        client.messages.create.assert_not_called()
 
     def test_consent_signatures_checks_and_on_site_are_answered_to_get_through(self):
         # Rule 4: no longer protected. With nothing written down they reach the AI, and a blank comes back as "Yes".
@@ -832,12 +853,19 @@ class Answers(Base):
             self.assertNotIn('must_be_stated', sent, text)
 
     def test_private_bank_answers_are_not_sent_to_the_ai(self):
-        store.upsert_bank(self.conn, [{'id': 'a', 'q': 'What is your gender?', 'answer': 'SECRET-G'}, {'id': 'b', 'q': 'Phone', 'answer': 'SECRET-P'},
-                                      {'id': 'd', 'q': 'Have you been convicted of a felony?', 'answer': 'SECRET-L'}, {'id': 'c', 'q': 'Years of C#?', 'answer': '7'}])
+        # Owner's rule, 2026-11-24: your saved gender and criminal-history answers are sent, so the AI can reason from
+        # them (tier 2 and 3). An ID number (tier 1) and your phone number never are.
+        store.upsert_bank(self.conn, [{'id': 'a', 'q': 'What is your gender?', 'answer': 'Woman'}, {'id': 'b', 'q': 'Phone', 'answer': 'SECRET-P'},
+                                      {'id': 'd', 'q': 'Have you been convicted of a felony?', 'answer': 'No'}, {'id': 'c', 'q': 'Years of C#?', 'answer': '7'},
+                                      {'id': 'e', 'q': 'Social Security Number', 'answer': '123-45-6789'}])
         _, client = self.ask([{'id': '1', 'question': 'Describe your work', 'kind': 'text'}], ('1', 'unknown', ''))
         system = client.messages.create.call_args.kwargs['system']
         self.assertIn('Years of C#?: 7', system)
-        self.assertNotIn('SECRET', system)
+        self.assertIn('What is your gender?: Woman', system)
+        self.assertIn('Have you been convicted of a felony?: No', system)
+        everything = str(client.messages.create.call_args_list)  # every call: the first try and the second
+        for secret in ('SECRET-P', '123-45-6789'):
+            self.assertNotIn(secret, everything)
 
     def test_form_text_goes_only_in_the_marked_data_block(self):
         _, client = self.ask([{'id': '1', 'question': 'Describe your work', 'kind': 'text'}], ('1', 'unknown', ''))
@@ -879,24 +907,32 @@ class Answers(Base):
         self.assertIn('MY-VOICE-SAMPLE', client.messages.create.call_args.kwargs['system'])
 
     def test_a_demographic_question_with_a_decline_option_is_declined_without_ai(self):
+        # Race is tier 3 (owner's rule, 2026-11-24). With nothing saved it is no longer declined by itself, and it no
+        # longer waits when there is no decline option: the AI is asked, and any offered option it picks is used, the
+        # decline included.
         q = {'id': '1', 'question': 'Please identify your race', 'kind': 'combo', 'options': ['White', 'Asian', 'I do not wish to answer']}
-        r, client = self.ask([q])
-        self.assertEqual(r['1']['answer'], 'I do not wish to answer')
-        client.messages.create.assert_not_called()
-        r, _ = self.ask([{**q, 'options': ['White', 'Asian']}])
-        self.assertEqual(r['1']['status'], 'restricted')
+        for options, pick in ((q['options'], 'Asian'), (q['options'], 'I do not wish to answer'), (['White', 'Asian'], 'White')):
+            r, client = self.ask([{**q, 'options': options}], ('1', 'answered', pick))
+            self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source')), ('answered', pick, 'ai'), pick)
+            client.messages.create.assert_called_once()
+            sent = client.messages.create.call_args.kwargs['messages'][0]['content']
+            self.assertIn('Please identify your race', sent)
+            self.assertNotIn('must_be_stated', sent, pick)
         ssn, _ = self.ask([{'id': '1', 'question': 'Social Security Number', 'kind': 'text', 'options': ['Decline']}])
         self.assertEqual(ssn['1']['status'], 'restricted')
 
     def test_the_start_date_helper_finds_the_monday_three_weeks_out(self):
+        # The AI is told the earliest start date: the 4th Monday strictly after today, and today never counts, even on a
+        # Monday (owner's rule, 2026-11-24; until then, the Monday three weeks out). Dates from the real 2026 calendar.
         from datetime import date
-        self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 5)))  # a Thursday
-        self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 2)))  # a Monday
-        self.assertIn('Monday, November 23, 2026', ai.today_line(date(2026, 11, 8)))  # a Sunday
+        self.assertIn('The earliest start date is Monday, November 30, 2026.', ai.today_line(date(2026, 11, 5)))  # a Thursday
+        self.assertIn('The earliest start date is Monday, November 30, 2026.', ai.today_line(date(2026, 11, 2)))  # a Monday
+        self.assertIn('The earliest start date is Monday, November 30, 2026.', ai.today_line(date(2026, 11, 8)))  # a Sunday
+        self.assertIn('The earliest start date is Monday, December 7, 2026.', ai.today_line(date(2026, 11, 9)))  # the Monday after
         # Single-digit days have no leading zero, on every system (Windows has no %-d).
         self.assertEqual(ai.today_line(date(2026, 3, 2)),
-                         'Today is Monday, March 2, 2026. The week three weeks from today starts on Monday, March 23, 2026.')
-        self.assertIn('starts on Monday, April 6, 2026', ai.today_line(date(2026, 3, 16)))
+                         'Today is Monday, March 2, 2026. The earliest start date is Monday, March 30, 2026.')
+        self.assertIn('The earliest start date is Monday, April 6, 2026.', ai.today_line(date(2026, 3, 9)))
 
     def test_bot_checks_never_reach_the_ai(self):
         for text in ['To ensure you are not a BOT please list the primary colors.', 'Prove you are human: what is 2 + 2?']:
@@ -939,20 +975,34 @@ class Answers(Base):
         self.assertEqual(source('filler/lib/match.js', 'AI_CHECK_PAGE_SOURCE'), source('smart-filler/src/engine.js', 'AI_CHECK_PAGE_SOURCE'))
 
     def test_the_eeo_chain(self):
+        # Owner's rule, 2026-11-24: 1. the EEO answer you saved (eeo_fallbacks), with no AI; 2. with none saved, gender,
+        # race and disability go to the AI, which may pick any offered option (tier 3), and veteran status waits for you
+        # (tier 2). Nothing is declined by itself, and there is no built-in "No".
         g = {'id': '1', 'question': 'Gender', 'kind': 'select', 'options': ['Male', 'Female', 'I prefer not to say']}
-        self.assertEqual(self.ask([g])[0]['1']['answer'], 'I prefer not to say')  # 1. decline
         no_decline = {**g, 'options': ['Male', 'Female']}
-        self.assertEqual(self.ask([no_decline])[0]['1']['status'], 'restricted')  # no fallback saved: it waits
+        race = {'id': '2', 'question': 'Race/Ethnicity', 'kind': 'select', 'options': ['White', 'Asian (Not Hispanic or Latino)']}
+        veteran = {'id': '3', 'question': 'Veteran status', 'kind': 'radio', 'options': ['I am a protected veteran', 'I am not a protected veteran']}
+        disability = {'id': '4', 'question': 'Do you have a disability?', 'kind': 'radio', 'options': ['Yes, I have a disability', 'No, I do not have a disability']}
+        questions_sent = lambda client: json.loads(client.messages.create.call_args_list[0].kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
+        # Nothing saved, with or without a decline option.
+        for gender in (g, no_decline):
+            r, client = self.ask([gender, veteran, disability], ('1', 'answered', 'Male'), ('4', 'answered', 'No, I do not have a disability'))
+            self.assertEqual([(r[k]['answer'], r[k].get('source')) for k in '14'], [('Male', 'ai'), ('No, I do not have a disability', 'ai')], gender['options'])
+            self.assertEqual((r['3']['status'], r['3']['answer']), ('needs_standard', ''), gender['options'])
+            self.assertEqual([(q['id'], bool(q.get('must_be_stated'))) for q in questions_sent(client)], [('1', False), ('4', False)])
+        # Saved gender and race answers.
         store.set_setting(self.conn, 'eeo_fallbacks', {'gender': 'Woman', 'race': 'Asian'})
-        r, client = self.ask([no_decline, {'id': '2', 'question': 'Race/Ethnicity', 'kind': 'select', 'options': ['White', 'Asian (Not Hispanic or Latino)']},
-                              {'id': '3', 'question': 'Veteran status', 'kind': 'radio', 'options': ['I am a protected veteran', 'I am not a protected veteran']},
-                              {'id': '4', 'question': 'Do you have a disability?', 'kind': 'radio', 'options': ['Yes, I have a disability', 'No, I do not have a disability']}])
-        self.assertEqual([r[k]['answer'] for k in '124'], ['Female', 'Asian (Not Hispanic or Latino)', 'No, I do not have a disability'])
-        self.assertEqual(r['3']['status'], 'restricted')  # veteran status: no saved answer, so it's yours (owner rule, 2026-11-24)
-        self.assertEqual({r[k]['source'] for k in '124'}, {'eeo'})
-        client.messages.create.assert_not_called()
+        r, client = self.ask([no_decline, race, veteran, disability], ('4', 'answered', 'No, I do not have a disability'))
+        self.assertEqual([r[k]['answer'] for k in '12'], ['Female', 'Asian (Not Hispanic or Latino)'])
+        self.assertEqual({r[k]['source'] for k in '12'}, {'eeo'})
+        self.assertEqual((r['3']['status'], r['3']['answer']), ('needs_standard', ''))  # veteran status: still nothing saved
+        self.assertEqual((r['4']['answer'], r['4'].get('source')), ('No, I do not have a disability', 'ai'))
+        self.assertEqual([q['id'] for q in questions_sent(client)], ['4'])  # your saved answers and veteran status are not sent
+        client.messages.create.assert_called_once()
         self.assertEqual(ai.eeo_answer('Gender', ['Man', 'Woman'], {'gender': 'Man'})[0], 'Man')  # not "Woman"
-        self.assertEqual(ai.eeo_answer('Sexual orientation', ['Straight', 'Decline to answer'], {})[0], 'Decline to answer')
+        # With nothing saved, eeo_answer picks nothing by itself: no decline, and no "No" for disability.
+        for text, options in (('Sexual orientation', ['Straight', 'Decline to answer']), ('Gender', g['options']), ('Do you have a disability?', disability['options'])):
+            self.assertIsNone(ai.eeo_answer(text, options, {})[0], text)
 
     def test_protected_resume_topics(self):
         # Degree: from the resume; what it can't find waits. License, certification, worked here: "No" when it can't find it.
@@ -982,9 +1032,23 @@ class Answers(Base):
         client.messages.create.assert_not_called()
         store.set_setting(self.conn, 'standard_answers', 'Education: Test University, August 2015 to May 2019.')
         self.assertEqual(self.ask([q], ('1', 'answered', 'August'))[0]['1']['answer'], 'August')
-        r, client = self.ask([{**q, 'section': 'Work experience'}], ('1', 'answered', 'May'))
-        self.assertEqual(r['1']['answer'], 'May')
-        self.assertNotIn('must_be_stated', client.messages.create.call_args.kwargs['messages'][0]['content'])
+        # Under a job it is a date of employment: tier 2 (owner's rule, 2026-11-24). It is sent as must-be-stated, and
+        # the AI's answer is used only with a basis quoted from the resume, your Standard answers or your bank answers.
+        job = {**q, 'section': 'Work experience'}
+        resume = RESUME + '\nSoftware Engineer, Acme Corp, May 2019 - Present'
+        def ask_job(item):
+            client = fake_client(reply(json.dumps({'answers': [{'id': '1', 'status': 'answered', 'answer': 'May', **item}]})), answers_reply())
+            with mock.patch.object(ai, 'client_factory', lambda: client):
+                return ai.answer_questions(self.conn, [job], resume, 'jd'), client
+        r, client = ask_job({'basis': 'Acme Corp, May 2019 - Present'})
+        self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source'), r['1'].get('basis')), ('answered', 'May', 'ai', 'Acme Corp, May 2019 - Present'))
+        sent = json.loads(client.messages.create.call_args.kwargs['messages'][0]['content'].split('<questions>\n')[1].split('\n</questions>')[0])
+        self.assertTrue(sent[0]['must_be_stated'])
+        # No basis, or one that isn't in what was sent: it waits for you, with no second try and no default.
+        for item in ({}, {'basis': 'Acme Corp, March 2018 - Present'}):
+            r, client = ask_job(item)
+            self.assertEqual((r['1']['status'], r['1']['answer']), ('unknown', ''), item)
+            client.messages.create.assert_called_once()
 
     def test_only_license_numbers_are_blocked_not_every_license_question(self):
         for text in ["Driver's License Number", 'Drivers license', 'Driver license #', 'Driving licence number', 'DL number', 'Do you have a license? Enter your DL number']:

@@ -225,7 +225,8 @@ class AC1OnlyCoveredQuestionsAreAnswered(FewerStops):
 
     def test_ac1_your_saved_answer_covers_work_topics_but_an_unapproved_one_or_a_legal_topic_does_not(self):
         # Notice period counts from a bank answer you saved; the AI's own unapproved ("auto") answer never counts.
-        # Government employment counts only from Standard answers, never from the bank.
+        # Government employment counts from a bank answer you saved too: it is tier 2 (owner's per-topic decision,
+        # 2026-11-24; until then only Standard answers counted for it).
         store.upsert_bank(self.conn, [
             {'id': 'mine', 'q': 'Notice period', 'aliases': ['notice period'], 'answer': 'Two weeks'},
             {'id': 'auto_x', 'q': 'Do you require sponsorship?', 'aliases': ['do you require sponsorship'], 'answer': 'No', 'auto': True, 'source': 'ai'},
@@ -235,9 +236,12 @@ class AC1OnlyCoveredQuestionsAreAnswered(FewerStops):
         model = CarefulModel(answers_override={r'notice period': {'status': 'answered', 'answer': 'Two weeks', 'basis': 'Notice period: Two weeks'}})
         r, model = self.ask(qs, model=model, standard='')
         self.assertEqual((r['notice']['status'], r['notice']['answer']), ('answered', 'Two weeks'), r['notice'])
-        for key in ('sponsor', 'government'):
-            self.assertEqual(r[key]['status'], 'needs_standard', f'{key}: {r[key]}')
-            self.assertNotSent(model, NCR[key][0])
+        self.assertEqual(r['sponsor']['status'], 'needs_standard', f"sponsor: {r['sponsor']}")
+        self.assertNotSent(model, NCR['sponsor'][0])
+        # The careful model quotes your saved government answer, so it is answered from it.
+        self.assertEqual((r['government']['status'], r['government']['answer'], r['government'].get('source')), ('answered', 'No', 'ai'), r['government'])
+        self.assertTrue(quoted_in(r['government'].get('basis'), 'Have you worked for any government?: No'), r['government'])
+        self.assertIn(NCR['government'][0][:40], model.sent_text(), 'government should have gone to the AI')
 
 
 class AC2CoveredQuestionsDontStop(FewerStops):
