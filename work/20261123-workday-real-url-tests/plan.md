@@ -233,6 +233,12 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
   mock site or a saved page, a stand-in AI answers its Workday questions, or the test itself calls its page Workday.
   Generic flows on plain pages stay (for example `signup.test.js`'s sign-up cases on plain forms).
 
+- **Size against the budget:** 46 files, +1,671 / -5,642 lines (`git diff --shortstat origin/main...HEAD`). New code
+  is over budget: `run.js` 297 lines against about 160, `preflight.js` 38, `ledger.js` 31; `config.js`, `cli.js` and
+  `engine.js` 47 changed lines against about 15. Most of the extra is the log filter that keeps the email, passwords
+  and answers out of the logs (AC-10), closing the windows a previous run left open, and the Gmail check. The tests
+  are 950 lines (the test-writer's), and the deletions are larger than planned (211 cases, 5,642 lines).
+
 ## Progress
 - 2026-11-24 Builder started. Branch `work/20261123-workday-real-url-tests` created from `origin/main`
   (the branch did not exist on the remote before this session).
@@ -253,4 +259,6 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - 2026-11-25 Gmail checked again after the swap: still "Gmail sign-in failed (HTTP 400)". No live run started (the readiness check would stop it). Next, once the owner has reconnected Gmail: no builder live run first. The verifier's own `npm run test:workday-live` must be the run that makes Highmark's account, because an account is made only once per site (AC-4). Run the evidence check right after it, with `WORKDAY_LIVE_RUN=<that run.json>` and `JOB_APPLY_CONFIG=<main>/private/config.json`, within 30 minutes, while its windows are still open (AC-6).
 - 2026-11-25 Paused by the owner (chat, 2026-11-25): "let's skip this for now", in answer to reconnecting Gmail. Nothing is running. To resume: the owner reconnects Gmail (`node accounts/src/cli.js gmail-setup --client-id ... --client-secret ...`, then `gmail-check`), then `/build-item 20261123-workday-real-url-tests resume owner-unpaused`, starting at step 8 with the verifier's own live run (see the line above). No PR is open.
 - 2026-11-25 Resumed by the owner ("Yes, finish it", without the posting that needs an email verification): postings.json is Alkami and Green Dot; the readiness check asks Gmail only when a posting's site has no verified account. Offline acceptance 27/27. Next: simplifier, tests, builder live run, verifier, PR. AC-4 will be reported unverified.
+- 2026-11-26 Simplifier: one behaviour-free change in run.js (b455f06). Builder live run 3 (Alkami, Green Dot): 5 pass, 0 fail, 3 skipped (AC-4, AC-7, AC-8).
+- 2026-11-26 Verify round 1: FAIL (INCOMPLETE): 12 of 14 PASS; AC-4 and AC-7 UNVERIFIED. AC-4 needs a working Gmail token and a posting at a company with no account (the owner chose to finish without). AC-7's typed "submit" can only be run by the owner (agents never pass --submit); its rules (flag, ledger, 3 per run) pass offline. Evidence check, run 05:11 UTC with WORKDAY_LIVE_RUN set to the verifier's run record: every cited test re-ran and passed; "2 problem(s) found": AC-4 and AC-7 not PASS. No second round: neither gap can be closed by code. Finished at the owner's word ("Yes, finish it"); status set to done.
 

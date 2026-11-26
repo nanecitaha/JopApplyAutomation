@@ -2,7 +2,7 @@
 id: 20261123-workday-real-url-tests
 title: Workday is tested against real Workday URLs
 type: chore
-status: ready
+status: done
 originator: owner
 created: 2026-11-23
 ---
