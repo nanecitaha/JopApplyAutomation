@@ -773,11 +773,10 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
             # Tier 1: an ID number. Never sent to the AI and never invented: only your bank fills it, else it's yours.
             results[q['id']] = {'status': 'restricted', 'answer': '', 'reason': 'This topic only uses your answer bank.'}
         elif (DEMOGRAPHIC.search(text) and not AGE_TOPIC.search(text)
-              and eeo_answer(text, q.get('options') or [], eeo_fallbacks)[0]):
+              and (eeo := eeo_answer(text, q.get('options') or [], eeo_fallbacks))[0]):
             # Your saved EEO answer comes first, with no AI. With none, gender, race and disability are tier 3 (the AI
             # may pick any offered option) and veteran status is tier 2: both are handled below.
-            choice, why = eeo_answer(text, q.get('options') or [], eeo_fallbacks)
-            results[q['id']] = {'status': 'answered', 'answer': choice, 'reason': why, 'source': 'eeo'}
+            results[q['id']] = {'status': 'answered', 'answer': eeo[0], 'reason': eeo[1], 'source': 'eeo'}
         else:
             section = str(q.get('section') or '')
             job_dates = bool(DATE_PART.match(text.strip()) and WORK_SECTION.search(section))  # "Start date month" of a job
