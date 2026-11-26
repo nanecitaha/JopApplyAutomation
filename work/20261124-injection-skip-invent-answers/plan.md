@@ -145,6 +145,14 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
   Filler still treat date of birth as an ID field (never filled, holds Auto), and the Workday repair paths
   (`classify_question`, recovery.js) keep their identity/strict groups. Both only stop more often, never invent more.
 
+- Size: budget ~250 lines added, ~150 removed in code. Actual (git diff --shortstat origin/main...HEAD, code only, not
+  tests, fixtures, work/ or the generated Workday engine copy): 6 files, 188 added, 160 removed. The generated copy
+  filler/workday/engine/engine.js adds 41/23. Whole branch with tests and docs: 17 files, 1380 added, 239 removed.
+- The live Workday check (`npm run test:workday-live`) was not run: the command is only on the unmerged branch
+  work/20261123-workday-real-url-tests. It is owed once that branch is merged.
+- The end-to-end batch check of work/20261123-e2e-checks-stale needs its fake AI to quote a basis for its School and
+  College questions (tier 2 school names); hand-over note left for that builder.
+
 ## Progress
 - 2026-11-24 Plan written. Stopped for owner approval (risk high). Found wrong worked example in intent/spec (see Correction above).
 - 2026-11-24 Acceptance tests locked (commit 4bb18b8). Server acceptance file: 11 of 11 OK.
@@ -163,3 +171,4 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
 - 2026-11-25 End-to-end batch check (filler/test-harness/e2e-batch.js and server/e2e_server.py from work/20261123-e2e-checks-stale, run in a throwaway worktree of this branch): 50 of 52 (9 of 52 on main, per that builder's note). The 2 failures are the School and College questions: tier 2 school names now need a quoted basis, and that harness's fake AI gives none. Hand-over note left in the shared notes folder.
 - 2026-11-25 13 owner-approved test updates committed (bebfc6b); on main's code they fail where the rules changed. All server files OK except test_repair's 1 error, the same on origin/main. Smart Filler: full run 322/325 before the update (the 3 old AI-check tests, now 4/4); a second full run had 7 account-creator tests cancelled during a network outage, and that file passed 17/17 on its own. Verifier started.
 - 2026-11-25 Verify round 1: PASS (all 17 criteria rows; evidence-check: all evidence holds up).
+- 2026-11-25 Simplifier: one change (the saved EEO answer is looked up once, commit 430c26f). Server files re-run: all OK except test_repair (same on main); evidence-check: all evidence holds up. Screenshots in evidence/. Closed out: size, divergences, intent status done.
