@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { applyManuallyUrl } from '../src/engine.js';
 
 createRequire(import.meta.url)('../../filler/lib/match.js');
+globalThis.SFExtension = true; // the extension's copy loads as the extension does (src/answers.js)
 const { isWorkday } = await import('../../filler/workday/run.js');
 const { ENGINE, FROM, TO } = await import('../../filler/workday/sync-engine.mjs');
 
