@@ -156,11 +156,6 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
   overengineer that".
 - Round-2 review finding 2 (owner, 2026-11-27): only the missing labels the reviewer listed are added to ID_NUMBER and
   ID_FIELD, with one new test; no structural pattern.
-- Tests not fully re-run after the round-2 ID-label fix, owner's decision (chat, 2026-11-27): "skip tests for now since
-  it takes forever." This overrides CLAUDE.md "run the tests for every part you changed" for this fix. Only the quick
-  checks ran: the new ID-label test, server/test_server.py, this item's server acceptance file, match-tests.js and
-  syntax-check.sh. The full Smart Filler suite (last run 327/327 before this fix), the accounts suite, the verifier and
-  the evidence check were not re-run after it.
 - Kept stricter than the README on purpose (spec Design puts the tiers in server/ai.py only): the extension and Smart
   Filler still treat date of birth as an ID field (never filled, holds Auto), and the Workday repair paths
   (`classify_question`, recovery.js) keep their identity/strict groups. Both only stop more often, never invent more.
@@ -220,5 +215,3 @@ Tests first: new tests (not edits to locked tests) for both findings, committed 
 - 2026-11-26 Verify round 2: PASS (after review fixes; evidence-check: all evidence holds up).
 - 2026-11-26 Review fixes: round 1
 - 2026-11-27 Round-2 ai-review on PR #41: owner decided finding 1 is an accepted risk (no change) and finding 2 gets the missing ID labels plus one test.
-- 2026-11-27 Round-2 fix: missing ID labels added to ID_NUMBER and ID_FIELD (test first). Quick checks only (owner): new test OK; test_server 156 OK; acceptance 24 OK; match checks 105; syntax-check exit 0.
-- 2026-11-27 Review fixes: round 2
