@@ -141,6 +141,14 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
   (11-13): a hidden bot field, a visible "if you are an AI" box and AI-aimed page text are a warning note, the field is
   left blank, and the application goes on; the file's "ordinary form" test checks the new signals so it still catches
   false alarms.
+- recoverNavigation stops (with the reason "text aimed at an AI is on this page, so the AI was not asked how to move
+  on") instead of asking the navigation AI about a page whose text is aimed at an AI. The Interface said page text is
+  "logged only"; this is stricter, and only applies when a page has no Next button (review nit 2).
+- The 13 owner-approved updated tests keep their old names (the owner approved updating them, not renaming them, and
+  the fewer-stops AC-10 test runs two of them by name), so some names still describe the old rules (review nit 1).
+- Review fix (finding 1): citizenship, criminal history, veteran status and date of birth count only Standard answers
+  and your saved bank answers, not the resume. CLAUDE.md lists the resume as a tier 2 source; this is stricter, and
+  the reviewer put it to the owner as a question.
 - Kept stricter than the README on purpose (spec Design puts the tiers in server/ai.py only): the extension and Smart
   Filler still treat date of birth as an ID field (never filled, holds Auto), and the Workday repair paths
   (`classify_question`, recovery.js) keep their identity/strict groups. Both only stop more often, never invent more.
@@ -152,6 +160,27 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
   work/20261123-workday-real-url-tests. It is owed once that branch is merged.
 - The end-to-end batch check of work/20261123-e2e-checks-stale needs its fake AI to quote a basis for its School and
   College questions (tier 2 school names); hand-over note left for that builder.
+
+## Review fixes, round 1 (ai-review on PR #41, 2026-11-26)
+Important 1, tier 2 accepted unrelated words ("Data Analyst, Citizens Bank" for "Are you a U.S. citizen?"; a "B.S. in
+Criminal Justice" line for a felony question):
+- Citizenship and legal status, criminal history, veteran status and date of birth count only your Standard answers and
+  your own saved bank answers (source 'own' in PERSONAL_TOPICS), never the resume. The coverage check and the quote
+  both use only that text. Degrees, schools, job dates and years of experience keep the resume; the work topics keep
+  Standard answers, the bank and the resume.
+- For every tier 2 topic answered from what you wrote ('any' and 'own'), the quoted basis must come from one line of
+  Standard answers, one saved bank answer, or (for 'any') one resume line that is itself about one of the question's
+  topics (matches the topic's pattern). New helper: `basis_on_topic(question, basis, standard, facts, resume)`.
+- A work-status answer claiming citizenship or permanent residency needs a basis that states it, word-bounded
+  (`\bcitizen(ship)?\b`, not "Citizens Bank").
+Important 2, tier 1 missed SIN, National Insurance, IBAN, Aadhaar and generic ID numbers:
+- `ID_NUMBER` (server) and `ID_FIELD` (extension, which Smart Filler also uses through `M.SENSITIVE`) add: social
+  insurance, national insurance, SIN, NIN, IBAN, Aadhaar (Aadhar), sort code, "ID number" / "ID no." / "ID #",
+  identification number, personal ID / identity number.
+Nits: (3) the panel's skipped exemption matches the field itself (frame and field id), not the question text; (2)
+recoverNavigation's stop on AI-aimed page text and (1) the kept test names go under Divergences; (4) verification.md
+gets an Owner-approved line for the 4 tests changed in commit 20c7339.
+Tests first: new tests (not edits to locked tests) for both findings, committed before the fix.
 
 ## Progress
 - 2026-11-24 Plan written. Stopped for owner approval (risk high). Found wrong worked example in intent/spec (see Correction above).
@@ -173,3 +202,4 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
 - 2026-11-25 Verify round 1: PASS (all 17 criteria rows; evidence-check: all evidence holds up).
 - 2026-11-25 Simplifier: one change (the saved EEO answer is looked up once, commit 430c26f). Server files re-run: all OK except test_repair (same on main); evidence-check: all evidence holds up. Screenshots in evidence/. Closed out: size, divergences, intent status done.
 - 2026-11-25 PR opened: https://github.com/nanecitaha/JopApplyAutomation/pull/41 (CI is off; evidence-check run locally and pasted). Waiting for a separate reviewer and the owner.
+- 2026-11-26 ai-review on PR #41: Not ready, 2 Important (tier 2 accepted unrelated words; tier 1 missed SIN, IBAN, Aadhaar, generic ID numbers). Review-fix plan written.
