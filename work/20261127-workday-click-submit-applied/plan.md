@@ -16,12 +16,10 @@ call it at the one place after the Submit click (today `engine.js:2280-2281`). R
 ## Interface
 - `afterSubmit({ body = '', errors = '' }) -> { status, reason }` exported from `smart-filler/src/engine.js`
   (and its byte-identical copy `filler/workday/engine/engine.js`).
-  - `errors` non-empty → `{ status: 'needs_human', reason: 'The site did not take it: ' + errors }`
-  - else `DONE.test(body)` → `{ status: 'submitted', reason: 'The site confirmed the application.' }`
-  - else → `{ status: 'submitted', reason: 'Clicked Submit; Workday showed no error.' }`
-  - Errors win over a matched confirmation (same as today's order only if errors are checked first; today DONE is
-    checked first. Checking errors first is the safer reading of requirement 1: "if the page shows Workday's own
-    error text, the result stays needs_human").
+  - Always `status: 'submitted'` (owner's change, see *Divergences*). Errors, CAPTCHA and email codes after the
+    click don't change it.
+  - Reason, for the log only: `DONE.test(body)` → 'The site confirmed the application.'; otherwise
+    'Clicked Submit; on Workday a Submit click counts as Applied.'
 
 ## Size budget
 - Files to change: 4 (`smart-filler/src/engine.js`, `filler/workday/engine/engine.js` by sync, `README.md`, this plan)
@@ -43,7 +41,7 @@ call it at the one place after the Submit click (today `engine.js:2280-2281`). R
 |---|---|
 | AC-1 | `smart-filler/test/acceptance-20261127-workday-click-submit-applied.test.js` (no confirmation, no error → submitted) |
 | AC-2 | same file (confirmation text → submitted, "The site confirmed the application.") |
-| AC-3 | same file (error text → needs_human, "The site did not take it:") |
+| AC-3 | same file (error text → still submitted, owner's change) |
 | AC-4 | same file: grep `smart-filler/src` and `filler/workday/engine` for the old message |
 | AC-5 | `smart-filler/test/workday-plain.test.js` copy check |
 | AC-6 | same acceptance file: README contains the new wording |
@@ -52,20 +50,24 @@ call it at the one place after the Submit click (today `engine.js:2280-2281`). R
 ## Risks
 - Riskiest step: the rule itself. If Workday fails silently with no error text, the job says Applied and is never
   retried (spec concern 1, owner's choice).
-- CAPTCHA or email code after Submit (spec concern 3): checked. The engine reads blockers and CAPTCHA only before the
-  click, not after. A CAPTCHA appearing after Submit would now count as Applied. Not built, per the spec; flagged in
-  the PR for the owner.
+- CAPTCHA, email code or Workday error after Submit (spec concerns 2 and 3): the engine reads blockers and CAPTCHA
+  only before the click. After the click, nothing is checked, so any of these counts as Applied. Owner's decision.
 - What could break: nothing before the click is touched, so no new application can be sent that wasn't before.
 
 ## Options considered and rejected
 - Better matching of Workday's thank-you text: out of scope, owner chose "Click = Applied".
-- Adding a post-click CAPTCHA check: the spec says flag, don't build.
+- Any check after the click (errors, CAPTCHA): the owner said no.
 
 ## Rollback
 Revert the PR on GitHub. Workday goes back to needing a seen confirmation.
 
 ## Divergences
-None yet.
+- **Owner's change at plan approval (2026-11-27), relayed with their words:** "I don't want the code to check for
+  anything hit click and pass". On Workday a Submit click is always `submitted` (Applied), even when Workday shows
+  error text afterwards. This overrides spec requirement 1's error case and AC-3 (which now expects `submitted`), and
+  answers Flagged concern 2. README text becomes "On Workday, a Submit click counts as Applied". Every check before
+  the click stays. Recorded in `spec.md` under *Flagged concerns*.
 
 ## Progress
 - 2026-11-27 Plan committed
+- 2026-11-27 Owner approved the plan with a change (no checks after the click); recorded under Divergences

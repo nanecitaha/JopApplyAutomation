@@ -79,6 +79,12 @@ decided in chat, 2026-11-27); "No mock or fake Workday tests".
    are read again before the click, not after). If not, it is flagged in the PR rather than built.
 4. The Alkami job from 2026-11-27 needs marking Applied by hand. This change doesn't fix past rows.
 
+5. **Owner's change at plan approval (2026-11-27), overrides requirement 1's error case, AC-3 and concern 2.** The
+   owner's words: "I don't want the code to check for anything hit click and pass". On Workday, once Submit is
+   clicked the result is always `submitted` (Applied). No check after the click for errors, confirmation, CAPTCHA
+   or email code. AC-3 now reads: when `afterSubmit` gets Workday error text, it still returns `submitted`. README
+   wording: "On Workday, a Submit click counts as Applied". Every check before the click stays.
+
 ## Risk
 High: it changes what Applied means for Workday, and a wrong Applied is never retried. The code change is about 15
 lines in one function plus its copy, easy to revert.
