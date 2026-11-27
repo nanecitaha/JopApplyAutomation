@@ -2,7 +2,7 @@
 id: 20261127-workday-click-submit-applied
 title: On Workday, clicking Submit marks the job Applied
 type: bugfix
-status: ready        # draft → ready (the spec PR sets this) → done (the build PR sets this) | parked
+status: done         # draft → ready (the spec PR sets this) → done (the build PR sets this) | parked
 originator: owner
 created: 2026-11-27
 ---

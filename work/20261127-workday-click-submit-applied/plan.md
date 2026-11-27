@@ -75,6 +75,12 @@ Revert the PR on GitHub. Workday goes back to needing a seen confirmation.
   `smart-filler/test/acceptance-20261127-workday-click-submit-applied.test.js` were written for the first change.
   The error-text test now expects `needs_human`; the CAPTCHA/email-code test drops its error case.
 
+- Reason text with no confirmation is "Clicked Submit; on Workday a Submit click counts as Applied." (written after
+  the owner's first change) instead of the spec's "Clicked Submit; Workday showed no error." Same behaviour; the test
+  checks only the "Clicked Submit;" start.
+- Size: budget ~15 code + ~5 README lines; actual 19 added, 7 removed across `smart-filler/src/engine.js`, its copy and
+  README (whole branch with tests and work docs: 7 files, +252/-7).
+
 ## Progress
 - 2026-11-27 Plan committed
 - 2026-11-27 Owner approved the plan with a change (no checks after the click); recorded under Divergences
@@ -82,3 +88,4 @@ Revert the PR on GitHub. Workday goes back to needing a seen confirmation.
 - 2026-11-27 Owner revised the rule (Workday error after the click → Needs you); owner approved changing two locked tests
 - 2026-11-27 Tests: smart-filler `npm test` ℹ pass 198 ℹ fail 0; syntax check rc=0. Live run (no --submit, run 2026-11-27T17-33-02-509Z): pass 4, fail 1 (AC-6 of 20261123), skipped 3. All three postings stopped before Review for reasons outside this change: Alkami and Green Dot are already applied (Green Dot's page says "You applied for this job on November 27, 2026", no Apply button, so "page 2: no Next button found"); Highmark is the known school bug (on hold). This change only runs after a Submit click, which the live test never makes.
 - 2026-11-27 Verify round 1: FAIL (INCOMPLETE): AC-1 to AC-6 PASS; AC-7 UNVERIFIED, the owner's own --submit run (agents never pass --submit), which no code change can close. Evidence check: every cited test re-ran and passed; locked-test change accepted with the owner's approval; 1 problem (AC-7 not PASS). No second round.
+- 2026-11-27 Simplifier: nothing to simplify. Closed out plan and intent; opening PR
