@@ -31,10 +31,11 @@ def create(**kwargs):
         text = q['question'].lower()
         if 'preferred shift' in text:
             answers.append({'id': q['id'], 'status': 'answered', 'answer': 'Evening'})
+        # School names are tier 2: the answer must quote the resume (filler/test-harness/e2e-batch.js writes these lines).
         elif text == 'school':
-            answers.append({'id': q['id'], 'status': 'answered', 'answer': 'Marmara University'})
+            answers.append({'id': q['id'], 'status': 'answered', 'answer': 'Test University', 'basis': 'BS Computer Science, Test University'})
         elif text == 'college':
-            answers.append({'id': q['id'], 'status': 'answered', 'answer': 'University 7'})
+            answers.append({'id': q['id'], 'status': 'answered', 'answer': 'University 7', 'basis': 'MS Computer Science, University 7'})
         elif 'years of c#' in text:
             answers.append({'id': q['id'], 'status': 'answered', 'answer': q['options'][-1] if q['options'] else 'NO OPTIONS READ'})
         elif 'in-office' in text:

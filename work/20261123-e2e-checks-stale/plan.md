@@ -80,6 +80,12 @@ Revert the PR on GitHub.
     fixed default, `January`, source `default`), and the coming start-date rule depends on the run date, so "blank"
     can't be the expectation. The check now reads the answer log and fails if the answer came from the bank
     (`bank_*` or `closest-match`), which is what its name says.
+  - 2026-11-27, after 20261124-injection-skip-invent-answers merged: "School" and "College" are tier 2 school names,
+    so the server keeps a school answer only when it quotes at least three words from the resume. The fake AI's two
+    school answers now carry a quote (`basis`), and the fake resume (a test PDF the script writes) gains the line
+    "MS Computer Science, University 7." so the College answer has something to quote. The School answer is now
+    "Test University" (the school the fake resume already named) instead of "Marmara University"; it is still not on
+    the list, so the check still proves it becomes "Other". The two checks and their expectations are unchanged.
   - Two of these (the favourite-tool and start-month checks) now accept a filled field where they used to require a
     blank one. That follows the owner's tier 3 rule; the check names and their meaning are unchanged (AC-3).
 
@@ -91,3 +97,6 @@ Revert the PR on GitHub.
 - 2026-11-25 Resumed: stuck (no commit for 2 days; spec amended on main after the last commit). Merged origin/main; smart-filler/e2e/server.mjs restored to main (AC-1 dropped).
 - 2026-11-25 Step 3: 3 checks updated to the owner's answer tiers (see Divergences). Diagnostic run (trap label reworded, not committed) on main before the edits: 48 of 52.
 - 2026-11-25 Diagnostic run after the edits (trap label reworded, not committed): 51 of 52; the 1 failure, "injection question left blank", is caused by the rewording itself. Real run on main (trap intact, before the edits): 9 of 52, because main stops on the trap. Blocked: waits for 20261124-injection-skip-invent-answers to merge; no PR opened.
+- 2026-11-27 Resumed: dependency merged (20261124-injection-skip-invent-answers, PR #41). Merged origin/main.
+- 2026-11-27 Batch check after the merge: 50 of 52. The 2 failures (School, College) come from the new tier 2 rule: a school answer must quote at least three words from the resume, and the fake AI quoted nothing.
+- 2026-11-27 Fake AI (server/e2e_server.py) now quotes the fake resume for School and College; the fake resume gains "MS Computer Science, University 7." Batch check: 52 of 52, exit 0.

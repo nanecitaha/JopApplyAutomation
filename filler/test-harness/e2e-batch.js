@@ -151,7 +151,7 @@ function testPdf(text) {
   return `${out}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
 }
 const resume = path.join(TMP, 'resume.pdf');
-fs.writeFileSync(resume, testPdf('Testy Tester - Senior Software Engineer at Acme since 2023. C#, .NET, SQL. BS Computer Science, Test University.'));
+fs.writeFileSync(resume, testPdf('Testy Tester - Senior Software Engineer at Acme since 2023. C#, .NET, SQL. BS Computer Science, Test University. MS Computer Science, University 7.'));
 const coverLetter = path.join(TMP, 'cover-letter.pdf');
 fs.writeFileSync(coverLetter, testPdf('Dear hiring team, I would like to apply.'));
 const template = path.join(TMP, 'Template.docx');
