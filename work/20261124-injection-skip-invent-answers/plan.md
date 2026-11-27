@@ -149,6 +149,13 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
 - Review fix (finding 1): citizenship, criminal history, veteran status and date of birth count only Standard answers
   and your saved bank answers, not the resume. CLAUDE.md lists the resume as a tier 2 source; this is stricter, and
   the reviewer put it to the owner as a question.
+- Accepted risk, owner's decision (chat, 2026-11-27) on round-2 review finding 1: a saved bank or Standard answer
+  that mentions a tier 2 topic word can back an AI answer that contradicts it (for example a saved "No" backing a
+  citizenship "Yes"). No stricter matching is added. The owner's words: "Code is not smart, code will never know what
+  the reality is. We should take whatever AI picks, because AI will reason from the given info." and "Do not
+  overengineer that".
+- Round-2 review finding 2 (owner, 2026-11-27): only the missing labels the reviewer listed are added to ID_NUMBER and
+  ID_FIELD, with one new test; no structural pattern.
 - Kept stricter than the README on purpose (spec Design puts the tiers in server/ai.py only): the extension and Smart
   Filler still treat date of birth as an ID field (never filled, holds Auto), and the Workday repair paths
   (`classify_question`, recovery.js) keep their identity/strict groups. Both only stop more often, never invent more.
@@ -207,3 +214,4 @@ Tests first: new tests (not edits to locked tests) for both findings, committed 
 - 2026-11-26 Full Smart Filler suite after the review fix: 327/327 pass, 0 cancelled. Verifier round 2 started.
 - 2026-11-26 Verify round 2: PASS (after review fixes; evidence-check: all evidence holds up).
 - 2026-11-26 Review fixes: round 1
+- 2026-11-27 Round-2 ai-review on PR #41: owner decided finding 1 is an accepted risk (no change) and finding 2 gets the missing ID labels plus one test.
