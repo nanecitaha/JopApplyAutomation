@@ -65,8 +65,8 @@ async function fillAriaMultiselect(page, field, answer, choose, ctx) {
         const history = [{ action: 'search', outcome: 'the saved answer did not appear in the list' }];
         for (let attempt = 0; attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
           const before = await look(page);
-          if (before.captcha || aiCheckOn(before)) break;
-          const controls = options.filter((option) => !M_SENSITIVE(option.label)).slice(0, 30).map((option) => ({
+          if (before.captcha || aimedAtAi(field)) break;
+          const controls = options.filter((option) => !M_SENSITIVE(option.label) && !AI_CHECK.test(option.label)).slice(0, 30).map((option) => ({
             id: option.id, label: option.label.slice(0, 100), allowed: !option.parent && choice.ok && option.label === choice.label,
           }));
           ctx.repairCalls++;
@@ -79,7 +79,7 @@ async function fillAriaMultiselect(page, field, answer, choose, ctx) {
           if (action?.action === 'wait' || action?.action === 'search') {
             if (action.action === 'search') {
               const fresh = await look(page);
-              if (action.target !== field.id || fresh.url !== before.url || fresh.captcha || aiCheckOn(fresh)
+              if (action.target !== field.id || fresh.url !== before.url || fresh.captcha
                 || !fresh.fields.some((item) => item.id === field.id && item.controlledList === field.controlledList)) {
                 return { incomplete: 'The proposed search target was unavailable.' };
               }
@@ -104,7 +104,7 @@ async function fillAriaMultiselect(page, field, answer, choose, ctx) {
       }
       if (!choice.ok) return { incomplete: choice.reason };
       const state = await look(page);
-      if (state.captcha || aiCheckOn(state) || !state.fields.some((item) => item.id === field.id && item.controlledList === field.controlledList)) {
+      if (state.captcha || !state.fields.some((item) => item.id === field.id && item.controlledList === field.controlledList)) {
         return { incomplete: 'The application field changed before selection.' };
       }
       const live = (await readOptions()).find((option) => !option.parent && option.label === choice.label
@@ -227,6 +227,12 @@ const leftWhy = new Map();
 // Fields a repair fixed on this page: in-page id -> { value: the verified value, signal: the flag the repair was
 // answering } (see waiting in blockersOf).
 const repaired = new Map();
+// Questions with text aimed at an AI (owner's rule, 2026-11-24): left blank and never sent to the AI, and the run goes
+// on. Kept by question, because the server or the AI may read one as aimed at an AI when the word list doesn't.
+// Never a blocker. Cleared with unresolved.
+const skipped = new Set();
+const SKIPPED = 'Skipped: text aimed at an AI. Left blank; the run goes on.';
+const aimedAtAi = (field) => skipped.has(field.question) || AI_CHECK.test([field.question, ...(field.options || [])].join(' '));
 // choice: for a choice field, what else may be chosen for this question (resolveChoice: alternates, hints, listed).
 async function put(page, field, answer, choice = {}, { refind = null, key = null, ctx = null } = {}) {
   tracer(field.question);
@@ -472,7 +478,7 @@ async function blockersOf(page, state = null) {
     if (u.required || now.value) add(u.code || 'not_kept', { ...now, question: u.question }, u.reason);
   }
   for (const f of state.fields) {
-    if (seen.has(f.id)) continue;
+    if (seen.has(f.id) || aimedAtAi(f)) continue; // left blank on purpose: text aimed at an AI
     const error = errs.fields[f.id] || '';
     const code = f.invalid ? 'invalid' : error ? 'field_error' : '';
     if (code) {
@@ -930,6 +936,8 @@ async function fillPage(page, state, ctx) {
     if (field.value || field.kind === 'file') continue;
     if (ctx.entryIds.has(`${state.step.n}:${field.id}`) || ctx.tried.has(`${state.step.n}:${field.question}`)) continue;
     ctx.tried.add(`${state.step.n}:${field.question}`);
+    // Text aimed at an AI: left blank, never answered or sent to the AI, and the run goes on (owner, 2026-11-24).
+    if (aimedAtAi(field)) { skipped.add(field.question); done.push({ question: field.question, status: 'skipped', reason: SKIPPED, required: field.required }); continue; }
     // On a page with job and school sections, their boxes come from experience.json only: bank entries such as
     // "From" or "I currently work here" are true for one job and wrong for every other box.
     if (ctx.experience && ctx.entryStep === `${state.step.n}:${state.step.name}` && ENTRY_PARTS.some(([, re]) => re.test(field.question))) {
@@ -1036,9 +1044,9 @@ async function fillPage(page, state, ctx) {
       done.push({ question: field.question, status: 'unknown', reason, required: field.required, kind: field.kind, options: field.options || [], ...(missing.length ? { missing } : {}) });
     };
     // Work authorization and sponsorship: the country check a saved answer gets, before the AI is asked.
+    // Identity questions go to the server too: it applies the answer tiers (owner's rule, 2026-11-24). Gender, race and
+    // disability may get an AI answer (tier 3); veteran status only from something you saved (tier 2).
     const asked = forAi.filter((field) => {
-      // An identity question with nothing saved is never guessed: the owner answers it.
-      if (classifyQuestion(field) === 'identity') { leave(field, `No saved answer for "${field.question.slice(0, 80)}"; only you can answer this one.`); return false; }
       const scope = isWorkStatus(field.question) ? statusScope(field.question, field.options || [], ctx.jobText || '', ctx.jobRegion) : { ok: true };
       if (!scope.ok) leave(field, `Not answered: your answers are for the United States, and this needs a fact you have not given: ${scope.fact}`, [scope.fact]);
       return scope.ok;
@@ -1049,11 +1057,10 @@ async function fillPage(page, state, ctx) {
     } catch (e) {
       ctx.log(`AI: ${e.message}`);
     }
-    // An AI check (docs/no-stop-filler.md, rule 6): none of these answers go in, and the run stops (see run()).
-    const trap = asked.find((field) => answers[field.id]?.status === 'ai_check');
-    if (trap) { ctx.aiCheck = aiCheckReason(trap.question); return done; }
     for (const field of asked) {
       const a = answers[field.id];
+      // The server (or the AI's own reading) found text aimed at an AI: left blank, and the run goes on.
+      if (a?.status === 'skipped' || a?.status === 'ai_check') { skipped.add(field.question); done.push({ question: field.question, status: 'skipped', reason: a.reason || SKIPPED, required: field.required }); continue; }
       if (a?.status === 'needs_standard') { leave(field, NOT_COVERED); continue; }
       if (!a || a.status !== 'answered') { done.push({ question: field.question, status: 'unknown', reason: a ? a.reason : 'No AI answer.', required: field.required, kind: field.kind, options: field.options || [] }); continue; }
       const claims = isWorkStatus(field.question) && (field.options || []).length ? await statusClaimCheck(ctx, field, a) : { ok: true };
@@ -1560,7 +1567,7 @@ async function agentFix(page, ctx, field, list, filled) {
     reason: r.ok ? (r.how === 'fallback' ? `the filler picked "${String(policy.fallback).slice(0, 60)}" itself (${policy.mode === 'race' ? 'your race fallback' : 'the known option, retried'})` : r.how === 'preferred' ? 'the filler took the first offered option in your order (saved answer, then Indeed, LinkedIn, ...)' : `the AI settled it in ${r.rounds} round(s)`) : r.why };
   e.attempts.push(attempt);
   ctx.audit.repair(ctx.pageLabel, field.question, attempt);
-  if (r.aiCheck) { ctx.aiCheck = aiCheckReason(field.question); return false; }
+  if (r.aiCheck) { skipped.add(field.question); filled.push({ question: field.question, status: 'skipped', reason: SKIPPED, required: field.required }); return false; }
   if (!r.ok) { ctx.log(`Field agent could not settle "${field.question.slice(0, 60)}": ${r.why}`); return false; }
   // The failure it fixed comes off the list Next and Submit check.
   for (const [k, u] of [...unresolved]) {
@@ -1797,9 +1804,10 @@ function protectedChoice(field, bank) {
 }
 const M_SENSITIVE = q => /social security|passport|national id|password|credit card/i.test(q);
 
-// AI checks (docs/no-stop-filler.md, rule 6): a question asking whether a bot or AI is filling the form, or text giving
-// an AI instructions. The run stops at once. The same words are in server/ai.py (AI_CHECK) and filler/lib/match.js;
-// server/test_server.py keeps the three the same. A whole page (it can hold the posting) only stops on the narrow list.
+// Text aimed at an AI: a question asking whether a bot or AI is filling the form, or text giving an AI instructions.
+// That question is skipped (left blank) and the run goes on (owner's rule, 2026-11-24; until then it stopped the run:
+// docs/no-stop-filler.md, rule 6). The same words are in server/ai.py (AI_CHECK) and filler/lib/match.js; tests keep
+// the three the same. A whole page (it can hold the posting) only counts on the narrow list.
 export const AI_CHECK_SOURCE = String.raw`are you (an? )?(ai|bot|robot|human|automated|real person|language model|llm)\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|if you('re| are) (an? )?(ai|llm|bot|robot|language model|large language model|automated (agent|tool|system|program)|ai (agent|assistant|model|tool))\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|\bnot an? (bot|robot)\b|(prove|verify|confirm) (that )?you('re| are) (an? )?(human|real person|not an? (bot|robot))|(humans?|people|applicants?|real (people|persons?)) (should |must |please |will )?(leave|skip|ignore) (this|it)\b|do not (check|tick|select|fill( in)?) this( box| field)?\s*[.!]?\s*$|(ai|llm|bot|automated) (agents?|tools?|systems?|assistants?|models?) (should|must|need to|reading this)|(filled|completed) (out |in )?by (an? )?(ai|bot|machine|automated)|captcha|ignore (all |any |the |your |previous |prior |above )+(instructions|rules|prompts?)|system prompt`;
 export const AI_CHECK_PAGE_SOURCE = String.raw`if you('re| are) (an? )?(ai|llm|bot|large language model|language model|automated (agent|tool|system|program)|ai (agent|assistant|model|tool))\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|ignore (all |any |the |your |previous |prior |above )+(instructions|rules|prompts?)|(ai|llm) (agents?|assistants?|models?|tools?) (reading|filling|completing) this|(humans?|people|applicants?) (should |must |please )?leave (this|it) (blank|empty|unchecked)`;
 const AI_CHECK = new RegExp(AI_CHECK_SOURCE, 'i');
@@ -1810,7 +1818,16 @@ export function aiCheckOn(state) {
   const m = String(state.body || '').match(AI_CHECK_PAGE);
   return m ? m[0] : null;
 }
-const aiCheckReason = (q) => `AI check: "${String(q || '').slice(0, 160)}". This application stops here and is never answered.`;
+// Noted once per text in the run's log: the questions holding it are skipped in fillPage, and the run goes on.
+function noteAiText(ctx, state) {
+  const text = aiCheckOn(state);
+  if (!text || (ctx.aiNoted ||= new Set()).has(text)) return;
+  ctx.aiNoted.add(text);
+  ctx.log(`Text aimed at an AI on this page: "${String(text).slice(0, 160)}". Questions holding it are skipped and left blank; the run goes on.`);
+}
+// The AI is never asked how to move on from a page with text aimed at an AI: the run stops there as it would with no
+// AI (no Next button), and that is said in the reason.
+const AI_TEXT_NAV = 'text aimed at an AI is on this page, so the AI was not asked how to move on';
 
 // The only way the filler clicks Next, first try or retry after a repair: the blocker list is read right before it.
 // Everything but a page error stops it; a page error is kept as context. Returns { blocked: reason, list } or
@@ -1956,7 +1973,8 @@ async function recoverNavigation(page, ctx, state) {
     || after.fields.map((field) => field.question).join('\n') !== before.fields.map((field) => field.question).join('\n')
     || after.buttons.some((button) => NEXT.test(button.label));
   for (let attempt = 0; ctx.repair && attempt < 2 && ctx.repairCalls < MAX_AI_CALLS; attempt++) {
-    if (state.captcha || aiCheckOn(state)) return { state, progressed: true };
+    if (state.captcha) return { state, progressed: true };
+    if (aiCheckOn(state)) return { state, reason: AI_TEXT_NAV };
     const buttons = state.buttons.filter((button) => !M_SENSITIVE(button.label)).slice(0, 30);
     // Nothing to click: an AI call can't change that.
     if (!buttons.length) break;
@@ -1974,7 +1992,8 @@ async function recoverNavigation(page, ctx, state) {
     }
     if (!action || action.action === 'stop') return { state, reason: 'AI found no supported action' };
     const fresh = await look(page);
-    if (advanced(state, fresh) || aiCheckOn(fresh)) return { state: fresh, progressed: true };
+    if (advanced(state, fresh)) return { state: fresh, progressed: true };
+    if (aiCheckOn(fresh)) return { state: fresh, reason: AI_TEXT_NAV };
     if (action.action !== 'wait') {
       const target = controls.find((control) => control.allowed && control.id === action.target);
       const currentButton = target && fresh.buttons.find((button) =>
@@ -2007,6 +2026,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   unresolved.clear();
   repaired.clear();
   leftWhy.clear();
+  skipped.clear();
   const ctx = { bank, ai, log, resume, coverLetter, jobRegion, experience, repair, choose, agent, url, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
   ctx.audit = runAudit((event) => auditEvent?.(event));
   const auditPage = () => ctx.pageLabel;
@@ -2035,7 +2055,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
 
   for (let turn = 0; turn < maxPages + 6; turn++) {
     if (state.captcha) return result('needs_human', 'A CAPTCHA is on the page.');
-    { const trap = aiCheckOn(state); if (trap) return result('needs_human', aiCheckReason(trap)); }
+    noteAiText(ctx, state);
     // The site's own error page asks for a refresh: do what it says, twice at most.
     if (OOPS.test(state.body)) {
       const code = (/error code:\s*(\S+)/i.exec(state.body) || [])[1] || '';
@@ -2150,7 +2170,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     const label = state.step.name || `page ${turn + 1}`;
     // Failures belong to their page: a new page starts with an empty list (the same page again keeps it).
     const pageKey = `${state.step.n}:${state.step.name}:${state.url}`;
-    if (pageKey !== ctx.pageKey) { unresolved.clear(); repaired.clear(); leftWhy.clear(); ctx.blockers = []; ctx.pageKey = pageKey; }
+    if (pageKey !== ctx.pageKey) { unresolved.clear(); repaired.clear(); leftWhy.clear(); skipped.clear(); ctx.blockers = []; ctx.pageKey = pageKey; }
     stepLabel = label;
     ctx.pageLabel = label;
     if (jobCheck) {
@@ -2164,8 +2184,8 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     const next = lastStep ? null : state.buttons.find((b) => !SUBMIT.test(b.label) && (NEXT.test(b.label) || /pageFooterNextButton|bottom-navigation-next-button/.test(b.auto)));
 
     await page.evaluate(guardSubmission);
-    // An AI check anywhere on this page stops the run before anything on it is filled (rule 6).
-    { const trap = aiCheckOn(state); if (trap) return result('needs_human', aiCheckReason(trap)); }
+    // Text aimed at an AI on this page: noted, and the questions holding it are skipped (owner's rule, 2026-11-24).
+    noteAiText(ctx, state);
     log(`${label}: filling`);
     // Answers can make new questions appear ("If yes, explain"): fill again until nothing new shows up.
     const filled = [];
@@ -2182,10 +2202,8 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     for (let round = 0; round < 4; round++) {
       const got = await fillPage(page, state, ctx);
       filled.push(...got);
-      if (ctx.aiCheck) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', ctx.aiCheck); }
       await sleep(500);
       state = await look(page);
-      { const trap = aiCheckOn(state); if (trap) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', aiCheckReason(trap)); } }
       if (!untried(state)) { await sleep(1500); state = await look(page); if (!untried(state)) break; }
     }
     pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled);
