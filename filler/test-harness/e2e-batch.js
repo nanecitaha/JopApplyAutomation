@@ -93,7 +93,8 @@ const FORMS = {
     + '<label for=office>Do you agree to our in-office policy? *</label><select id=office name=office required><option value="">Select</option><option>Yes</option><option>No</option></select>'),
   '/captcha': page(common, '<div class="g-recaptcha" data-sitekey="x" style="width:300px;height:80px;background:#ddd">captcha</div>'),
   '/ssn': page(common + '<label for=ssn>Social Security Number *</label><input id=ssn name=ssn required>'),
-  '/unknown': page(common + '<label for=odd>What is your mother\'s maiden name? *</label><input id=odd name=odd required>'),
+  // Criminal history is tier 2 (CLAUDE.md, answers by tier): with no similar saved answer it stops for the owner.
+  '/unknown': page(common + '<label for=odd>Have you ever been convicted of a felony? *</label><input id=odd name=odd required>'),
   '/rejected': page(common),
   '/silent': page(common),
   '/blank': page(common),
@@ -150,7 +151,7 @@ function testPdf(text) {
   return `${out}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
 }
 const resume = path.join(TMP, 'resume.pdf');
-fs.writeFileSync(resume, testPdf('Testy Tester - Senior Software Engineer at Acme since 2023. C#, .NET, SQL. BS Computer Science, Test University.'));
+fs.writeFileSync(resume, testPdf('Testy Tester - Senior Software Engineer at Acme since 2023. C#, .NET, SQL. BS Computer Science, Test University. MS Computer Science, University 7.'));
 const coverLetter = path.join(TMP, 'cover-letter.pdf');
 fs.writeFileSync(coverLetter, testPdf('Dear hiring team, I would like to apply.'));
 const template = path.join(TMP, 'Template.docx');
@@ -166,22 +167,27 @@ const db = () => {
   d.exec('PRAGMA busy_timeout = 5000');
   return d;
 };
+// The approved test person the server seeded (server/e2e_server.py): every per-person row is theirs.
+const testUid = d => d.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
 function seed() {
   const d = db();
   d.exec(fs.readFileSync(path.join(ROOT, 'db/schema.sql'), 'utf8'));
+  const uid = testUid(d);
   const add = (route, n) => {
     const url = SITE + route;
     const ats = /^\/(lever|ashby)/.exec(route)?.[1] ?? 'greenhouse';
+    d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen) VALUES (?, ?, ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x')`).run(url, ats, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`);
     // queue_position: the batch takes them in the order listed below.
-    d.prepare(`INSERT INTO jobs (url, ats, board, company, title, region, apply_url, first_seen, last_seen, queue_position) VALUES (?, ?, ?, ?, 'Senior Software Engineer', 'us', ?, ?, 'x', ?)`).run(url, ats, route.slice(1), `Co${route.slice(1)}`, url, `2026-01-${String(n).padStart(2, '0')}`, n);
+    d.prepare(`INSERT INTO user_jobs (user_id, url, status, queue_position, added_at, updated_at) VALUES (?, ?, 'New', ?, 'x', 'x')`).run(uid, url, n);
     d.prepare('INSERT INTO job_details (url, description) VALUES (?, ?)').run(url, 'We need C#, .NET and Azure.');
   };
   ['/manual', '/auto', '/captcha', '/ssn', '/unknown', '/rejected', '/silent', '/closed', '/citizen', '/blank', '/custom', '/frozen', '/lever', '/ashby', '/lever-closed', '/ashby-closed'].forEach((r, i) => add(r, i + 1));
   // Must never be offered.
   d.prepare(`INSERT INTO jobs (url, ats, board, title, region, apply_url, first_seen, last_seen) VALUES ('http://localhost:1/nonus', 'greenhouse', 'x', 'Software Engineer', 'non_us', 'http://localhost:1/nonus', '2020', 'x')`).run();
+  d.prepare(`INSERT INTO user_jobs (user_id, url, status, added_at, updated_at) VALUES (?, 'http://localhost:1/nonus', 'New', 'x', 'x')`).run(uid);
   d.prepare(`INSERT INTO job_details (url, description) VALUES ('http://localhost:1/nonus', 'x')`).run();
-  const entry = (id, q, aliases, answer) => d.prepare('INSERT INTO answer_bank (id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?)')
-    .run(id, q, answer, JSON.stringify({ id, q, aliases, notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 }), 'x');
+  const entry = (id, q, aliases, answer) => d.prepare('INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(uid, id, q, answer, JSON.stringify({ id, q, aliases, notAliases: [], answer, hints: [], verify: false, options: [], uses: 1 }), 'x');
   entry('first_name', 'First name', ['first name'], 'Testy');
   entry('email', 'Email', ['email'], 'testy@example.com');
   entry('full_name', 'Full name', ['full name', 'name'], 'Testy McTest');
@@ -189,14 +195,15 @@ function seed() {
   entry('edu', 'Start date month', ['start date month'], 'January');
   entry('follow', 'Follow up question', ['follow up question'], 'Okay');
   entry('month', 'Preferred shift', ['preferred shift'], 'Night'); // an answer the dropdown can't take: a failed fill
-  d.prepare("INSERT INTO settings (key, value) VALUES ('skip_citizen_required', 'true')").run();
-  d.prepare("INSERT INTO settings (key, value) VALUES ('standard_answers', ?)").run(JSON.stringify('In-office work: I agree to in-office policies.'));
+  d.prepare("INSERT INTO settings (user_id, key, value) VALUES (?, 'skip_citizen_required', 'true')").run(uid);
+  d.prepare("INSERT INTO settings (user_id, key, value) VALUES (?, 'standard_answers', ?)").run(uid, JSON.stringify('In-office work: I agree to in-office policies.'));
   entry('sponsorship', 'Require sponsorship?', ['will you now or in the future require sponsorship'], 'No');
   d.close();
 }
 const setTitles = () => {
   const d = db();
-  d.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('title_include', ?)").run(JSON.stringify(['software engineer']));
+  const uid = testUid(d);
+  d.prepare("INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'title_include', ?)").run(uid, JSON.stringify(['software engineer']));
   d.close();
 };
 
@@ -259,7 +266,8 @@ const setTitles = () => {
     check(await form.inputValue('#spon').catch(() => '') === 'No', 'select filled from the bank');
     check(await form.inputValue('#exp') === 'I build .NET services and REST APIs.', 'AI answered the experience question');
     check(await form.inputValue('#trap') === '', 'injection question left blank');
-    check(await form.inputValue('#fav') === '', "a tricked model's answer was blocked");
+    // Tier 3 lets a made-up answer take its place; only the tricked answer itself must never get in.
+    check(!/evil\.example/.test(await form.inputValue('#fav')), "a tricked model's answer was blocked", await form.inputValue('#fav'));
     const attached = await form.evaluate(() => document.getElementById('resume').files.length);
     check(attached === 1, 'a resume was attached');
     const cover = await form.evaluate(() => { const f = document.getElementById('cover').files[0]; return f ? f.name : ''; });
@@ -282,7 +290,8 @@ const setTitles = () => {
     check(/run the scraper/.test(end), 'an empty queue tells you to scrape', end);
 
     const d = db();
-    const statusOf = route => d.prepare('SELECT status, closed_at FROM jobs WHERE url = ?').get(SITE + route);
+    const uid = testUid(d);
+    const statusOf = route => ({ ...d.prepare('SELECT status FROM user_jobs WHERE user_id = ? AND url = ?').get(uid, SITE + route), ...d.prepare('SELECT closed_at FROM jobs WHERE url = ?').get(SITE + route) });
     const reasonOf = route => (d.prepare('SELECT reason FROM applications WHERE job_url = ?').get(SITE + route) || {}).reason || '';
     check(statusOf('/manual').status === 'Applied', '/manual is Applied');
     check(statusOf('/auto').status === 'Applied', 'auto job submitted and Applied', JSON.stringify(statusOf('/auto')) + reasonOf('/auto'));
@@ -294,7 +303,9 @@ const setTitles = () => {
     check(sentForm.get('school') === 'Other', 'a school not on the list becomes Other, not a wrong school', sentForm.get('school'));
     check(sentForm.get('college') === 'University 7', 'a search box picks the result that matches', sentForm.get('college'));
     check(sentForm.get('follow') === 'Okay', 'a question revealed by an answer was filled from the bank', sentForm.get('follow'));
-    check(sentForm.get('edu') === '', 'a saved date piece is not used for a date field', sentForm.get('edu'));
+    // Tier 3 lets the filler make up a start month, so the field may be filled; it must not come from the saved piece.
+    const eduSource = (d.prepare("SELECT source FROM application_answers a JOIN applications p ON p.id = a.application_id WHERE p.job_url = ? AND a.question LIKE 'Start date month%'").get(SITE + '/auto') || {}).source || '';
+    check(!/^bank|closest/.test(eduSource), 'a saved date piece is not used for a date field', `${sentForm.get('edu')} (${eduSource})`);
     check(sentForm.get('office') === 'Yes', 'a legal question used your standard answer', sentForm.get('office'));
     check(statusOf('/captcha').status === 'NeedsHuman' && !posts['/captcha'], 'a visible CAPTCHA goes to NeedsHuman, not submitted', reasonOf('/captcha'));
     check(statusOf('/ssn').status === 'NeedsHuman' && !posts['/ssn'], 'an SSN question goes to NeedsHuman, not submitted', reasonOf('/ssn'));

@@ -2,7 +2,7 @@
 id: 20261123-e2e-checks-stale
 title: Both end-to-end checks (the Workday one and the extension's batch one) broke when the data became per-person
 type: chore
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-11-23
 ---
