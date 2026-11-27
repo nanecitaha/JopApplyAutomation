@@ -154,8 +154,10 @@ Revert the PR on GitHub. Submissions made while it was live cannot be recalled.
   citizenship "Yes"). No stricter matching is added. The owner's words: "Code is not smart, code will never know what
   the reality is. We should take whatever AI picks, because AI will reason from the given info." and "Do not
   overengineer that".
-- Round-2 review finding 2 (owner, 2026-11-27): only the missing labels the reviewer listed are added to ID_NUMBER and
-  ID_FIELD, with one new test; no structural pattern.
+- Accepted risk, owner's decision (chat, 2026-11-27) on round-2 review finding 2: tier 1 does not catch more non-US
+  ID labels (NI number, ID card number, TFN, CPF, NRIC, BSN, PAN, Medicare, NHS and others the reviewer listed). The
+  owner's words: "I don't want to take action on non us based id numbers". The fix and its test were reverted
+  (commits f010d09 and 3720f8d); the round-1 additions (SIN, National Insurance, IBAN, Aadhaar, ID numbers) stay.
 - Kept stricter than the README on purpose (spec Design puts the tiers in server/ai.py only): the extension and Smart
   Filler still treat date of birth as an ID field (never filled, holds Auto), and the Workday repair paths
   (`classify_question`, recovery.js) keep their identity/strict groups. Both only stop more often, never invent more.
@@ -215,3 +217,4 @@ Tests first: new tests (not edits to locked tests) for both findings, committed 
 - 2026-11-26 Verify round 2: PASS (after review fixes; evidence-check: all evidence holds up).
 - 2026-11-26 Review fixes: round 1
 - 2026-11-27 Round-2 ai-review on PR #41: owner decided finding 1 is an accepted risk (no change) and finding 2 gets the missing ID labels plus one test.
+- 2026-11-27 Owner dropped round-2 finding 2 ("I don't want to take action on non us based id numbers"): the ID-label fix and its test reverted. Both round-2 findings are accepted risks. Merge is the owner's.
