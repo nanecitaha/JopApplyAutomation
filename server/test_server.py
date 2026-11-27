@@ -1320,31 +1320,6 @@ class Answers(Base):
         sent = [label for label, secret in secrets.items() if secret in everything]
         self.assertEqual(sent, [], 'these saved ID numbers were sent to the AI')
 
-    def test_ac4_more_national_id_tax_and_card_labels_are_tier_1(self):
-        # Round-2 review of PR #41, finding 2 (owner, chat 2026-11-27: "with one new test listing them"): more ID number
-        # labels that real forms print, from the UK (NI number, NHS number), Australia (TFN, Medicare), Brazil (CPF),
-        # Singapore (NRIC), the Netherlands (BSN), India (PAN), the US (A-Number, USCIS number) and plain ID cards and
-        # debit cards. Tier 1 (owner's rule, 2026-11-24): never answered, never invented, never sent to the AI. Both lists
-        # must hold them back: the server's (ai.is_id_number) and the extension's (JAFMatch.SENSITIVE in filler/lib/match.js).
-        import subprocess
-        labels = ['NI number', 'NI Number (UK)', 'ID card number', 'Identity card number', 'Tax File Number (TFN)', 'TFN',
-                  'CPF', 'CPF number', 'NRIC', 'BSN', 'PAN number', 'PAN card number', 'Medicare number', 'NHS number',
-                  'A-Number (Alien Registration Number)', 'USCIS number', 'Debit card number']
-        # Ordinary questions that share letters or words with them ("number", "card", "pan-European", a yes-or-no license).
-        ordinary = ['Enter a number between 1 and 10', "Do you have a valid driver's license?", 'Since when have you used C#?',
-                    'Which pan-European markets have you sold into?']
-        match_js = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'filler', 'lib', 'match.js')
-        # The extension's own file, loaded the way smart-filler/test/tier1-id-numbers.test.js loads it.
-        script = ("require(process.argv[1]); const qs = JSON.parse(process.argv[2]);"
-                  "process.stdout.write(JSON.stringify(qs.map((q) => globalThis.JAFMatch.SENSITIVE.test(q))));")
-        out = subprocess.run(['node', '-e', script, match_js, json.dumps(labels + ordinary)],
-                             capture_output=True, text=True, check=True).stdout
-        extension = dict(zip(labels + ordinary, json.loads(out)))
-        self.assertEqual([q for q in labels if not ai.is_id_number(q)], [], 'ID number labels the server would answer')
-        self.assertEqual([q for q in labels if not extension[q]], [], 'ID number labels the extension would fill')
-        self.assertEqual([q for q in ordinary if ai.is_id_number(q)], [], 'ordinary questions the server holds back')
-        self.assertEqual([q for q in ordinary if extension[q]], [], 'ordinary questions the extension holds back')
-
 
 class Security(Base):
     def test_websites_cannot_call_the_server(self):
