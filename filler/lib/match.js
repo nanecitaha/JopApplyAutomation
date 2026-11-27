@@ -29,8 +29,17 @@
     'Design Patterns', 'OOP'];
   const TECH_LC = new Set(TECH.map(t => t.toLowerCase()));
 
-  function normalize(s) {
-    return String(s || '').toLowerCase()
+  // Letters NFKD leaves whole: ı ø ß æ œ ł đ.
+  const FOLD = { 'ı': 'i', 'ø': 'o', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'ł': 'l', 'đ': 'd' };
+  const fold = s => s.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[ıøßæœłđ]/g, c => FOLD[c]);
+
+  // Accents are folded ("Málaga" = "Malaga") and letters of any script are kept.
+  const normalize = s => clean(fold(String(s || '').toLowerCase()), /[^\p{L}\p{N}#+.\s'/-]/gu);
+  // How normalize() worked before accents were folded: bank aliases saved then look like "universidad de m laga".
+  const legacyNormalize = s => clean(String(s || '').toLowerCase(), /[^a-z0-9#+.\s'/-]/g);
+
+  function clean(s, notLetter) {
+    return s
       .replace(/[‘’ʼ]/g, "'")
       .replace(/\((required|optional)\)|\*/g, ' ')
       .replace(/\((e\.?g\.?|i\.?e\.?|such as|for example|ex\.?)[^)]*\)/g, ' ')
@@ -38,7 +47,7 @@
       .replace(/\bneed\b/g, 'require')
       .replace(/\bzipcode\b/g, 'zip code')
       .replace(/\bunited states of america\b|\bunited states\b|\bu\.s\.a\.?|\bu\.s\.?(?=\W|$)|\busa\b/g, ' us ')
-      .replace(/[^a-z0-9#+.\s'/-]/g, ' ')
+      .replace(notLetter, ' ')
       .replace(/(^|\s)[.'/-]+|[.'/-]+(?=\s|$)/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -188,9 +197,13 @@
     const list = (Array.isArray(entries) ? entries : Object.values(entries || {})).filter(e => !isJunkEntry(e) && !unreviewed(e));
     const n = normalize(question);
     if (!n) return null;
+    // Aliases and "not this one" marks saved before accents were folded are stored in the old form.
+    const old = legacyNormalize(question);
+    const marked = e => (e.notAliases || []).some(x => x === n || x === old);
     for (const e of list) {
-      if ((e.notAliases || []).includes(n)) continue;
-      if (usableAliases(e).includes(n)) return { entry: e, score: 1, kind: 'exact' };
+      if (marked(e)) continue;
+      const al = usableAliases(e);
+      if (al.includes(n) || (old && al.includes(old))) return { entry: e, score: 1, kind: 'exact' };
     }
     if (JUNK_ALIAS.test(n)) return null; // a placeholder label ("Select", "Search") says nothing about the question
     const topic = topicOf(n);
@@ -198,7 +211,7 @@
     let best = null;
     if (Q.size) {
       for (const e of list) {
-        if ((e.notAliases || []).includes(n)) continue;
+        if (marked(e)) continue;
         for (const al of usableAliases(e)) {
           const T = tokens(al);
           const s = similarity(Q, T);
@@ -219,7 +232,7 @@
 
     // A long statement-style label on a text box ("We recognize that people...") is too vague to type an answer into.
     if (!options && n.length > 150) return null;
-    const candidates = list.filter(e => e.answer && entryTopic(e) === topic.id && !(e.notAliases || []).includes(n) &&
+    const candidates = list.filter(e => e.answer && entryTopic(e) === topic.id && !marked(e) &&
       (!options || fitsOptions(options, e)) && samePerson(Q, tokens(e.q || usableAliases(e)[0] || '')));
     if (!candidates.length) return null;
     candidates.sort((x, y) => (y.uses || 0) - (x.uses || 0) || (y.updatedAt || 0) - (x.updatedAt || 0));

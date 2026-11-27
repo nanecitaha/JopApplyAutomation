@@ -2,7 +2,7 @@
 id: 20261123-accented-options
 title: Accented letters are dropped when answers are matched, so the extension can pick the wrong school or place
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-11-23
 ---
