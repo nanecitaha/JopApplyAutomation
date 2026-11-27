@@ -167,11 +167,12 @@ const db = () => {
   d.exec('PRAGMA busy_timeout = 5000');
   return d;
 };
+// The approved test person the server seeded (server/e2e_server.py): every per-person row is theirs.
+const testUid = d => d.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
 function seed() {
   const d = db();
   d.exec(fs.readFileSync(path.join(ROOT, 'db/schema.sql'), 'utf8'));
-  // The approved test person the server seeded (server/e2e_server.py): every per-person row below is theirs.
-  const uid = d.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
+  const uid = testUid(d);
   const add = (route, n) => {
     const url = SITE + route;
     const ats = /^\/(lever|ashby)/.exec(route)?.[1] ?? 'greenhouse';
@@ -201,7 +202,7 @@ function seed() {
 }
 const setTitles = () => {
   const d = db();
-  const uid = d.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
+  const uid = testUid(d);
   d.prepare("INSERT OR REPLACE INTO settings (user_id, key, value) VALUES (?, 'title_include', ?)").run(uid, JSON.stringify(['software engineer']));
   d.close();
 };
@@ -289,7 +290,7 @@ const setTitles = () => {
     check(/run the scraper/.test(end), 'an empty queue tells you to scrape', end);
 
     const d = db();
-    const uid = d.prepare("SELECT id FROM users WHERE email = 'testy@example.com'").get().id;
+    const uid = testUid(d);
     const statusOf = route => ({ ...d.prepare('SELECT status FROM user_jobs WHERE user_id = ? AND url = ?').get(uid, SITE + route), ...d.prepare('SELECT closed_at FROM jobs WHERE url = ?').get(SITE + route) });
     const reasonOf = route => (d.prepare('SELECT reason FROM applications WHERE job_url = ?').get(SITE + route) || {}).reason || '';
     check(statusOf('/manual').status === 'Applied', '/manual is Applied');

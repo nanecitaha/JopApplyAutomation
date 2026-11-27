@@ -88,6 +88,13 @@ Revert the PR on GitHub.
     the list, so the check still proves it becomes "Other". The two checks and their expectations are unchanged.
   - Two of these (the favourite-tool and start-month checks) now accept a filled field where they used to require a
     blank one. That follows the owner's tier 3 rule; the check names and their meaning are unchanged (AC-3).
+- 2026-11-27, evidence check: `.claude/scripts/evidence-check.sh` fails on one row only, AC-1. The spec amendment
+  (PR #39, merged by the owner) dropped AC-1 ("**AC-1: dropped.** Don't fix `smart-filler/e2e/server.mjs`."), but
+  spec.md still lists AC-1 as bullets, and the script requires a PASS row with a cited test for every bullet. The
+  orchestrator decided (2026-11-27, relaying the owner's "do what ever is needed") to open the PR with this one known
+  failure explained, without editing spec.md or the kit's scripts.
+- Size: budget 3 files, ~60 lines. Actual code (`git diff --shortstat origin/main...HEAD -- filler server`): 2 files,
+  45 added, 13 removed. Within budget (the Smart Filler file was dropped).
 
 ## Progress
 - 2026-11-23 Plan committed
