@@ -104,3 +104,5 @@ None yet.
 
 ## Progress
 - 2026-11-27 Plan committed. Re-counted on current main (after PR #41): 62 scripted cases (57 + 5), 100 kept.
+- 2026-11-27 test_real_ai.py written by the test-writer, locked (aad728e). First real run: 5 tests OK.
+- 2026-11-27 F1-F3 added; 57 + 5 scripted cases deleted, with the helpers and two classes left empty (SavedAiAnswers, ChoiceTests). CLAUDE.md line added. Server files one at a time: all OK except test_repair.py::RepairTests.test_no_authorized_answer_does_not_call_model, which fails the same way on main (kept, unchanged).
