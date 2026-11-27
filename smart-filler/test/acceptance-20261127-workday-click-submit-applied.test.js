@@ -1,7 +1,7 @@
 // Acceptance tests for work item 20261127-workday-click-submit-applied: on Workday, clicking Submit marks the job
-// Applied (work/20261127-workday-click-submit-applied/spec.md, with Flagged concern 5, the owner's change at plan
-// approval: "I don't want the code to check for anything hit click and pass". A Submit click on Workday is always
-// `submitted`, even when Workday shows error text afterwards; this overrides requirement 1's error case and AC-3).
+// Applied (work/20261127-workday-click-submit-applied/spec.md, with Flagged concern 5, the owner's decision at plan
+// approval: "okay it can looks for these while waiting then go, if they don't appear still count as applied".
+// Workday error text after the click is `needs_human`; anything else, CAPTCHA or email-code text included, is `submitted`).
 //
 // These are plain function tests on text: no browser, no page, no saved or fake Workday page (owner's rule,
 // 2026-11-24, "no mock Workday tests"). The page text below is hand-made, shaped like what Workday shows.
@@ -59,19 +59,19 @@ test('test_ac2_confirmation_text_is_submitted_confirmed: Workday thank-you text 
   }
 });
 
-test('test_ac3_error_text_after_click_still_submitted: Workday error text after the click does not change Applied (owner, 2026-11-27)', () => {
+test('test_ac3_error_text_after_click_is_needs_human: Workday error text after the click stops for the owner (spec Flagged concern 5)', () => {
   const errors = 'Error: The field Phone Number is required and must have a value.';
   const out = afterSubmit({ body: `Review\n${errors}\nSubmit`, errors });
-  assert.equal(out.status, 'submitted');
-  assert.ok(!out.reason.startsWith('The site did not take it:'), `got: ${out.reason}`);
+  assert.equal(out.status, 'needs_human');
+  assert.ok(out.reason.startsWith('The site did not take it:'), `got: ${out.reason}`);
 });
 
-test('test_ac3_captcha_or_email_code_after_click_still_submitted: nothing is checked after the click', () => {
+test('test_ac3_captcha_or_email_code_after_click_still_submitted: CAPTCHA or email-code text alone is not checked after the click', () => {
   for (const body of [
     'Please verify you are human. Complete the CAPTCHA to continue.',
     'Enter the verification code we sent to your email.',
   ]) {
-    const out = afterSubmit({ body, errors: 'Something went wrong. Please try again.' });
+    const out = afterSubmit({ body, errors: '' });
     assert.equal(out.status, 'submitted', body);
   }
 });
