@@ -100,3 +100,4 @@ Revert the PR on GitHub.
 - 2026-11-27 Resumed: dependency merged (20261124-injection-skip-invent-answers, PR #41). Merged origin/main.
 - 2026-11-27 Batch check after the merge: 50 of 52. The 2 failures (School, College) come from the new tier 2 rule: a school answer must quote at least three words from the resume, and the fake AI quoted nothing.
 - 2026-11-27 Fake AI (server/e2e_server.py) now quotes the fake resume for School and College; the fake resume gains "MS Computer Science, University 7." Batch check: 52 of 52, exit 0.
+- 2026-11-27 Verify round 1: FAIL (INCOMPLETE: AC-2, AC-3, AC-4 PASS; AC-1 is dropped by the spec amendment but still listed in spec.md, and evidence-check.sh has no way to accept a dropped criterion). Waiting on the orchestrator: spec fix or evidence-check change.
