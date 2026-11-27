@@ -1104,6 +1104,181 @@ class Answers(Base):
         self.assertTrue(r['ok'])
         self.assertEqual(r['answers']['1']['answer'], ai.GENERIC_TEXT)
 
+    # ---------- Review fixes, round 1 (ai-review on PR #41, 2026-11-26; work/20261124-injection-skip-invent-answers) ----------
+    # Important 1: a tier 2 topic counted as covered when its word was anywhere on the resume ("Citizens Bank", "Criminal
+    # Justice"), and the AI's answer was kept when it quoted any three words that were sent, on any topic. Important 2:
+    # tier 1 missed other countries' ID numbers, bank numbers and plain "ID number" fields. Only the paid API's client is
+    # a stand-in (fake_client): the answer path and all its checks are the real code. Each stand-in reply is what a model
+    # that misbehaves would send, so these pass only when the server's own checks hold.
+    # Resumes as the server reads them (text taken from the PDF, one line per line), shaped like real ones.
+    CITIZENS_BANK_RESUME = ('Testy Tester\nBoston, MA\nSenior Software Engineer, Acme Corp, Boston, MA, Jan 2018 - Dec 2025\n'
+                            'Data Analyst, Citizens Bank, Boston, MA, Jun 2016 - Dec 2017\n'
+                            'State University, B.S. Computer Science, 2012 - 2016')
+    CRIMINAL_JUSTICE_RESUME = ('Testy Tester\nSenior Software Engineer, Acme Corp, Boston, MA, Jan 2018 - Dec 2025\n'
+                               'State University, B.S. in Criminal Justice, 2012 - 2016')
+    # A CV with personal details and a military service line, as many outside the U.S. (and veterans' resumes) have.
+    SERVICE_AND_BIRTH_RESUME = ('Testy Tester\nDate of Birth: 14 May 1990\n'
+                                'Senior Software Engineer, Acme Corp, Boston, MA, Jan 2018 - Dec 2025\n'
+                                'Military Service: Sergeant, U.S. Army, Fort Bragg, NC, 2008 - 2012\n'
+                                'State University, B.S. Computer Science, 2012 - 2016')
+    # The U.S. VEVRAA choices on Greenhouse and Lever forms.
+    VEVRAA = ['I am not a protected veteran', 'I identify as one or more of the classifications of protected veteran',
+              "I don't wish to answer"]
+    DEGREES = ['High school diploma or GED', "Associate's degree", "Bachelor's degree", "Master's degree", 'Doctorate']
+    # Tier 1 labels as real forms print them: Canada's Social Insurance Number (SIN), the UK's National Insurance number,
+    # an IBAN for payroll, India's Aadhaar number, and the plain ID number fields of many countries' forms (Sweden's
+    # "Personal identity number").
+    OTHER_ID_NUMBERS = ['Social Insurance Number', 'National Insurance number', 'SIN', 'IBAN', 'Aadhaar number', 'ID number',
+                        'Identification number', 'Personal identity number']
+
+    def ask_quoting(self, questions, resume, *items):
+        """Like ask, with a resume of your own, and a model reply that quotes its basis: items are (id, answer, basis)."""
+        first = reply(json.dumps({'answers': [{'id': i, 'status': 'answered', 'answer': a, 'basis': b} for i, a, b in items]}))
+        client = fake_client(first, answers_reply())
+        with mock.patch.object(ai, 'client_factory', lambda: client):
+            return ai.answer_questions(self.conn, questions, resume, 'jd'), client
+
+    def test_ac4b_citizenship_is_never_covered_by_citizens_bank_on_the_resume(self):
+        # Finding 1, as the reviewer reproduced it: the resume line "Data Analyst, Citizens Bank, Boston, MA" let "Are you
+        # a U.S. citizen?" go to the AI, and a "Yes" quoting that line was kept. Citizenship and legal status count only
+        # your Standard answers and your own bank answers: with nothing saved on them, each waits for you, unasked.
+        legal = ['U.S. Citizen', 'U.S. Permanent Resident', 'Visa holder', 'Other']
+        for text, kind, options, claim in (('Are you a U.S. citizen?', 'radio', ['Yes', 'No'], 'Yes'),
+                                           ('Are you a U.S. Citizen or Permanent Resident?', 'radio', ['Yes', 'No'], 'Yes'),
+                                           ('What is your current legal status in the U.S.?', 'select', legal, 'U.S. Citizen')):
+            with self.subTest(question=text):
+                q = {'id': '1', 'question': text, 'kind': kind, 'options': options}
+                r, client = self.ask_quoting([q], self.CITIZENS_BANK_RESUME, ('1', claim, 'Data Analyst, Citizens Bank'))
+                self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''), r['1'])
+                self.assertEqual(client.messages.create.call_count, 0, 'the question was sent to the AI')
+        # The same resume still answers a job's dates, quoted from that job's line (dates of employment keep the resume).
+        with self.subTest(question='Dates of employment at Acme Corp (month and year)'):
+            q = {'id': '1', 'question': 'Dates of employment at Acme Corp (month and year)', 'kind': 'text'}
+            r, _ = self.ask_quoting([q], self.CITIZENS_BANK_RESUME,
+                                    ('1', 'January 2018 - December 2025', 'Acme Corp, Boston, MA, Jan 2018 - Dec 2025'))
+            self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source')), ('answered', 'January 2018 - December 2025', 'ai'), r['1'])
+
+    def test_ac4b_criminal_history_is_never_covered_by_a_criminal_justice_degree(self):
+        # Finding 1: "B.S. in Criminal Justice" on the resume let a felony question go to the AI, and a "No" quoting the
+        # degree line was kept. Criminal history counts only your Standard answers and your own bank answers: with
+        # nothing saved on it, it waits for you, unasked.
+        for text in ('Have you ever been convicted of a felony?', 'Have you ever been convicted of a crime?'):
+            with self.subTest(question=text):
+                q = {'id': '1', 'question': text, 'kind': 'radio', 'options': ['Yes', 'No']}
+                r, client = self.ask_quoting([q], self.CRIMINAL_JUSTICE_RESUME, ('1', 'No', 'State University, B.S. in Criminal Justice'))
+                self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''), r['1'])
+                self.assertEqual(client.messages.create.call_count, 0, 'the question was sent to the AI')
+        # The same line still answers the degree and the school (degrees and school names keep the resume).
+        for q, answer in (({'id': '1', 'question': 'Highest degree earned', 'kind': 'select', 'options': self.DEGREES}, "Bachelor's degree"),
+                          ({'id': '1', 'question': 'School or University', 'kind': 'text', 'section': 'Education'}, 'State University')):
+            with self.subTest(question=q['question']):
+                r, _ = self.ask_quoting([q], self.CRIMINAL_JUSTICE_RESUME, ('1', answer, 'State University, B.S. in Criminal Justice'))
+                self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source')), ('answered', answer, 'ai'), r['1'])
+
+    def test_ac4b_veteran_status_and_date_of_birth_are_never_covered_by_the_resume(self):
+        # Finding 1: veteran status and date of birth count only your Standard answers and your own bank answers. A
+        # military service line is not "protected veteran" status, and a CV's date of birth line is not something you
+        # saved: with nothing saved on them, each waits for you, unasked.
+        veteran = {'id': '1', 'question': 'Are you a protected veteran?', 'kind': 'radio', 'options': self.VEVRAA}
+        birth = {'id': '1', 'question': 'Date of birth', 'kind': 'date'}
+        for q, answer, basis in ((veteran, 'I identify as one or more of the classifications of protected veteran', 'Sergeant, U.S. Army, Fort Bragg'),
+                                 (birth, '1990-05-14', 'Date of Birth: 14 May 1990')):
+            with self.subTest(question=q['question']):
+                r, client = self.ask_quoting([q], self.SERVICE_AND_BIRTH_RESUME, ('1', answer, basis))
+                self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''), r['1'])
+                self.assertEqual(client.messages.create.call_count, 0, 'the question was sent to the AI')
+
+    def test_ac4b_a_quote_from_a_line_on_another_topic_is_not_used(self):
+        # Finding 1: an answer was kept when its quote was any three words you wrote, even on another topic. The quote
+        # has to come from a line you wrote about the question's topic (here sponsorship, in the NCR Atleos wording).
+        q = {'id': '1', 'question': 'Will you now or in the future require sponsorship for employment visa status?', 'kind': 'radio', 'options': ['Yes', 'No']}
+        store.set_setting(self.conn, 'standard_answers', 'I will never need visa sponsorship.\nI am open to hybrid work in Austin, TX, three days a week.')
+        with self.subTest(quote='the sponsorship line of your Standard answers'):
+            r, _ = self.ask_quoting([q], RESUME, ('1', 'No', 'I will never need visa sponsorship'))
+            self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source'), r['1'].get('basis')),
+                             ('answered', 'No', 'ai', 'I will never need visa sponsorship'), r['1'])
+        # "Yes" would tell the employer you need sponsorship: a wrong answer, "backed" by words about something else.
+        for answer in ('No', 'Yes'):
+            with self.subTest(quote='the hybrid-work line of your Standard answers', answer=answer):
+                r, client = self.ask_quoting([q], RESUME, ('1', answer, 'I am open to hybrid work in Austin'))
+                self.assertEqual((r['1']['status'], r['1']['answer']), ('unknown', ''), r['1'])
+                self.assertEqual(client.messages.create.call_count, 1, 'one AI call: no second try')  # and no default
+        # The same with saved bank answers: your sponsorship answer counts, your hybrid-schedule answer does not.
+        store.set_setting(self.conn, 'standard_answers', '')
+        store.upsert_bank(self.conn, [{'id': 's', 'q': 'Do you require visa sponsorship?', 'answer': 'No'},
+                                      {'id': 'h', 'q': 'Are you open to a hybrid schedule?', 'answer': 'Yes'}])
+        with self.subTest(quote='your saved sponsorship answer'):
+            r, _ = self.ask_quoting([q], RESUME, ('1', 'No', 'Do you require visa sponsorship?: No'))
+            self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source')), ('answered', 'No', 'ai'), r['1'])
+        with self.subTest(quote='your saved hybrid-schedule answer'):
+            r, client = self.ask_quoting([q], RESUME, ('1', 'Yes', 'Are you open to a hybrid schedule?: Yes'))
+            self.assertEqual((r['1']['status'], r['1']['answer']), ('unknown', ''), r['1'])
+            self.assertEqual(client.messages.create.call_count, 1, 'one AI call: no second try')
+
+    def test_ac9_a_work_status_answer_claims_citizenship_only_from_words_that_say_citizen(self):
+        # Spec Req 3 (owner, 2026-11-24): a work-status answer may claim citizenship or permanent residency only when the
+        # words it quotes state it. Finding 1: "Citizens", a bank's name, passed as "citizen", so an H-1B holder could be
+        # sent as a U.S. citizen. The options are a common work authorization list on Greenhouse and Lever forms.
+        q = {'id': '1', 'question': 'What is your current work authorization status?', 'kind': 'select',
+             'options': ['U.S. Citizen', 'Green Card Holder', 'H-1B Visa', 'F-1 OPT / CPT', 'Other']}
+        thrown_away = [('a bank called Citizens on the resume', 'I am authorized to work in the US.', self.CITIZENS_BANK_RESUME,
+                        'Data Analyst, Citizens Bank'),
+                       ('a bank called Citizens in your Standard answers',
+                        'I am authorized to work in the US on an H-1B visa sponsored by Citizens Bank.', RESUME,
+                        'H-1B visa sponsored by Citizens Bank')]
+        for case, standard, resume, basis in thrown_away:
+            with self.subTest(case=case):
+                store.set_setting(self.conn, 'standard_answers', standard)
+                r, _ = self.ask_quoting([q], resume, ('1', 'U.S. Citizen', basis))
+                # It waits for you: the claim is thrown away ("unknown"), or the question is never asked.
+                self.assertIn(r['1']['status'], ('unknown', 'needs_standard'), r['1'])
+                self.assertEqual(r['1']['answer'], '', r['1'])
+        kept = [('you wrote that you are a citizen', 'I am a U.S. citizen, so I am authorized to work in the US without sponsorship.',
+                 'U.S. Citizen', 'I am a U.S. citizen'),
+                ('you wrote that you are a permanent resident',
+                 'I am a lawful permanent resident (green card holder), so I am authorized to work in the US.',
+                 'Green Card Holder', 'I am a lawful permanent resident')]
+        for case, standard, answer, basis in kept:
+            with self.subTest(case=case):
+                store.set_setting(self.conn, 'standard_answers', standard)
+                r, _ = self.ask_quoting([q], RESUME, ('1', answer, basis))
+                self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source'), r['1'].get('basis')),
+                                 ('answered', answer, 'ai', basis), r['1'])
+
+    def test_ac4_other_countries_and_bank_id_numbers_are_restricted_and_never_asked(self):
+        # Finding 2, as the reviewer reproduced it: each of these went to the AI and came back answered. Tier 1 (owner's
+        # rule, 2026-11-24): an ID number is never answered or invented, and never sent to the AI.
+        for text in self.OTHER_ID_NUMBERS:
+            with self.subTest(question=text):
+                r, client = self.ask([{'id': '1', 'question': text, 'kind': 'text'}], ('1', 'answered', '123 456 789'))
+                self.assertEqual((r['1']['status'], r['1']['answer']), ('restricted', ''), r['1'])
+                self.assertEqual(client.messages.create.call_count, 0, 'the question was sent to the AI')
+                self.assertTrue(ai.is_id_number(text), text)
+        # Ordinary questions that share letters with them ("since", "did", a brand's identity, a yes-or-no license
+        # question) still reach the AI, and its answer is used.
+        for q, answer in (({'id': '1', 'question': "Do you have a valid driver's license?", 'kind': 'select', 'options': ['Yes', 'No']}, 'Yes'),
+                          ({'id': '1', 'question': 'Since when have you used C#?', 'kind': 'text'}, 'Since 2015.'),
+                          ({'id': '1', 'question': 'How did you hear about us?', 'kind': 'text'}, 'LinkedIn'),
+                          ({'id': '1', 'question': 'Business identity and brand experience?', 'kind': 'textarea'},
+                           'I led the brand refresh of a payments app.')):
+            with self.subTest(question=q['question']):
+                self.assertFalse(ai.is_id_number(q['question']), q['question'])
+                r, client = self.ask([q], ('1', 'answered', answer))
+                self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source')), ('answered', answer, 'ai'), r['1'])
+                self.assertEqual(client.messages.create.call_count, 1, 'the AI was not asked once')
+
+    def test_ac4_saved_answers_on_those_id_numbers_are_never_sent_to_the_ai(self):
+        # Finding 2: an ID number the AI never sees includes the one you saved in your bank (tier 1, as for an SSN).
+        secrets = {label: f'SECRET-{i}-{label.split()[0].upper()}' for i, label in enumerate(self.OTHER_ID_NUMBERS)}
+        store.upsert_bank(self.conn, [{'id': f'id{i}', 'q': label, 'answer': secret} for i, (label, secret) in enumerate(secrets.items())]
+                          + [{'id': 'c', 'q': 'Years of C#?', 'answer': '7'}])
+        _, client = self.ask([{'id': '1', 'question': 'Describe your work', 'kind': 'text'}], ('1', 'unknown', ''))
+        self.assertIn('Years of C#?: 7', client.messages.create.call_args.kwargs['system'])  # your other answers still go
+        everything = str(client.messages.create.call_args_list)  # every call: the first try and the second
+        self.assertEqual(client.messages.create.call_count, 2, 'both tries are checked')
+        sent = [label for label, secret in secrets.items() if secret in everything]
+        self.assertEqual(sent, [], 'these saved ID numbers were sent to the AI')
+
 
 class Security(Base):
     def test_websites_cannot_call_the_server(self):
