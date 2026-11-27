@@ -205,3 +205,5 @@ Tests first: new tests (not edits to locked tests) for both findings, committed 
 - 2026-11-26 ai-review on PR #41: Not ready, 2 Important (tier 2 accepted unrelated words; tier 1 missed SIN, IBAN, Aadhaar, generic ID numbers). Review-fix plan written.
 - 2026-11-26 Review-fix tests committed first (f92b137, 45808d3: 9 + 2 new tests, 10 failing before the fix), then the fix (dc3f4af). Server: every file OK (test_server 155) except test_repair's pre-existing error; match checks 105; tier1-id-numbers 2/2. Full Smart Filler suite running.
 - 2026-11-26 Full Smart Filler suite after the review fix: 327/327 pass, 0 cancelled. Verifier round 2 started.
+- 2026-11-26 Verify round 2: PASS (after review fixes; evidence-check: all evidence holds up).
+- 2026-11-26 Review fixes: round 1
