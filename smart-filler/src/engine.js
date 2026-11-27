@@ -811,7 +811,7 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
           // Workday's empty-list text ("No Items.") is not a choice.
           const options = (await observeUntil(() => page.evaluate(readOpenOptions),
             (items) => choose(items.map((item) => item.label), said).ok)).filter((o) => !/^no items\.?$/i.test(o.label.trim()));
-          if (!options.length) { if (!why) why = `the site's list has no match for your saved answer "${said.slice(0, 40)}"`; continue; }
+          if (!options.length) { if (!why) why = "the site's list has no match for your saved answer"; continue; }
           options.filter((o) => !o.parent).forEach((o) => seen.add(o.label));
           const c = choose(options.map((o) => o.label), said);
           if (!c.ok) { if (!why || c.near.length) why = c.reason; continue; }
