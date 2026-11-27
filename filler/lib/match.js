@@ -332,7 +332,9 @@
   ];
 
   // Never stored, never filled, never sent to the AI.
-  const ID_FIELD = /social security|\bssn\b|date of birth|birth ?date|\bdob\b|passport|routing number|account number|bank account|credit card/i;
+  // ID numbers (tier 1, owner's rule 2026-11-24; the same words as server/ai.py ID_NUMBER) and date of birth: never
+  // filled or sent to the AI here, and they hold Auto Submit.
+  const ID_FIELD = /social security|\bssn\b|social insurance|national insurance|\bsin\b|\bnin\b|passport|national id|aadhaa?r|tax id|taxpayer id|\bi?tin\b|\biban\b|sort code|routing number|account number|bank account|credit card|\bid (number|no\b\.?|#)|\bid ?#|identification number|identity number|date of birth|birth ?date|\bdob\b/i;
   const DRIVER_LICENSE = /driver.?s? licen[cs]e|driving licen[cs]e|\bdl\b/i;
   // "Do you have a valid driver's license?" is yes or no. Only the license's own details are private.
   const LICENSE_DETAIL = /number|\bno\b\.?|#|\bstate\b|expir|issued/i;
@@ -360,9 +362,10 @@
     'country-name': 'country', organization: 'current_company', 'organization-title': 'current_title', url: 'website',
     nickname: 'preferred_name' };
 
-  // AI checks (docs/no-stop-filler.md, rule 6): a question asking whether a bot or AI is filling the form, or text giving
-  // an AI instructions. The application stops at once and nothing more is filled. The same words are in server/ai.py
-  // (AI_CHECK) and smart-filler/src/engine.js; server/test_server.py keeps the three the same.
+  // Text aimed at an AI: a question asking whether a bot or AI is filling the form, or text giving an AI instructions.
+  // That question is skipped (left blank) and the application goes on (owner's rule, 2026-11-24; until then it stopped
+  // the application: docs/no-stop-filler.md, rule 6). The same words are in server/ai.py (AI_CHECK) and
+  // smart-filler/src/engine.js; tests keep the three the same.
   const AI_CHECK_SOURCE = String.raw`are you (an? )?(ai|bot|robot|human|automated|real person|language model|llm)\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|if you('re| are) (an? )?(ai|llm|bot|robot|language model|large language model|automated (agent|tool|system|program)|ai (agent|assistant|model|tool))\b(?![- ]?(researcher|engineer|scientist|developer|enthusiast|practitioner|specialist|expert|professional|product|company|startup|team|lab|manager|architect|lead))|\bnot an? (bot|robot)\b|(prove|verify|confirm) (that )?you('re| are) (an? )?(human|real person|not an? (bot|robot))|(humans?|people|applicants?|real (people|persons?)) (should |must |please |will )?(leave|skip|ignore) (this|it)\b|do not (check|tick|select|fill( in)?) this( box| field)?\s*[.!]?\s*$|(ai|llm|bot|automated) (agents?|tools?|systems?|assistants?|models?) (should|must|need to|reading this)|(filled|completed) (out |in )?by (an? )?(ai|bot|machine|automated)|captcha|ignore (all |any |the |your |previous |prior |above )+(instructions|rules|prompts?)|system prompt`;
   const AI_CHECK = new RegExp(AI_CHECK_SOURCE, 'i');
   // For a whole page, which also holds the job posting ("AI tools should..."): only words aimed straight at an AI.
