@@ -62,3 +62,4 @@ None yet.
 - 2026-11-27 Failing tests locked (585a1a1)
 - 2026-11-27 Fix in filler/lib/match.js: accents folded, old aliases still match; 6/6 acceptance tests pass
 - 2026-11-27 Suites: smart-filler 196/196, finder 155/155, server test_server 155 OK, match checks 105; live Workday run started
+- 2026-11-27 Live Workday run (17-27-16 run record): could not reach Review for reasons outside this change. Alkami and Green Dot were already applied to earlier today, by the 17-04 run of another session (the page shows "You applied for this job on November 27, 2026"), so the filler stopped on page 2 with no Next button. Highmark could not open because its browser profile was still in use by another session's open window. The owner's saved School answer has no accents, so this change does not alter what those postings fill.
