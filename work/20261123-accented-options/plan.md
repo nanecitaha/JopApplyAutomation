@@ -59,3 +59,5 @@ None yet.
 
 ## Progress
 - 2026-11-27 Plan committed
+- 2026-11-27 Failing tests locked (585a1a1)
+- 2026-11-27 Fix in filler/lib/match.js: accents folded, old aliases still match; 6/6 acceptance tests pass
