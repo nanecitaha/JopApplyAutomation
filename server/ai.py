@@ -121,7 +121,9 @@ HAS_LICENSE = re.compile(r"\b(do|does|have|has|are|is|can|valid|possess|hold)\b"
 
 # Tier 1, ID numbers (owner's rule, 2026-11-24): never sent to the AI, never answered or invented, and your bank answers
 # on them are never sent either. With no bank answer, the filler stops for you.
-ID_NUMBER = re.compile(r'social security|\bssn\b|passport|national id|tax id|taxpayer id|\bi?tin\b|routing number|account number|bank account|credit card', re.I)
+ID_NUMBER = re.compile(r'social security|\bssn\b|social insurance|national insurance|\bsin\b|\bnin\b|passport|national id|aadhaa?r'
+                       r'|tax id|taxpayer id|\bi?tin\b|\biban\b|sort code|routing number|account number|bank account|credit card'
+                       r'|\bid (number|no\b\.?|#)|\bid ?#|identification number|identity number', re.I)
 
 
 def is_id_number(text):
@@ -197,12 +199,17 @@ RESUME_TOPICS = [DEGREE_TOPIC, LICENSE_TOPIC, CERT_TOPIC, EMPLOYED_TOPIC]
 # Tier 2, sensitive (owner's rule and per-topic decisions, 2026-11-24), and "own words only": facts about you the AI
 # answers only by reasoning from a similar answer you saved. Before any AI call, each topic the question touches must be
 # covered by its source: 'any' (your Standard answers, a bank answer you saved (never the AI's own "auto" one) or the
-# resume), 'own' (Standard answers or the bank: whether you're 18 or older) or 'resume' (always sent). Not covered: the
-# question waits for you and is never sent. Covered: the AI must quote the words it applied (quoted), and gets no second
-# try, default or automatic "No". NCR Atleos, Nov 20: the AI chose answers for all of these with nothing written on any.
+# resume), 'own' (Standard answers or your bank answers, never the resume: citizenship, criminal history, veteran
+# status, date of birth and age, where a stray resume word such as "Citizens Bank" or "Criminal Justice" says nothing
+# about you; PR #41 review) or 'resume' (always sent). Not covered: the question waits for you and is never sent.
+# Covered: the AI must quote the words it applied, from a line about the question's topic (basis_on_topic), and gets no
+# second try, default or automatic "No". NCR Atleos, Nov 20: the AI chose answers for all of these with nothing written.
 AUTH_TOPIC = re.compile(r'work (authori[sz]ation|permit|eligibility)|(authori[sz]ed|eligible|legally permitted|right) to work|legally (authori[sz]ed|eligible)', re.I)
 SPONSOR_TOPIC = re.compile(r'sponsor|\bvisa\b|immigration', re.I)
 CITIZEN_TOPIC = re.compile(r'citizen|permanent resident|green card|lawful permanent|legal status|export control|\bitar\b|u\.?s\.? person', re.I)
+# Citizenship in what you wrote: the word itself, so a bank called "Citizens" says nothing about you. Questions keep the
+# wider CITIZEN_TOPIC ("Only U.S. Citizens are eligible").
+CITIZEN_WRITTEN = re.compile(r'\bcitizen(ship)?\b|permanent resident|green ?card|lawful permanent|legal status|export control|\bitar\b|u\.?s\.? person', re.I)
 AGE_TOPIC = re.compile(r'\b18\s*(\+|or (older|over|above)|years)|\b(at least|over|older than|above) (the age of )?18\b|eighteen|\bage\b|how old|years old', re.I)
 # Dates of a job: what a "Start date month" box under a job section asks too.
 JOB_DATES_TOPIC = re.compile(r'dates? of employment|employment (dates?|start date|end date)', re.I)
@@ -218,10 +225,10 @@ PERSONAL_TOPICS = [
     (re.compile(r'board of directors?|\bboard (member|seat|position)|director commitments?|conflicts? of interest|competing interest|outside (business|employment)|business relationships?', re.I), 'any'),
     (re.compile(r'non-?compete|non-?solicit|restrictive covenant', re.I), 'any'),
     (re.compile(r'how many years of (related|relevant|professional|total|work|industry)|years of (related|relevant|professional|total|work|industry) (job |work )?experience', re.I), 'resume'),
-    (CITIZEN_TOPIC, 'any'),
-    (re.compile(r'convict|criminal|felony|\bcrime\b', re.I), 'any'),
-    (re.compile(r'veteran|military (status|service)|armed forces', re.I), 'any'),
-    (re.compile(r'date of birth|birth ?date|\bdob\b', re.I), 'any'),
+    (CITIZEN_TOPIC, 'own'),
+    (re.compile(r'convict|criminal|felony|\bcrime\b', re.I), 'own'),
+    (re.compile(r'veteran|military (status|service)|armed forces', re.I), 'own'),
+    (re.compile(r'date of birth|birth ?date|\bdob\b', re.I), 'own'),
     (JOB_DATES_TOPIC, 'resume'),
     (DEGREE_TOPIC, 'resume'),
     (SCHOOL_TOPIC, 'resume'),
@@ -233,8 +240,10 @@ NOT_COVERED = "Nothing you've written covers this. Add your position on it to St
 OTHER_COUNTRY = re.compile(r'\b(canada|canadian|united kingdom|great britain|england|scotland|ireland|europe|european union|india|australia|new zealand|germany|france|spain|italy|netherlands|belgium|poland|portugal|sweden|norway|denmark|finland|switzerland|austria|mexico|brazil|argentina|colombia|chile|japan|china|south korea|singapore|hong kong|philippines|vietnam|israel|united arab emirates|saudi arabia|south africa|nigeria|egypt|turkey|türkiye)\b', re.I)
 OTHER_SHORT = re.compile(r'\b(UK|U\.K\.|EU|EEA|UAE)(?![^\W_])')
 # A work-status answer may never claim more than authorization and sponsorship (on every site; the Workday filler's
-# claim check does the same with each option's reading).
+# claim check does the same with each option's reading), unless the words it quotes state that claim (CLAIMS_STATED:
+# the words themselves, so "Citizens Bank" states nothing).
 CLAIMS_MORE = re.compile(r'citizen|permanent resident|green ?card|lawful permanent|national of|asylee|asylum|refugee', re.I)
+CLAIMS_STATED = re.compile(r'\bcitizen(ship)?\b|permanent resident|green ?card|lawful permanent|\bnational of\b|\basylee\b|\basylum\b|\brefugee\b', re.I)
 
 
 def other_country(text):
@@ -246,15 +255,39 @@ def is_work_status(text):
     return bool(AUTH_TOPIC.search(text) or SPONSOR_TOPIC.search(text))
 
 
+def _written(topic):
+    """How a topic is found in what you wrote (citizenship: the word itself)."""
+    return CITIZEN_WRITTEN if topic is CITIZEN_TOPIC else topic
+
+
+def _sources(source, standard, facts, resume):
+    """The lines that may answer a topic with this source in PERSONAL_TOPICS."""
+    return standard.splitlines() + facts.splitlines() + (resume.splitlines() if source == 'any' else [])
+
+
 def personal_covered(text, standard, facts, resume=''):
     """Whether what you wrote covers every personal topic this question touches (its source in PERSONAL_TOPICS). A
     work-status question that names another country is covered only if what you wrote names it too."""
-    written = standard + '\n' + facts
     for topic, source in PERSONAL_TOPICS:
-        if topic.search(text) and source != 'resume' and not topic.search(written if source == 'own' else written + '\n' + resume):
+        if topic.search(text) and source != 'resume' and not any(_written(topic).search(line) for line in _sources(source, standard, facts, resume)):
             return False
     country = other_country(text) if is_work_status(text) else None
     return not country or country.lower() in (standard + '\n' + facts).lower()
+
+
+def basis_on_topic(text, basis, standard, facts, resume=''):
+    """Whether the quoted words come from one line you wrote about this question's topic: a line of your Standard
+    answers, one saved bank answer, or a resume line where the resume counts (PR #41 review: words on another topic
+    don't back an answer). A line that states citizenship or permanent residency also backs a work-status answer. A
+    question answered from the resume alone (degree, school, job dates, years of experience) needs only the quote."""
+    topics = [(_written(t), s) for t, s in PERSONAL_TOPICS if s != 'resume' and t.search(text)]
+    if not topics:
+        return True
+    if is_work_status(text):
+        topics.append((CLAIMS_STATED, 'own'))
+    want = f' {_words(basis)} '
+    return any(pattern.search(line) and want in f' {_words(line)} '
+               for pattern, source in topics for line in _sources(source, standard, facts, resume))
 
 
 def _words(text):
@@ -825,11 +858,12 @@ def answer_questions(conn, questions, resume_text, jd='', job_url=None, style=''
                 final = check_answer(q, item.get('answer'), allowed_text, jd)
                 extra = {}
                 if final and q['id'] in personal_ids:
-                    # A personal answer must quote your words. A work-status one may claim citizenship or permanent
-                    # residency only when the words it quotes say so (owner's decision, 2026-11-24).
+                    # A personal answer must quote your words, from a line about its topic. A work-status one may claim
+                    # citizenship or permanent residency only when the words it quotes say so (owner's decision, 2026-11-24).
                     basis = quoted(item.get('basis'), allowed_text)
+                    basis = basis if basis and basis_on_topic(q['question'], basis, standard, facts, resume_text) else None
                     work = is_work_status(q['question'])
-                    final = final if basis and not (work and CLAIMS_MORE.search(final) and not CLAIMS_MORE.search(basis)) else None
+                    final = final if basis and not (work and CLAIMS_MORE.search(final) and not CLAIMS_STATED.search(basis)) else None
                     extra = {'basis': basis, **({'stated': stated} if work and stated else {})}
                 if final:
                     results[q['id']] = {'status': 'answered', 'answer': final, 'reason': None, 'source': source, **extra}

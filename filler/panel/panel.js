@@ -978,7 +978,7 @@ function showBatchEnd(end) {
 
 async function formState() {
   const res = await sendAll({ type: 'state' });
-  return res.flatMap(r => r.res.items || []);
+  return res.flatMap(r => (r.res.items || []).map(it => ({ ...it, frameId: r.frameId })));
 }
 
 // Fill one job, then submit it (Auto) or wait for you (Manual). Returns { outcome, reason, submitted }.
@@ -1013,8 +1013,8 @@ async function autoBlockReason(result) {
   const sensitive = fields.find(f => f.sensitive);
   if (sensitive) return `Sensitive question: ${sensitive.question}`;
   // A question skipped as text aimed at an AI is left blank on purpose and doesn't hold the job (owner, 2026-11-24).
-  const skipped = new Set(items.filter(i => i.status === 'skipped').map(i => i.question));
-  const blank = fields.filter(f => f.required && !f.answer && !f.skipped && !skipped.has(f.question));
+  const skipped = new Set(items.filter(i => i.status === 'skipped').map(i => `${i.frameId}:${i.fid}`)); // that field, not its label
+  const blank = fields.filter(f => f.required && !f.answer && !f.skipped && !skipped.has(`${f.frameId}:${f.fid}`));
   if (blank.length) return `Required question(s) with no answer: ${blank.map(f => f.question).join('; ').slice(0, 300)}`;
   return null;
 }

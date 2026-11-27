@@ -1278,7 +1278,7 @@
       const sensitive = SENSITIVE.test(f.question);
       const answer = sensitive ? '' : getValue(f);
       const r = report.get(f.fid);
-      return { question: f.question, kind: f.kind, options: f.options || [], required: isRequired(f), answer, sensitive,
+      return { fid: f.fid, question: f.question, kind: f.kind, options: f.options || [], required: isRequired(f), answer, sensitive,
         skipped: isAiCheck(f), entryId: r && r.entryId, source: sensitive ? 'none' : sourceOf(r, answer) };
     }) };
   }
