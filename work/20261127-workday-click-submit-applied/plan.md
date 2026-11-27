@@ -80,3 +80,4 @@ Revert the PR on GitHub. Workday goes back to needing a seen confirmation.
 - 2026-11-27 Owner approved the plan with a change (no checks after the click); recorded under Divergences
 - 2026-11-27 Implemented afterSubmit, re-synced the extension copy, updated README
 - 2026-11-27 Owner revised the rule (Workday error after the click → Needs you); owner approved changing two locked tests
+- 2026-11-27 Tests: smart-filler `npm test` ℹ pass 198 ℹ fail 0; syntax check rc=0. Live run (no --submit, run 2026-11-27T17-33-02-509Z): pass 4, fail 1 (AC-6 of 20261123), skipped 3. All three postings stopped before Review for reasons outside this change: Alkami and Green Dot are already applied (Green Dot's page says "You applied for this job on November 27, 2026", no Apply button, so "page 2: no Next button found"); Highmark is the known school bug (on hold). This change only runs after a Submit click, which the live test never makes.
