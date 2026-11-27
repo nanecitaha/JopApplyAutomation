@@ -59,15 +59,10 @@ Revert the PR on GitHub. No data is changed.
 - Size: budget ~25 code lines; actual 20 added, 7 removed in `filler/lib/match.js`. Whole branch: 4 files, 208 insertions, 7 deletions (mostly the acceptance test and this work item).
 - Not changed: `server/ai.py` `normalize_question` is a Python copy of the old normalize, used when AI answers are saved to the bank. It still saves aliases in the old form; those keep matching through the legacy check. Making it fold accents too touches AI code, so it is left as a follow-up.
 - The live Workday run could not reach Review (postings already applied to earlier today by another session; Highmark profile in use). See Progress.
-
-## Review fixes, round 1 (PR #44 ai-review)
-1. `filler/lib/match.js` `normalize`: fold with NFD, not NFKD, so ™ and № stay symbols (they become spaces, as on main) and no capital letters appear after lowercasing.
-2. `filler/lib/match.js` `matchQuestion`: the close-wording (fuzzy) loop scores each alias against the question's new form and its old form (`legacyNormalize`) and keeps the higher score; `conflicts` and `samePerson` use the form that scored.
-3. New exported helper `JAFMatch.sameWording(alias, question) -> boolean`: true when a stored alias equals the question's new or old form. Used where the bank is looked up or edited by wording:
-   - `filler/background.js` `saveItems` (find entry by wording; clear its "not this one" marks), `addAlias` (clear marks in both forms), `addNotAlias` (remove aliases in both forms).
-   - `finder/src/ui.js` `saveToBank` and the reject path of `reviewAnswer` (find the entry, including an auto entry the server saved in the old form).
-- Not changed: `server/ai.py normalize_question` (AI-side code; owner's call). Its docstring's "word for word" claim stays untrue for accented text; listed as a follow-up.
-- Size: ~25 more code lines.
+- Review round 1 (PR #44 ai-review): the owner said "please stop over engineering", then chose "Skip all 3" (chat, 2026-11-27, relayed by the orchestrator). All three Important findings are accepted risks, not fixed:
+  1. Symbols such as ™ and № now turn into capital letters ("Microsoft Office™" → "microsoft officeTM"), which can change a pick (for example "Microsoft Office" picks "Microsoft Office 365" over "Microsoft Office™").
+  2. Answers saved before this change, with accents in their wording, keep exact matches but can lose near (reworded) matches.
+  3. Bank lookups and edits by wording (filler/background.js saving and "not this one" marks, finder/src/ui.js approve and reject of AI answers) see only the new form, so an old-form entry can be duplicated, stay blocked, or not be removed.
 
 ## Progress
 - 2026-11-27 Plan committed
@@ -77,3 +72,4 @@ Revert the PR on GitHub. No data is changed.
 - 2026-11-27 Live Workday run (17-27-16 run record): could not reach Review for reasons outside this change. Alkami and Green Dot were already applied to earlier today, by the 17-04 run of another session (the page shows "You applied for this job on November 27, 2026"), so the filler stopped on page 2 with no Next button. Highmark could not open because its browser profile was still in use by another session's open window. The owner's saved School answer has no accents, so this change does not alter what those postings fill.
 - 2026-11-27 Verify round 1: PASS (live Workday run not reached Review, see line above)
 - 2026-11-27 Simplifier: nothing to change. Divergences and size filled in; intent status done
+- 2026-11-27 Review fixes: round 1 skipped by the owner ("Skip all 3"); no code changes, findings recorded under Divergences
