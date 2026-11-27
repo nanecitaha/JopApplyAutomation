@@ -123,7 +123,8 @@ HAS_LICENSE = re.compile(r"\b(do|does|have|has|are|is|can|valid|possess|hold)\b"
 # on them are never sent either. With no bank answer, the filler stops for you.
 ID_NUMBER = re.compile(r'social security|\bssn\b|social insurance|national insurance|\bsin\b|\bnin\b|passport|national id|aadhaa?r'
                        r'|tax id|taxpayer id|\bi?tin\b|\biban\b|sort code|routing number|account number|bank account|credit card'
-                       r'|\bid (number|no\b\.?|#)|\bid ?#|identification number|identity number', re.I)
+                       r'|\bid (number|no\b\.?|#)|\bid ?#|identification number|identity number'
+                       r'|\bni (number|no\b\.?|#)|\b(id|identity) card (number|no\b\.?|#)|tax file number|\btfn\b|\bcpf\b|\bnric\b|\bbsn\b|\bpan (card )?(number|no\b\.?|#)|\bpan card\b|medicare (number|no\b\.?|#)|\bnhs (number|no\b\.?|#)|\ba-number\b|alien registration|\buscis\b|debit card', re.I)
 
 
 def is_id_number(text):
