@@ -60,6 +60,15 @@ Revert the PR on GitHub. No data is changed.
 - Not changed: `server/ai.py` `normalize_question` is a Python copy of the old normalize, used when AI answers are saved to the bank. It still saves aliases in the old form; those keep matching through the legacy check. Making it fold accents too touches AI code, so it is left as a follow-up.
 - The live Workday run could not reach Review (postings already applied to earlier today by another session; Highmark profile in use). See Progress.
 
+## Review fixes, round 1 (PR #44 ai-review)
+1. `filler/lib/match.js` `normalize`: fold with NFD, not NFKD, so ™ and № stay symbols (they become spaces, as on main) and no capital letters appear after lowercasing.
+2. `filler/lib/match.js` `matchQuestion`: the close-wording (fuzzy) loop scores each alias against the question's new form and its old form (`legacyNormalize`) and keeps the higher score; `conflicts` and `samePerson` use the form that scored.
+3. New exported helper `JAFMatch.sameWording(alias, question) -> boolean`: true when a stored alias equals the question's new or old form. Used where the bank is looked up or edited by wording:
+   - `filler/background.js` `saveItems` (find entry by wording; clear its "not this one" marks), `addAlias` (clear marks in both forms), `addNotAlias` (remove aliases in both forms).
+   - `finder/src/ui.js` `saveToBank` and the reject path of `reviewAnswer` (find the entry, including an auto entry the server saved in the old form).
+- Not changed: `server/ai.py normalize_question` (AI-side code; owner's call). Its docstring's "word for word" claim stays untrue for accented text; listed as a follow-up.
+- Size: ~25 more code lines.
+
 ## Progress
 - 2026-11-27 Plan committed
 - 2026-11-27 Failing tests locked (585a1a1)
