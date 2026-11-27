@@ -71,3 +71,4 @@ Revert the PR on GitHub. Workday goes back to needing a seen confirmation.
 ## Progress
 - 2026-11-27 Plan committed
 - 2026-11-27 Owner approved the plan with a change (no checks after the click); recorded under Divergences
+- 2026-11-27 Implemented afterSubmit, re-synced the extension copy, updated README
