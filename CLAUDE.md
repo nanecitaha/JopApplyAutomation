@@ -15,6 +15,7 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
   - `python3 -m unittest gateway.test_gateway`: `Ran 56 tests … OK`
   - Server: run each file on its own. Run together, they interfere with each other.
     `for f in server/test_*.py; do .claude/scripts/run-one-test.sh "$f"; done`
+    `server/test_real_ai.py` calls the real AI and costs a few cents per run, added to the owner's $5 spending limit. It needs `ANTHROPIC_API_KEY` in `private/.env` (read by the test code, never by an agent) and room under the limit; without either it fails, never skips.
     These failed on main at install time (2026-11-22): 3 tests in `test_server.Answers` (legal and standard answers), and 1 in `test_multi_user_migrate`.
 - Run one test: `.claude/scripts/run-one-test.sh "<test file>::<test name>"`
 - Lint: there is no linter. `.claude/scripts/syntax-check.sh` checks that every file parses, and it runs after each edit.
