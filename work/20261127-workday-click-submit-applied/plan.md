@@ -93,3 +93,4 @@ Revert the PR on GitHub. Workday goes back to needing a seen confirmation.
 - 2026-11-27 Verify round 1: FAIL (INCOMPLETE): AC-1 to AC-6 PASS; AC-7 UNVERIFIED, the owner's own --submit run (agents never pass --submit), which no code change can close. Evidence check: every cited test re-ran and passed; locked-test change accepted with the owner's approval; 1 problem (AC-7 not PASS). No second round.
 - 2026-11-27 Simplifier: nothing to simplify. Closed out plan and intent; opening PR
 - 2026-11-27 Review fixes: round 1 (2.5-second error wait, AC-7 skipped by the owner, nits 1-4)
+- 2026-11-27 Verify round 2: FAIL (INCOMPLETE): AC-1 to AC-6 PASS (npm test ℹ pass 204 ℹ fail 0); AC-7 UNVERIFIED, skipped by the owner ("Skip the test"). Evidence check: 1 problem (AC-7 not PASS). Live run not repeated: my 09:33 run's windows still hold the profiles (closing them was not permitted), and these postings can't reach Review.
