@@ -239,6 +239,11 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
   and answers out of the logs (AC-10), closing the windows a previous run left open, and the Gmail check. The tests
   are 950 lines (the test-writer's), and the deletions are larger than planned (211 cases, 5,642 lines).
 
+- **A Smart Filler fix in this PR** (owner, chat, 2026-11-27: "Fix it in this PR"): the live run found that a Workday
+  list search finds nothing when the company names an entry its own way (Highmark's school list, "No Items." for the
+  saved school). The engine now also searches by the answer's distinctive words (`searchCore`, `smart-filler/src/engine.js`)
+  before the whole list; the AI's existing same-meaning pick and Tier 2 rule are unchanged. Outside the spec's areas.
+
 ## Progress
 - 2026-11-24 Builder started. Branch `work/20261123-workday-real-url-tests` created from `origin/main`
   (the branch did not exist on the remote before this session).
@@ -265,4 +270,5 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - 2026-11-26 Gmail reconnected by the owner; the app's Gmail reader signs in again. Owner, chat: "Yes, both" (fix the review findings, and re-check AC-4 with Highmark). Highmark Health is back in postings.json.
 - 2026-11-26 Review fixes: round 1. (1) Re-copied the engine into the extension (`node filler/workday/sync-engine.mjs`) and restored both copies-match checks. (2) Restored the deleted checks that use nothing fake: 9 `policy:` cases, `shows:`, `preferred:`, Pennant I-9, Workday addresses, Apply Manually address (new files `agent-policy.test.js`, `workday-plain.test.js`), a saved range (repair-actions), what counts as holding the answer (verify), and the 3 doc-text checks (server fewer-stops file, those only). (3) A filler asking you to type submit writes state `confirm`; the live command never times it out or stops it. Nits: ledger row at the Submit click, Submit seen before the summary filter, status file owner-only, stale CLAUDE.md line removed. (4) AC-6's "window open" proof: the verifier runs the live command and the evidence check together, as the owner can before merging. Next live run must be the verifier's: it makes Highmark's account (AC-4).
 - 2026-11-27 Verify round 2: FAIL. AC-4 now PASS (Highmark's account made and verified from Gmail, one account). AC-6 FAIL on Highmark only: the filler stopped on My Experience, "School or University" (Workday's school search showed "No Items."; the field agent could not settle it). Alkami and Green Dot reached Review; Submit never clicked. AC-7 still UNVERIFIED (owner-only). Evidence check: 2 problems (AC-6, AC-7); every cited test re-ran and passed. The school field is Smart Filler behaviour, outside this item.
+- 2026-11-27 Owner: "Fix it in this PR". Engine: a list search also tries the saved answer's distinctive words (searchCore) before the whole list; extension copy re-synced; plain test for searchCore. Next: smart-filler tests, live run, verifier round 3.
 

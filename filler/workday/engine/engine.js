@@ -787,8 +787,10 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
       let why = '';
       // Every option the search showed, for the AI to choose among when none says the answer (aiPick).
       const seen = new Set();
-      // Type to search, like a person would; if that finds nothing that says the answer, look through the whole list.
-      for (const typed of [said, '']) {
+      // Type to search, like a person would; if that finds nothing that says the answer, search by the answer's own
+      // distinctive words (a list may name a school its own way: "Marmara Üniversitesi"), then look through the whole list.
+      const core = searchCore(said);
+      for (const typed of [said, ...(core && core.toLowerCase() !== said.toLowerCase() ? [core] : []), '']) {
         try {
           await el.click();
           await el.fill(typed);
@@ -872,6 +874,14 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
     default:
       return false;
   }
+}
+
+// The words of a saved answer that tell it apart, for a list search: "Marmara University" -> "Marmara". Words every
+// school or company name shares are dropped; an answer made only of them is kept whole.
+const COMMON_NAME_WORDS = /\b(the|of|and|at|for|in|university|college|school|institute|academy|faculty|department|inc|llc|ltd|corp(oration)?|company)\b/gi;
+export function searchCore(answer) {
+  const core = String(answer || '').replace(COMMON_NAME_WORDS, ' ').replace(/[,.()&-]/g, ' ').replace(/\s+/g, ' ').trim();
+  return core || String(answer || '').trim();
 }
 
 // The choices of a dropdown, read by opening and closing it, so the bank and the AI can pick among them.

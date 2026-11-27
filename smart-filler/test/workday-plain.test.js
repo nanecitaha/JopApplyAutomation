@@ -49,3 +49,12 @@ test('test_ac12_copies_match: the extension\'s copies of the account creator are
     assert.equal(m.NO_EMAIL, 'No verification email arrived in time.', `${name} has NO_EMAIL`);
   }
 });
+
+test('a list search falls back to the words that tell the saved answer apart', async () => {
+  const { searchCore } = await import('../src/engine.js');
+  assert.equal(searchCore('Marmara University'), 'Marmara');
+  assert.equal(searchCore('College of Charleston'), 'Charleston');
+  assert.equal(searchCore('Northwestern University, Feinberg School of Medicine'), 'Northwestern Feinberg Medicine');
+  assert.equal(searchCore('Computer Science'), 'Computer Science', 'nothing common to drop: the answer stays whole');
+  assert.equal(searchCore('University'), 'University', 'only common words: the answer is kept whole');
+});
