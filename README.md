@@ -130,7 +130,7 @@ US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching
 |---|---|
 | `New`, `ReadyToApply` | Waiting. `ReadyToApply` goes first. |
 | `Applying` | In the current batch. |
-| `Applied` | A confirmation page appeared, or you marked it. On Workday, a Submit click counts as Applied (owner's decision, 2026-11-27). |
+| `Applied` | A confirmation page appeared, or you marked it. On Workday, a Submit click counts as Applied unless Workday shows an error (owner's decision, 2026-11-27). |
 | `NeedsHuman` | Not sent, or stopped after Submit by a CAPTCHA or email code. The reason is on the dashboard. |
 | `Unconfirmed` | Submit was clicked with no confirmation. Check it yourself. It's never retried. |
 | `Skipped` | You skipped it. |
@@ -138,7 +138,7 @@ US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching
 ## Rules for Auto Submit
 
 - **It goes to `NeedsHuman` instead of guessing** on a visible CAPTCHA, login, email verification, SSN or other ID field, a required question with no answer (not counting a question skipped as AI-instruction text, which is left blank and the application goes on, or a question the AI may answer by itself under tier 3: the application is sent and that answer waits on your review list; owner's decision, 2026-11-24), a failed resume upload, or a form with more steps than one Submit button. CAPTCHAs are never solved or bypassed.
-- **`Applied` means a confirmation was seen. On Workday, a Submit click counts as Applied** (owner's decision, 2026-11-27: nothing is checked after the click). The job is marked `Unconfirmed` before the click, so a crash can't cause a second application.
+- **`Applied` means a confirmation was seen. On Workday, a Submit click counts as Applied** unless Workday shows an error after the click (owner's decision, 2026-11-27). A CAPTCHA or email code after the click is not checked. The job is marked `Unconfirmed` before the click, so a crash can't cause a second application.
 - **Limits:** spending ($5), applications per day (50), per company per day (2). All are on the dashboard.
 
 ## AI safety
@@ -173,7 +173,7 @@ What it does on its own: from a job page it clicks Apply, then Apply Manually or
 
 ## Page-by-page filler (Workday first)
 
-**From the extension:** you don't have to start it yourself. The extension picks a filler by the page's domain: Workday (`*.myworkdayjobs.com`, `*.myworkdaysite.com`) goes to this filler, every other site is filled in your tab as before. Fill on a Workday page, or a Workday job in a batch, asks the server to start the filler in its own window, and the panel shows its progress. In an **Auto** batch the filler submits the application itself once Review shows nothing blocking it (the same checks as `--submit`); the app marks the job as being sent just before the click, so it's never sent twice, and if that can't be recorded nothing is sent. In a **Manual** batch, or with Fill on a Workday page, it stops at Review and you check it and click Submit in that window. On Workday, a Submit click counts as Applied: the panel records Applied once the filler clicks Submit, whatever the page shows next. It records Needs you if you close the window first, or if anything stopped the run. One filler runs at a time.
+**From the extension:** you don't have to start it yourself. The extension picks a filler by the page's domain: Workday (`*.myworkdayjobs.com`, `*.myworkdaysite.com`) goes to this filler, every other site is filled in your tab as before. Fill on a Workday page, or a Workday job in a batch, asks the server to start the filler in its own window, and the panel shows its progress. In an **Auto** batch the filler submits the application itself once Review shows nothing blocking it (the same checks as `--submit`); the app marks the job as being sent just before the click, so it's never sent twice, and if that can't be recorded nothing is sent. In a **Manual** batch, or with Fill on a Workday page, it stops at Review and you check it and click Submit in that window. On Workday, a Submit click counts as Applied: the panel records Applied once the filler clicks Submit, unless Workday shows an error, with or without a confirmation. It records Needs you if you close the window first, or if anything stopped the run. One filler runs at a time.
 
 `smart-filler/` fills multi-page applications with no per-site code. On each page it reads the fields (text boxes, dropdowns, Workday's search lists, radio buttons, check boxes, uploads), answers from your answer bank first, asks the AI (through the server, with its usual safety checks and spend limit) for what the bank doesn't cover, uploads your resume, then clicks Next. It stops at Review and does not submit unless you pass `--submit`.
 

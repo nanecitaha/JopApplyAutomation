@@ -21,9 +21,10 @@ const CLOSED = /no longer (available|accepting|open)|position has been filled|jo
 export const REPAIR_TRIES = 3;
 export const MAX_AI_CALLS = 40;
 export const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
-// After the Submit click on Workday, nothing is checked: the click counts as Applied (owner's decision, 2026-11-27,
-// "hit click and pass"). The confirmation text only changes the reason that goes in the log.
-export function afterSubmit({ body = '' } = {}) {
+// After the Submit click on Workday: Workday's own error text means it was not taken; anything else counts as Applied,
+// with or without a confirmation (owner's decision, 2026-11-27). No CAPTCHA or email-code check after the click.
+export function afterSubmit({ body = '', errors = '' } = {}) {
+  if (errors) return { status: 'needs_human', reason: `The site did not take it: ${errors}` };
   return { status: 'submitted', reason: DONE.test(body) ? 'The site confirmed the application.' : 'Clicked Submit; on Workday a Submit click counts as Applied.' };
 }
 // Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…", and its full-page
