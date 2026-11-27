@@ -55,7 +55,10 @@ the old way still applies.
 Revert the PR on GitHub. No data is changed.
 
 ## Divergences
-None yet.
+- The spec's design suggested comparing aliases "as stored and normalized again". That cannot recover old aliases ("m laga" can't become "malaga"), so the question is also normalized the old way (`legacyNormalize`) and compared with stored aliases and "not this one" marks. The spec allows the builder to pick.
+- Size: budget ~25 code lines; actual 20 added, 7 removed in `filler/lib/match.js`. Whole branch: 4 files, 208 insertions, 7 deletions (mostly the acceptance test and this work item).
+- Not changed: `server/ai.py` `normalize_question` is a Python copy of the old normalize, used when AI answers are saved to the bank. It still saves aliases in the old form; those keep matching through the legacy check. Making it fold accents too touches AI code, so it is left as a follow-up.
+- The live Workday run could not reach Review (postings already applied to earlier today by another session; Highmark profile in use). See Progress.
 
 ## Progress
 - 2026-11-27 Plan committed
@@ -64,3 +67,4 @@ None yet.
 - 2026-11-27 Suites: smart-filler 196/196, finder 155/155, server test_server 155 OK, match checks 105; live Workday run started
 - 2026-11-27 Live Workday run (17-27-16 run record): could not reach Review for reasons outside this change. Alkami and Green Dot were already applied to earlier today, by the 17-04 run of another session (the page shows "You applied for this job on November 27, 2026"), so the filler stopped on page 2 with no Next button. Highmark could not open because its browser profile was still in use by another session's open window. The owner's saved School answer has no accents, so this change does not alter what those postings fill.
 - 2026-11-27 Verify round 1: PASS (live Workday run not reached Review, see line above)
+- 2026-11-27 Simplifier: nothing to change. Divergences and size filled in; intent status done
