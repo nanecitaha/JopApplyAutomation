@@ -29,3 +29,8 @@ export function recordSubmission(db, { url, company = null, email = null, confir
 export function listSubmissions(db) {
   return db.prepare('SELECT url, company, email, confirmation, submitted_at FROM live_submissions ORDER BY submitted_at').all();
 }
+
+// The site's own words once the outcome is known (the row was written at the Submit click).
+export function confirmSubmission(db, url, confirmation) {
+  db.prepare('UPDATE live_submissions SET confirmation = ? WHERE url = ?').run(confirmation, url);
+}

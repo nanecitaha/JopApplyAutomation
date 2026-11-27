@@ -52,7 +52,7 @@ test('test_ac12_copies_match: the extension\'s copies of the account creator are
 
 test('a list search falls back to the words that tell the saved answer apart', async () => {
   const { searchCore } = await import('../src/engine.js');
-  assert.equal(searchCore('Marmara University'), 'Marmara');
+  assert.equal(searchCore('Lakeside University'), 'Lakeside');
   assert.equal(searchCore('College of Charleston'), 'Charleston');
   assert.equal(searchCore('Northwestern University, Feinberg School of Medicine'), 'Northwestern Feinberg Medicine');
   assert.equal(searchCore('Computer Science'), 'Computer Science', 'nothing common to drop: the answer stays whole');

@@ -9,7 +9,7 @@
 // (--sign-in-wait-ms, 10 minutes). Off, you sign in yourself in the window.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline/promises';
+import { askToSubmit } from './confirm.js';
 import { parseArgs } from 'node:util';
 import { CONFIG_PATH, HOME, loadConfig } from '../../accounts/src/config.js';
 import { createGmail, loadCredentials, waitForVerification } from '../../accounts/src/gmail.js';
@@ -85,20 +85,11 @@ function accountStore(db, config, settings) {
 let observer;
 
 // --submit --confirm-submit (the live Workday tests' --submit): at Review, ask in the terminal and send only when you
-// type exactly "submit". Anything else, or no answer, leaves it on Review.
+// type exactly "submit" after this posting's question is shown (src/confirm.js). The live command never times out or
+// stops a filler while it asks; anything typed before the question is thrown away.
 async function confirmInTerminal() {
-  // The live command never stops a filler in this state, so the answer always belongs to this posting.
   progress({ state: 'confirm', message: 'At Review: waiting for you to type submit in the terminal.' });
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
-  try {
-    const answer = await new Promise((done) => {
-      rl.once('close', () => done(''));
-      rl.question(`\n${values.company || siteKeyOf(url)} (${url}) is on Review. Type submit to send it, anything else to leave it: `).then(done, () => done(''));
-    });
-    return answer.trim() === 'submit';
-  } finally {
-    rl.close();
-  }
+  return askToSubmit({ label: `${values.company || siteKeyOf(url)} (${url})` });
 }
 
 async function fill() {

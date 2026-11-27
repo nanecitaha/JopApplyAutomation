@@ -788,7 +788,7 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
       // Every option the search showed, for the AI to choose among when none says the answer (aiPick).
       const seen = new Set();
       // Type to search, like a person would; if that finds nothing that says the answer, search by the answer's own
-      // distinctive words (a list may name a school its own way: "Marmara Üniversitesi"), then look through the whole list.
+      // distinctive words (a list may name a school its own way: "Lakeside Üniversitesi"), then look through the whole list.
       const core = searchCore(said);
       for (const typed of [said, ...(core && core.toLowerCase() !== said.toLowerCase() ? [core] : []), '']) {
         try {
@@ -808,8 +808,10 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
             await removePills(page, field, auto);
             continue;
           }
-          const options = await observeUntil(() => page.evaluate(readOpenOptions),
-            (items) => choose(items.map((item) => item.label), said).ok);
+          // Workday's empty-list text ("No Items.") is not a choice.
+          const options = (await observeUntil(() => page.evaluate(readOpenOptions),
+            (items) => choose(items.map((item) => item.label), said).ok)).filter((o) => !/^no items\.?$/i.test(o.label.trim()));
+          if (!options.length) { if (!why) why = `the site's list has no match for your saved answer "${said.slice(0, 40)}"`; continue; }
           options.filter((o) => !o.parent).forEach((o) => seen.add(o.label));
           const c = choose(options.map((o) => o.label), said);
           if (!c.ok) { if (!why || c.near.length) why = c.reason; continue; }
@@ -876,7 +878,7 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
   }
 }
 
-// The words of a saved answer that tell it apart, for a list search: "Marmara University" -> "Marmara". Words every
+// The words of a saved answer that tell it apart, for a list search: "Lakeside University" -> "Lakeside". Words every
 // school or company name shares are dropped; an answer made only of them is kept whole.
 const COMMON_NAME_WORDS = /\b(the|of|and|at|for|in|university|college|school|institute|academy|faculty|department|inc|llc|ltd|corp(oration)?|company)\b/gi;
 export function searchCore(answer) {

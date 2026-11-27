@@ -16,7 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { hasSubmitted, ledgerPath, listSubmissions, openLedger, recordSubmission } from './ledger.js';
+import { confirmSubmission, hasSubmitted, ledgerPath, listSubmissions, openLedger, recordSubmission } from './ledger.js';
 import { assertAllowed, loadPostings } from './postings.js';
 import { preflight } from './preflight.js';
 
@@ -267,6 +267,7 @@ async function run(config, postings, { submitMode, server }) {
         try { audit = JSON.parse(readFileSync(last.report, 'utf8')).auditPath ?? null; } catch { /* no report */ }
       }
       const typedSubmit = submitThis && log.submitting();
+      if (typedSubmit) confirmSubmission(ledger, posting.url, scrub(last?.reason || 'Submit clicked'));
       const windowOpen = !exited && alive(child.pid);
       if (windowOpen) windows.push({ pid: child.pid, group: !submitThis, site });
       child.unref();
