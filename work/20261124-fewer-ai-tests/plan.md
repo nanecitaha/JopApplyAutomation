@@ -100,10 +100,20 @@ Technical:
 Revert the PR on GitHub. Nothing in the app changes, and the spending rows the tests added stay as a record.
 
 ## Divergences
-None yet.
+- Size: server/ and CLAUDE.md came to +310 / -1006 lines, against a budget of about +170 / -1000. The extra is in
+  `server/test_real_ai.py` (279 lines, written by the test-writer): it also has two no-cost tests (`RealAiNeeds`) that
+  prove AC-4 and the limit-reached case without moving the key file, and it finds the main checkout's `data/jobs.db`
+  and key file from a worktree. Within the 2x oversize factor.
+- AC-4 is shown by `RealAiNeeds.test_ac4_*` (runs R1-R3 with no key, and with the limit reached), not by the plan's
+  throwaway-copy run. Same behaviour, and it runs every time.
+- Two classes were removed whole because every test in them was scripted: `SavedAiAnswers` (test_server.py) and
+  `ChoiceTests` (test_repair.py).
+- Not fixed, on main already: `test_repair.py::RepairTests.test_no_authorized_answer_does_not_call_model` errors on
+  origin/main too. It is a kept non-AI test, so this item leaves it as it is.
 
 ## Progress
 - 2026-11-27 Plan committed. Re-counted on current main (after PR #41): 62 scripted cases (57 + 5), 100 kept.
 - 2026-11-27 test_real_ai.py written by the test-writer, locked (aad728e). First real run: 5 tests OK.
 - 2026-11-27 F1-F3 added; 57 + 5 scripted cases deleted, with the helpers and two classes left empty (SavedAiAnswers, ChoiceTests). CLAUDE.md line added. Server files one at a time: all OK except test_repair.py::RepairTests.test_no_authorized_answer_does_not_call_model, which fails the same way on main (kept, unchanged).
 - 2026-11-27 Verify round 1: FAIL (INCOMPLETE: AC-1..AC-5 PASS; AC-6 holds by diff but has no citable test; AC-7 waits for the PR body)
+- 2026-11-27 Simplifier: nothing to change. Size compared with budget (Divergences). PR opened.

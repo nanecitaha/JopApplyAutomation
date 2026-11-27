@@ -2,7 +2,7 @@
 id: 20261124-fewer-ai-tests
 title: Shrink the fake-AI server tests to 2–3, and add 2–3 tests that use the real AI
 type: chore
-status: ready
+status: done
 originator: owner
 created: 2026-11-24
 ---
