@@ -85,9 +85,6 @@ function keys(value, out = []) {
 // A click on Submit in the audit timeline. Sign-in and sign-up buttons (signin.*, account.*) are not the application's.
 const isSubmitClick = (event) => !/^(signin|account)\./.test(event.type || '') && /click|navigation/i.test(event.type || '')
   && strings(event).some((s) => SUBMIT_LABEL.test(s.trim()));
-function alive(pid) {
-  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
-}
 
 // ---- AC-2 (live half): only the listed postings, each on its own site -------------------------------------------------
 
@@ -172,7 +169,9 @@ test('test_ac6_without_submit_every_posting_stops_at_review_never_clicks_submit_
     const log = readText(p.log);
     assert.ok(log !== null, `${label(p)}: the run record names no readable filler log`);
     assert.doesNotMatch(log, SUBMITTING, `${label(p)}: the filler log shows "Submitting…", so Submit was clicked`);
-    assert.ok(Number.isInteger(p.pid) && alive(p.pid), `${label(p)}: its filler is no longer running, so its window is not open on Review`);
+    // What the run recorded when it finished (run.js: windowOpen is true when the filler was still running with its
+    // window open), so this holds however long after the run the tests are read (owner, 2026-11-26).
+    assert.equal(p.windowOpen, true, `${label(p)}: the run recorded that its filler had stopped, so its window was not left open on Review`);
   }
 });
 
