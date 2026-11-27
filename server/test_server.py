@@ -1245,6 +1245,47 @@ class Answers(Base):
                 self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source'), r['1'].get('basis')),
                                  ('answered', answer, 'ai', basis), r['1'])
 
+    def test_ac9_citizens_bank_in_your_own_saved_words_is_not_citizenship(self):
+        # AC-9: "Are you a US citizen?" with no saved answer on the topic is NeedsHuman. Where you work says nothing about
+        # your citizenship, even when the bank's name is "Citizens". With nothing that states it, the question waits for
+        # you, unasked, although a model would answer "Yes" quoting that line. (Review round 1, the gap left after finding
+        # 1: the word "citizen" inside "Citizens Bank" covered the topic in your own Standard answers and bank too.)
+        q = {'id': '1', 'question': 'Are you a U.S. citizen?', 'kind': 'radio', 'options': ['Yes', 'No']}
+        # The bank entry is the extension's own "Current company" entry (filler/lib/match.js seed bank).
+        for saved_in, standard, bank, quote in (('your Standard answers', 'I work at Citizens Bank.', [], 'I work at Citizens Bank'),
+                                                ('a saved bank answer', '', [{'id': 'current_company', 'q': 'Current company', 'answer': 'Citizens Bank'}],
+                                                 'Current company: Citizens Bank')):
+            with self.subTest(saved_in=saved_in):
+                store.set_setting(self.conn, 'standard_answers', standard)
+                store.upsert_bank(self.conn, bank)
+                r, client = self.ask_quoting([q], RESUME, ('1', 'Yes', quote))
+                self.assertEqual((r['1']['status'], r['1']['answer']), ('needs_standard', ''), r['1'])
+                self.assertEqual(client.messages.create.call_count, 0, 'the question was sent to the AI')
+        # A line that says you are a citizen still covers it, and the answer quoting that line is used.
+        with self.subTest(saved_in='a Standard answers line that says you are a citizen'):
+            store.set_setting(self.conn, 'standard_answers', 'I am a U.S. citizen.')
+            r, _ = self.ask_quoting([q], RESUME, ('1', 'Yes', 'I am a U.S. citizen'))
+            self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source'), r['1'].get('basis')),
+                             ('answered', 'Yes', 'ai', 'I am a U.S. citizen'), r['1'])
+
+    def test_ac9_a_citizenship_line_on_its_own_backs_a_work_status_answer(self):
+        # Spec Req 3: a work-status answer may claim citizenship when the words it quotes state it. Standard answers often
+        # put each fact on a line of its own, so the citizenship line backs a work authorization answer too, although that
+        # line says nothing about work authorization. Words that only say you may work in the US don't state
+        # citizenship: an answer claiming it from them is thrown away. Today's code already does both; this keeps them
+        # once a quote must come from a line about the question's topic (review round 1).
+        q = {'id': '1', 'question': 'What is your current work authorization status?', 'kind': 'select',
+             'options': ['U.S. Citizen', 'Green Card Holder', 'H-1B Visa', 'F-1 OPT / CPT', 'Other']}
+        store.set_setting(self.conn, 'standard_answers', 'I am a U.S. citizen.\nI am authorized to work in the US.')
+        with self.subTest(quote='I am a U.S. citizen'):
+            r, _ = self.ask_quoting([q], RESUME, ('1', 'U.S. Citizen', 'I am a U.S. citizen'))
+            self.assertEqual((r['1']['status'], r['1']['answer'], r['1'].get('source'), r['1'].get('basis')),
+                             ('answered', 'U.S. Citizen', 'ai', 'I am a U.S. citizen'), r['1'])
+        with self.subTest(quote='I am authorized to work in the US'):
+            r, client = self.ask_quoting([q], RESUME, ('1', 'U.S. Citizen', 'I am authorized to work in the US'))
+            self.assertEqual((r['1']['status'], r['1']['answer']), ('unknown', ''), r['1'])
+            self.assertEqual(client.messages.create.call_count, 1, 'one AI call: no second try')
+
     def test_ac4_other_countries_and_bank_id_numbers_are_restricted_and_never_asked(self):
         # Finding 2, as the reviewer reproduced it: each of these went to the AI and came back answered. Tier 1 (owner's
         # rule, 2026-11-24): an ID number is never answered or invented, and never sent to the AI.
