@@ -252,6 +252,23 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - **The typed-submit question is its own module** (`smart-filler/src/confirm.js`, owner: "Fix, then I test"): input
   typed before the question is thrown away, with an offline test (`smart-filler/test/submit-question.test.js`).
 
+- **Merged main after PR #41 (607becf), and 11 of PR #41's cases deleted** (owner, relayed 2026-11-27: "Delete those
+  test cases"). In `server/test_acceptance_20261124_injection_skip_invent_answers.py`, the three-tier cases answered
+  Workday-worded questions, with options from the deleted saved Workday pages, by a stand-in AI (Amendment 3):
+  `test_ac4b_tier2_with_a_similar_saved_answer_is_answered_from_it`,
+  `test_ac4b_tier2_with_nothing_similar_saved_waits_for_the_owner_and_nothing_is_invented`,
+  `test_ac4c_mothers_maiden_name_with_no_bank_answer_gets_an_ai_answer_logged_as_ai`,
+  `test_ac9_work_topics_with_a_similar_saved_answer_are_answered_from_it`,
+  `test_ac9_work_topics_with_nothing_saved_on_them_wait_for_the_owner`,
+  `test_ac9_are_you_18_or_older_with_no_written_position_waits_for_the_owner`,
+  `test_ac9_salary_with_no_written_position_gets_an_ai_answer_logged_as_ai`,
+  `test_ac9_salary_with_a_written_position_uses_that_position`,
+  `test_ac9_gender_race_and_disability_with_no_saved_answer_get_an_offered_option_logged_as_ai`,
+  `test_ac9_us_citizen_with_a_saved_answer_saying_so_is_answered_yes`,
+  `test_ac9_us_citizen_with_no_saved_answer_on_the_topic_waits_for_the_owner`.
+  The other 13 cases (generic questions, the start-date rule, the word lists, the rule files) stay and pass. In the
+  merge, main's engine change (questions that try to instruct the AI are skipped, not stopped on) was kept.
+
 ## Progress
 - 2026-11-24 Builder started. Branch `work/20261123-workday-real-url-tests` created from `origin/main`
   (the branch did not exist on the remote before this session).
@@ -282,4 +299,5 @@ the employers' sites: `--list` shows them, and you delete them there by hand. Dr
 - 2026-11-27 Live runs 4-7 (no --submit): Alkami and Green Dot reach Review every time. Highmark now stops before the school field: "Still on the sign-in form after signing in." Workday's click layer (`click_filter`) takes the Sign In click and does not pass it on (on Alkami it does). Tried and ruled out: declining Highmark's cookie banner (change reverted), and a fresh browser profile (the old one is set aside in `data/live-profiles/`, not deleted). The school-search fix (fc5ddf8) is committed, but no live run has reached the school field yet. Stopped here for the owner.
 - 2026-11-27 Review fixes: round 2 (owner decisions relayed by the home session): Highmark accepted as a known failure (spec concern K, bug intent pushed on `docs/20261127-workday-highmark-signin-school`); AC-6 test reads `windowOpen` (owner-approved); submit question moved to `src/confirm.js`, early input thrown away, 5 offline tests pass; nits: ledger keeps the site's confirmation, comment reworded, made-up school name in examples, "No Items." is not a choice and says "the site's list has no match"; plan names JOB_APPLY_HOME. Live run 05:26: Highmark signed in (your session) and stopped at the school field (no match in its list); Green Dot one-off page.goto error.
 - 2026-11-27 Verify round 3: FAIL. 12 PASS; AC-6 FAIL (Highmark only, owner-accepted known failure, concern K); AC-7 UNVERIFIED (owner's own --submit run). AC-4 PASS against the 03:02 record only (later runs skip it: every site has an account). Evidence check: 2 problems against the 03:02 record (AC-6, AC-7), 3 against the 05:37 record (plus AC-4). Fixed after it: the no-match reason no longer quotes a value. No further automatic review round (owner: round 2 of 2); the owner decides.
+- 2026-11-27 Merged origin/main (PR #41) into the branch (607becf): engine conflict resolved to main's behaviour plus this branch's changes, extension copy identical; fewer-stops server file keeps its doc checks only. Owner-approved test change: 11 stand-in-AI Workday cases deleted from PR #41's server acceptance file ("Delete those test cases").
 
