@@ -21,6 +21,26 @@ const CLOSED = /no longer (available|accepting|open)|position has been filled|jo
 export const REPAIR_TRIES = 3;
 export const MAX_AI_CALLS = 40;
 export const DONE = /application (was |has been )?(submitted|received)|thank you for (applying|your application)|we.ve received your application/i;
+// After the Submit click on Workday: a confirmation counts as Applied; otherwise Workday's own error text means it was
+// not taken; anything else counts as Applied too (owner's decision, 2026-11-27). No CAPTCHA or email-code check after
+// the click. This engine is shared, but only Workday addresses reach it (server/server.py, filler/workday/run.js); a
+// non-Workday use would need its own rule here.
+export function afterSubmit({ body = '', errors = '' } = {}) {
+  if (DONE.test(body)) return { status: 'submitted', reason: 'The site confirmed the application.' };
+  if (errors) return { status: 'needs_human', reason: `The site did not take it: ${errors}` };
+  return { status: 'submitted', reason: 'Clicked Submit; Workday showed no error.' };
+}
+// After the click, Workday's error text can show up a moment late: keep reading the page until a confirmation or an
+// error shows, or ERROR_WAIT_MS has passed since the click (owner, 2026-11-27: "2.5 seconds"). `read` returns the page.
+export const ERROR_WAIT_MS = 2500;
+export async function watchAfterSubmit(read, clickedAt, { now = Date.now, wait = sleep } = {}) {
+  let state = await read();
+  while (!state.errors && !DONE.test(state.body || '') && now() - clickedAt < ERROR_WAIT_MS) {
+    await wait(300);
+    state = (await read()) || state;
+  }
+  return state;
+}
 // Workday's "Something went wrong. Please refresh the page and then try again. Error Code: VPS|…", and its full-page
 // "An error occurred. Please contact Workday Support if the problem persists." (Humana, Abbott, Dimensional, Nov 13).
 const OOPS = /something went wrong[\s\S]{0,120}refresh the page|error code:\s*vps\||an error occurred\.?\s*please contact workday support/i;
@@ -2274,11 +2294,13 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
         return result('needs_human', 'Filled to Review, but the app could not record the submit, so it was not sent.');
       log('Submitting…');
       await page.evaluate(() => { window.__sfAllowSubmit = true; });
+      const clickedAt = Date.now();
       try { await at(page, currentSend.id).click(); }
       finally { await page.evaluate(() => { window.__sfAllowSubmit = false; }).catch(() => {}); }
       state = await settle(page, state, 15000);
-      if (DONE.test(state.body)) return result('submitted', 'The site confirmed the application.');
-      return result('needs_human', state.errors ? `The site did not take it: ${state.errors}` : 'Clicked Submit, but no confirmation showed.');
+      state = await watchAfterSubmit(async () => (await look(page).catch(() => null)) || state, clickedAt);
+      const done = afterSubmit(state);
+      return result(done.status, done.reason);
     }
     if (!next) {
       const recovery = await recoverNavigation(page, ctx, state);
