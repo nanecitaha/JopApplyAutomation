@@ -131,14 +131,14 @@ US, open, not big tech (`finder/bigTech.json`), Greenhouse/Ashby/Lever, matching
 | `New`, `ReadyToApply` | Waiting. `ReadyToApply` goes first. |
 | `Applying` | In the current batch. |
 | `Applied` | A confirmation page appeared, or you marked it. On Workday, a Submit click counts as Applied unless Workday shows an error (owner's decision, 2026-11-27). |
-| `NeedsHuman` | Not sent, or stopped after Submit by a CAPTCHA or email code. The reason is on the dashboard. |
-| `Unconfirmed` | Submit was clicked with no confirmation. Check it yourself. It's never retried. |
+| `NeedsHuman` | Not sent, or stopped after Submit by a CAPTCHA or email code (not on Workday, where only an error shown after Submit does this). The reason is on the dashboard. |
+| `Unconfirmed` | Submit was clicked with no confirmation (not on Workday, where that counts as Applied). Check it yourself. It's never retried. |
 | `Skipped` | You skipped it. |
 
 ## Rules for Auto Submit
 
 - **It goes to `NeedsHuman` instead of guessing** on a visible CAPTCHA, login, email verification, SSN or other ID field, a required question with no answer (not counting a question skipped as AI-instruction text, which is left blank and the application goes on, or a question the AI may answer by itself under tier 3: the application is sent and that answer waits on your review list; owner's decision, 2026-11-24), a failed resume upload, or a form with more steps than one Submit button. CAPTCHAs are never solved or bypassed.
-- **`Applied` means a confirmation was seen. On Workday, a Submit click counts as Applied** unless Workday shows an error after the click (owner's decision, 2026-11-27). A CAPTCHA or email code after the click is not checked. The job is marked `Unconfirmed` before the click, so a crash can't cause a second application.
+- **`Applied` means a confirmation was seen. On Workday, a Submit click counts as Applied** unless Workday shows an error within 2.5 seconds of the click (owner's decision, 2026-11-27). A CAPTCHA or email code after the click is not checked. The job is marked `Unconfirmed` before the click, so a crash can't cause a second application.
 - **Limits:** spending ($5), applications per day (50), per company per day (2). All are on the dashboard.
 
 ## AI safety
