@@ -12,9 +12,6 @@ const signupForm = (action, extra = '') => page(`<h1>Create Account</h1><form me
   <label for=p>Password</label><input id=p name=password type=password required>
   <label for=p2>Verify New Password</label><input id=p2 name=password2 type=password required>
   ${extra}<button type=submit>Create Account</button></form>`);
-const wdBox = (notice, label, extra = '') => `<div data-automation-id="formField-terms"><div data-automation-id="richText"><p>${notice}</p></div>
-  <div class="box"><input type=checkbox id=agree name=c style="opacity:0;position:absolute;width:1px;height:1px" ${extra}><span class=drawn style="display:inline-block;width:14px;height:14px;border:1px solid #333" onclick="document.getElementById('agree').click()"></span>
-  <label for=agree>${label}</label></div></div>`;
 const ROUTES = {
   // Workday-like: opens on sign-in, with Create Account as a button that shows the sign-up form.
   '/wd': page(`<h1>Sign In</h1><form><label for=se>Email Address</label><input id=se type=email><label for=sp>Password</label><input id=sp type=password><button type=button>Sign In</button></form>
@@ -23,10 +20,6 @@ const ROUTES = {
   '/terms': signupForm('/terms', '<label><input type=checkbox name=terms required> I agree to the Terms and Privacy Policy</label>'),
   '/short-consent': signupForm('/short-consent', '<div><p>By ticking this box I agree to the Terms and privacy policy.</p><label><input type=checkbox name=c> Yes, continue</label></div>'),
   // Workday's layout: the agreement in a paragraph, the real box hidden under a drawn one, a short label (Evolent, Copeland).
-  '/wd-accept': signupForm('/wd-accept', wdBox("By ticking this box, I agree to Evolent Health's Terms &amp; Conditions as explained in it's privacy statement.", 'I accept')),
-  '/wd-ack': signupForm('/wd-ack', wdBox('By ticking this box, I acknowledge to the processing of my personal data by Copeland and its subsidiaries as explained in the Privacy Notice.', 'I Acknowledge')),
-  '/wd-marketing': signupForm('/wd-marketing', wdBox('Send me marketing emails about new jobs, as described in our privacy policy.', 'I accept')),
-  '/wd-stuck': signupForm('/wd-stuck', wdBox('By ticking this box, I agree to the Terms and Conditions.', 'I accept', 'onchange="setTimeout(() => { this.checked = false; }, 0)"')),
   '/factual-box': signupForm('/factual-box', '<label><input type=checkbox name=c required> I have a professional license</label>'),
   '/names': signupForm('/names', '<label for=fn>First Name</label><input id=fn name=first required><label for=ln>Last Name</label><input id=ln name=last required>'),
   '/code': signupForm('/code'),
@@ -35,9 +28,7 @@ const ROUTES = {
   '/account-link': signupForm('/account-link', '<p>Already have an account? <a href="/signin">Sign In</a></p>'),
   '/captcha': signupForm('/captcha', '<div class="g-recaptcha" data-sitekey=x style="width:300px;height:80px;background:#ddd">captcha</div>'),
   '/wrongcode': signupForm('/wrongcode'),
-  '/wdverify': signupForm('/wdverify'),
   '/uncertain': signupForm('/uncertain'),
-  '/chooser': signupForm('/chooser'),
   '/short': signupForm('/short', '<p>Password must be between 8 and 12 characters.</p>'),
   '/picky': signupForm('/picky'),
   '/vague': signupForm('/vague'),
@@ -65,7 +56,6 @@ before(async () => {
       (posts[route] = posts[route] || []).push(form);
       if (route === '/uncertain') return res.end(page(`<script>setTimeout(()=>document.body.innerHTML='<h2>Sign In</h2><label>Email<input type=email></label><label>Password<input type=password></label><button>Sign In</button>',2500)</script>`));
       // DraftKings, Nov 17: after Create Account, Workday's sign-in choices, with no password box at all.
-      if (route === '/chooser') return res.end(page('<h2>Sign In</h2><button type=button>Sign in with Google</button><button type=button>Sign in with email</button>'));
       if (route === '/account-link') return res.end(ROUTES[route]);
       if (route === '/exists') return res.end(ROUTES['/exists'].replace('<form', '<div role=alert>An account with this email already exists.</div><form'));
       if (route === '/code' || route === '/wrongcode') {
@@ -77,7 +67,6 @@ before(async () => {
       if (route === '/picky' && /[^A-Za-z0-9]/.test(form.get('password'))) return refuse('Password must not contain special characters.');
       if (route === '/vague' && posts[route].length === 1) return refuse('Your password is not valid.');
       // Workday after sign-up: back on Sign In, with a line saying to verify by email.
-      if (route === '/wdverify') return res.end(page('<h2>Sign In</h2><p>An email has been sent to you. Please verify your account.</p><form><label for=e>Email Address</label><input id=e type=email><label for=p>Password</label><input id=p type=password><button>Sign In</button></form>'));
       if (route === '/link') return res.end(page('<h1>Check your email</h1><p>We sent you a link to activate your account.</p>'));
       res.end(page('<h1>Account created</h1><p>You are signed in.</p><a href=/x>Sign out</a>'));
     });
@@ -97,13 +86,6 @@ const run = async (route, opts = {}) => {
     await ctx.close();
   }
 };
-
-test('a Workday-like site: opens Create Account from the sign-in page, fills email and both passwords', async () => {
-  const r = await run('/wd');
-  assert.equal(r.status, 'verified', r.reason);
-  const sent = posts['/wd/signup'][0];
-  assert.deepEqual([sent.get('email'), sent.get('password'), sent.get('password2')], ['testy@example.com', 'Test-Only-Pa55!', 'Test-Only-Pa55!']);
-});
 
 test("a terms box is ticked only when accepting is turned on", async () => {
   const off = await run('/terms');
@@ -223,13 +205,6 @@ test('an email that already has an account keeps no new password', async () => {
   assert.equal((await run('/exists', { password: null })).password, null);
 });
 
-test("Workday's \"An email has been sent to you. Please verify your account.\" is an email step, not a verified account", async () => {
-  const r = await run('/wdverify', { password: null });
-  assert.equal(r.status, 'needs_human', r.reason);
-  assert.match(r.reason, /Gmail/);
-  assert.ok(r.password, 'the password is kept: the account exists, waiting for the email');
-});
-
 test("a postal, zip or phone code box is not the site's emailed code", () => {
   for (const label of ['Postal Code', 'Zip Code', 'Country Phone Code', 'Promo code', 'Referral code']) assert.equal(isCode({ type: 'text', label }), false, label);
   for (const label of ['Verification code', 'Enter the code we emailed you', 'One-time passcode', 'Code']) assert.equal(isCode({ type: 'text', label }), true, label);
@@ -264,13 +239,6 @@ test('a signup redirect to sign in is pending rather than confirmed creation', a
   assert.match(r.reason, /unconfirmed/);
 });
 
-test("ending on Workday's sign-in choices (no password box) is not signed in", async () => {
-  const r = await run('/chooser');
-  assert.equal(r.status, 'verification_pending', r.reason);
-  assert.match(r.reason, /sign-in choices/);
-  assert.ok(r.password, 'the password is kept: the account may exist');
-});
-
 test('the sign-up is recorded around the Create Account click, without the password', async () => {
   const { mkdtempSync, readFileSync, readdirSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
@@ -300,32 +268,4 @@ test('recorded text drops the password, secret-looking JSON fields, and URL quer
     '{"error":"Invalid","password":"[removed]","sessionToken":"[removed]","nested":{"csrf":"[removed]","msg":"ok"}}');
   assert.equal(scrub('Your password Hunter2!x was refused', 'Hunter2!x'), 'Your password [password] was refused');
   assert.equal(bareUrl('https://a.example.com/wday/create?token=abc#frag'), 'https://a.example.com/wday/create');
-});
-
-test("Workday's short terms boxes (Evolent's 'I accept', Copeland's 'I Acknowledge') are ticked from the text beside them", async () => {
-  for (const route of ['/wd-accept', '/wd-ack']) {
-    let calls = 0;
-    const lines = [];
-    const r = await run(route, { acceptTerms: true, log: (t) => lines.push(t), repair: async () => { calls++; return { action: 'stop', value: '' }; } });
-    assert.equal(posts[route]?.at(-1).get('c'), 'on', `${route}: ${r.status} ${r.reason}`);
-    assert.equal(calls, 0, 'decided from the page, without the AI');
-    assert.ok(lines.some((t) => /^Accepting the terms box "I (accept|Acknowledge)"/.test(t)), lines.join('\n'));
-  }
-});
-
-test('a short box about marketing is not taken for the terms, and accepting stays off unless allowed', async () => {
-  let calls = 0;
-  await run('/wd-marketing', { acceptTerms: true, repair: async () => { calls++; return { action: 'stop', value: '' }; } });
-  assert.equal(calls, 1, 'not decided locally: the AI was asked');
-  assert.notEqual(posts['/wd-marketing']?.at(-1).get('c'), 'on');
-  const before = posts['/wd-accept']?.length || 0;
-  const r = await run('/wd-accept', { repair: async () => ({ action: 'set', value: 'Yes' }) });
-  assert.notEqual(posts['/wd-accept']?.at(-1)?.get('c') === 'on' && posts['/wd-accept'].length > before, true, `accepting is off: ${r.reason}`);
-});
-
-test('a terms box that will not stay ticked stops the sign-up before Create Account', async () => {
-  const r = await run('/wd-stuck', { acceptTerms: true });
-  assert.equal(r.status, 'needs_human');
-  assert.match(r.reason, /Could not tick the box "I accept"/);
-  assert.equal(posts['/wd-stuck'], undefined, 'nothing was sent');
 });

@@ -793,8 +793,10 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
       let why = '';
       // Every option the search showed, for the AI to choose among when none says the answer (aiPick).
       const seen = new Set();
-      // Type to search, like a person would; if that finds nothing that says the answer, look through the whole list.
-      for (const typed of [said, '']) {
+      // Type to search, like a person would; if that finds nothing that says the answer, search by the answer's own
+      // distinctive words (a list may name a school its own way: "Lakeside Üniversitesi"), then look through the whole list.
+      const core = searchCore(said);
+      for (const typed of [said, ...(core && core.toLowerCase() !== said.toLowerCase() ? [core] : []), '']) {
         try {
           await el.click();
           await el.fill(typed);
@@ -812,8 +814,10 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
             await removePills(page, field, auto);
             continue;
           }
-          const options = await observeUntil(() => page.evaluate(readOpenOptions),
-            (items) => choose(items.map((item) => item.label), said).ok);
+          // Workday's empty-list text ("No Items.") is not a choice.
+          const options = (await observeUntil(() => page.evaluate(readOpenOptions),
+            (items) => choose(items.map((item) => item.label), said).ok)).filter((o) => !/^no items\.?$/i.test(o.label.trim()));
+          if (!options.length) { if (!why) why = "the site's list has no match for your saved answer"; continue; }
           options.filter((o) => !o.parent).forEach((o) => seen.add(o.label));
           const c = choose(options.map((o) => o.label), said);
           if (!c.ok) { if (!why || c.near.length) why = c.reason; continue; }
@@ -878,6 +882,14 @@ async function operate(page, field, answer, choice = {}, ctx = null) {
     default:
       return false;
   }
+}
+
+// The words of a saved answer that tell it apart, for a list search: "Lakeside University" -> "Lakeside". Words every
+// school or company name shares are dropped; an answer made only of them is kept whole.
+const COMMON_NAME_WORDS = /\b(the|of|and|at|for|in|university|college|school|institute|academy|faculty|department|inc|llc|ltd|corp(oration)?|company)\b/gi;
+export function searchCore(answer) {
+  const core = String(answer || '').replace(COMMON_NAME_WORDS, ' ').replace(/[,.()&-]/g, ' ').replace(/\s+/g, ' ').trim();
+  return core || String(answer || '').trim();
 }
 
 // The choices of a dropdown, read by opening and closing it, so the bank and the AI can pick among them.
@@ -2195,7 +2207,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (entries.length) { filled.push(...entries); state = await look(page); }
     // Only a required job or school field, a wrong "I currently work here", or extra saved jobs stop the run;
     // an optional field that couldn't be filled is left in the report.
-    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
+    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, url: page.url(), fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
     const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));
@@ -2206,7 +2218,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       state = await look(page);
       if (!untried(state)) { await sleep(1500); state = await look(page); if (!untried(state)) break; }
     }
-    pages.push({ step: label, fields: filled }); ctx.audit.recordPage(label, filled);
+    pages.push({ step: label, url: page.url(), fields: filled }); ctx.audit.recordPage(label, filled);
     if (snapshot) await snapshot(label).catch(() => {});
     // One list (blockersOf) decides what gets repaired and whether the page can go on. Repairs first, then read again.
     let { list } = await blockersOf(page, state);

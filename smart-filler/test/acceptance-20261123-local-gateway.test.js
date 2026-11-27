@@ -3,10 +3,8 @@
 // localhost, with a temp database and test people. This is what proves Chrome keeps the sign-in cookies on
 // http://localhost. Nothing real is reached, nothing in private/ or data/ is used, nothing is submitted.
 //
-// AC-10 and AC-11 load Smart Filler as a real unpacked extension in Playwright's own Chromium (a persistent context
-// with --load-extension; Google Chrome refuses that, Chromium accepts it) and run it on the localhost Workday mock
-// (smart-filler/mock/), through the real gateway and dashboard. The mock site's name is mapped to 127.0.0.1.
-// The dashboard makes its job-site-accounts key in the project's private/ folder (this worktree's), as it always does.
+// AC-10 and AC-11 ran Smart Filler on the mock Workday site; they were deleted with it (20261123-workday-real-url-tests:
+// Workday is tested live only).
 //
 // Run: .claude/scripts/run-one-test.sh smart-filler/test/acceptance-20261123-local-gateway.test.js
 import { test, before, after } from 'node:test';
@@ -18,7 +16,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
-import { startMock } from '../mock/mock-workday.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dir = mkdtempSync(join(tmpdir(), 'local-gateway-'));
@@ -80,7 +77,6 @@ p.write("INSERT INTO settings (user_id, key, value) VALUES ('00000000-0000-4000-
 
 after(async () => {
   await browser?.close();
-  mock?.server.close();
   for (const p of procs) p.kill('SIGKILL');
   rmSync(dir, { recursive: true, force: true });
 });
@@ -117,112 +113,4 @@ test('AC-9 a wrong password is refused, and 5 wrong tries lock the account', asy
   await signIn(page, 'locked@example.test', PASSWORD);
   assert.match(new URL(page.url()).pathname, /\/gateway\/login/, 'the account was not locked after 5 wrong tries');
   await page.close();
-});
-
-// ---------- AC-10 and AC-11: a real extension on the mock Workday site ----------
-const HOST = 'acme.wd5.myworkdayjobs.com';
-const BY_HAND = /Sign in or create your account on this site in this tab/;
-const FOLLOW_UP = `Smart Filler can sign in for you once it's the copy from your Job Apply's download page: http://localhost:8470/gateway/extension. Load that one in Chrome and remove this one.`;
-let mock;
-
-// Records every line the panel shows in its status box (the const `status` in panel.js can't be wrapped).
-const watchStatus = (panel) => panel.evaluate(() => {
-  window.__said = [];
-  new MutationObserver(() => window.__said.push(document.getElementById('status').textContent)).observe(document.getElementById('status'), { childList: true, characterData: true, subtree: true });
-});
-
-async function openExtension(folder) {
-  mock ??= await startMock();
-  const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'sf-profile-')), {
-    headless: false,
-    args: ['--headless=new', `--disable-extensions-except=${folder}`, `--load-extension=${folder}`,
-      `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable'] });
-  const worker = await until(() => ctx.serviceWorkers()[0], 'the extension loading', 30);
-  const id = new URL(worker.url()).host;
-  const job = await ctx.newPage();
-  const panel = await ctx.newPage();
-  await panel.goto(`chrome-extension://${id}/panel/panel.html`);
-  await panel.waitForFunction(() => typeof applyWorkdayHere === 'function' && typeof settings === 'object');
-  await job.bringToFront(); // the panel's "active tab" is then the job's tab
-  // Record what the panel says while it works.
-  await watchStatus(panel);
-  return { ctx, job, panel, jobUrl: `http://${HOST}:${new URL(mock.base).port}/job-account` };
-}
-
-const startFill = (panel, jobUrl) => panel.evaluate((u) => { window.__run = adapterFor(u).apply({ applyUrl: u, company: 'Acme' }).then((r) => { window.__result = r; }, (e) => { window.__result = { error: e.message }; }); }, jobUrl);
-const said = (panel) => panel.evaluate(() => window.__said.join('\n'));
-
-function accountRow() {
-  const r = spawnSync(process.env.PYTHON || 'python3', ['-c', 'import sqlite3,sys,json; c=sqlite3.connect(sys.argv[1]); print(json.dumps(c.execute("SELECT site_key, email, secret IS NOT NULL FROM accounts").fetchall()))', db], { encoding: 'utf8' });
-  return JSON.parse(r.stdout || '[]');
-}
-
-test('AC-10 the downloaded copy, signed in once, uses a saved account on the mock site and does not ask for a hand sign-in', async () => {
-  const page = await browser.newPage();
-  await signIn(page, 'admin@example.test', PASSWORD);
-  await page.goto(`${origin}/gateway/extension`);
-  const [download] = await Promise.all([page.waitForEvent('download'), page.click('a[href="/gateway/extension/download"]')]);
-  const zip = join(dir, 'linked.zip');
-  await download.saveAs(zip);
-  const unpacked = join(dir, 'linked');
-  assert.equal(spawnSync('unzip', ['-q', zip, '-d', unpacked]).status, 0);
-  await page.close();
-  const { ctx, job, panel, jobUrl } = await openExtension(join(unpacked, 'smart-filler'));
-  try {
-    // Signed in once, as a person would, with the extension's own sign-in code.
-    const signed = await panel.evaluate((pw) => SFConnection.signIn(settings, 'admin@example.test', pw), PASSWORD);
-    assert.equal(signed.ok, true, `the extension could not sign in through the local gateway: ${JSON.stringify(signed)}`);
-    await panel.reload();
-    await panel.waitForFunction(() => typeof applyWorkdayHere === 'function' && typeof settings === 'object' && settings.tailorUrl);
-    await watchStatus(panel);
-    // A saved account for the mock's site, saved the way the run saves one: through the real gateway.
-    const saved = await panel.evaluate(async (site) => {
-      const { base } = await SFConnection.target(settings);
-      const res = await fetch(`${base}/accounts/save`, { method: 'POST', headers: await SFConnection.headers(settings, { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ site, company: 'Acme', password: 'Saved-Pass-9!x', status: 'verified', reason: 'saved by the test' }) });
-      return { status: res.status, body: await res.text() };
-    }, HOST);
-    assert.equal(saved.status, 200, `saving an account through the local gateway failed: ${saved.body}`);
-    await job.bringToFront();
-    await startFill(panel, jobUrl);
-    const end = Date.now() + 90000;
-    while (Date.now() < end && !mock.log.signins.length) await new Promise((r) => setTimeout(r, 500));
-    assert.deepEqual(mock.log.signins[0], { e: 'filler@example.test', p: 'Saved-Pass-9!x' }, `Smart Filler did not sign in with the saved account. It said:\n${await said(panel)}`);
-    assert.doesNotMatch(await said(panel), BY_HAND);
-    assert.equal(mock.log.submitted, 0, 'nothing was submitted');
-    assert.deepEqual(accountRow().map(([site, email, sealed]) => [site, email, !!sealed]), [[HOST, 'filler@example.test', true]], 'the account is in the database');
-  } finally { await ctx.close(); }
-});
-
-// Stand-in for the app's plain Python server (port 5070) that an unlinked copy talks to: it has no /accounts/* paths, so it
-// answers 404 to everything, as the real one does for /accounts/site. (The real one can't be used: the owner's own may be on 5070.)
-import { createServer as httpServer } from 'node:http';
-const plain = httpServer((req, res) => { res.statusCode = 404; res.setHeader('Content-Type', 'application/json'); res.end('{}'); });
-
-test('AC-11 an unlinked copy on the mock with no account says to sign in by hand, then points to the download page', async () => {
-  const { ctx, job, panel, jobUrl } = await openExtension(join(ROOT, 'filler'));
-  try {
-    await new Promise((r) => plain.listen(0, '127.0.0.1', r));
-    await panel.evaluate((u) => chrome.storage.local.set({ settings: { tailorUrl: u, resumeMode: 'off', useAi: false, workdayWhere: 'chrome' } }), `http://127.0.0.1:${plain.address().port}`);
-    await panel.reload();
-    await panel.waitForFunction(() => typeof applyWorkdayHere === 'function' && typeof settings === 'object' && settings.tailorUrl);
-    await watchStatus(panel);
-    await job.bringToFront();
-    await startFill(panel, jobUrl);
-    const text = await until(async () => { const t = await said(panel); return BY_HAND.test(t) && t; }, 'the sign-in message', 60)
-      .catch(async (e) => assert.fail(`${e.message}. The panel said:\n${await said(panel)}\nResult: ${JSON.stringify(await panel.evaluate(() => window.__result))}`));
-    assert.ok(text.includes(FOLLOW_UP), `the old-copy message lacks the download-page sentence. It said:\n${text}`);
-  } finally { plain.close(); await ctx.close(); }
-});
-
-test('AC-11 a linked copy never shows the download-page sentence', async () => {
-  const unpacked = join(dir, 'linked', 'smart-filler');
-  const { ctx, job, panel, jobUrl } = await openExtension(unpacked);
-  try {
-    await panel.evaluate((pw) => SFConnection.signIn(settings, 'admin@example.test', pw), PASSWORD);
-    await job.bringToFront();
-    await startFill(panel, jobUrl);
-    await new Promise((r) => setTimeout(r, 15000));
-    assert.doesNotMatch(await said(panel), /download page/);
-  } finally { await ctx.close(); }
 });

@@ -63,29 +63,6 @@ test("a value the page never keeps counts as failed, not filled", async () => {
   assert.match(r.reason, /City/);
 });
 
-test('a resume that never shows up in the upload box counts as failed', async () => {
-  const { rows } = await fill(`<div data-automation-id="formField-resume"><label>Resume *</label><input type=file id=cv aria-required=true
-    onchange="this.value=''"><div id=files></div></div>`);
-  const up = rows.find((f) => f.source === 'resume');
-  assert.equal(up.status, 'failed');
-  assert.match(up.reason, /never listed/);
-});
-
-test('a resume the file box holds but the site never lists counts as failed (chosen is not uploaded)', async () => {
-  const { rows } = await fill(`<div data-automation-id="formField-resume"><label>Resume *</label><input type=file id=cv aria-required=true><div id=files></div></div>`);
-  const up = rows.find((f) => f.source === 'resume');
-  assert.equal(up.status, 'failed');
-  assert.match(up.reason, /never listed/);
-});
-
-test('a resume the site refuses counts as failed, with the site\'s reason', async () => {
-  const { rows } = await fill(`<div data-automation-id="formField-resume"><label>Resume *</label><input type=file id=cv aria-required=true
-    onchange="document.getElementById('files').innerHTML='<div role=alert>Upload failed: file type not supported</div>'"><div id=files></div></div>`);
-  const up = rows.find((f) => f.source === 'resume');
-  assert.equal(up.status, 'failed');
-  assert.match(up.reason, /not supported/);
-});
-
 test('a value the site swaps for another (Springfield to Wrongville) fails and stops the run before Next', async () => {
   const { r, rows, values } = await fill(`<label for=city>City</label><input id=city>
     <script>document.getElementById('city').addEventListener('blur', (e) => setTimeout(() => { e.target.value = 'Wrongville'; }, 50));</script>`);
@@ -110,52 +87,6 @@ test('a field redrawn into two alike boxes is not counted as filled when neither
   assert.equal(row(rows, 'City').status, 'failed');
 });
 
-test('a resume that shows up in the upload box counts as filled', async () => {
-  const { rows } = await fill(`<div data-automation-id="formField-resume"><label>Resume *</label><input type=file id=cv aria-required=true
-    onchange="document.getElementById('files').innerHTML='<div data-automation-id=file-upload-item>'+this.files[0].name+'</div>'"><div id=files></div></div>`);
-  assert.equal(rows.find((f) => f.source === 'resume').status, 'filled');
-});
-
-test('what counts as the page holding the answer', () => {
-  const t = (value, answer, o = {}) => holds('text', value, answer, o);
-  // Text: the same words, any case and spacing.
-  assert.ok(t('Testy ', 'testy'));
-  assert.ok(!t('', 'Testy') && !t('Test', 'Testy'));
-  // A phone number in the site's own format, only in a phone field.
-  assert.ok(t('(555) 555-0123', '5555550123', { question: 'Phone Number' }));
-  assert.ok(t('+1 555 555 0123', '(555) 555-0123', { type: 'tel' }));
-  assert.ok(t('(555) 555-0123', '+1 555 555 0123', { type: 'tel' }));
-  // Another country's code is another number.
-  assert.ok(!t('+44 555 555 0123', '+1 555 555 0123', { type: 'tel' }));
-  assert.ok(!t('+44 555 555 0123', '(555) 555-0123', { type: 'tel' }));
-  assert.ok(!t('(555) 555-0123', '5555550123', { question: 'Employee ID' }));
-  assert.ok(!t('555', '5555550123', { question: 'Phone Number' }));
-  // A plain number with separators is the same number; a range is not its digits run together.
-  assert.ok(t('150,000', '150000'));
-  assert.ok(!t('100200', '100-200') && !t('100-200', '100200'));
-  // Cut text only counts when the box's own limit cut it.
-  assert.ok(t('I build .NET services', 'I build .NET services like these.', { maxLength: 21 }));
-  assert.ok(!t('I build .NET services', 'I build .NET services like these.'));
-  assert.ok(!t('I build .NET', 'I build .NET services like these.', { maxLength: 21 }));
-  // Dates: the same numbers in order, leading zeros or not.
-  assert.ok(holds('date', '11/9/2026', '11/09/2026') && holds('date', '07/2023', '07/2023'));
-  assert.ok(!holds('date', '', '07/2023') && !holds('date', '08/2023', '07/2023'));
-  // Choices: what the field shows is the option the fill clicked; a changed choice is not enough.
-  assert.ok(holds('listbox', 'Mobile', 'Mobile', { expect: { picked: ['Mobile'] } }));
-  assert.ok(!holds('listbox', 'Home', 'Mobile', { expect: { picked: ['Mobile'] } }));
-  assert.ok(!holds('listbox', 'Home', 'Mobile'));
-  assert.ok(!holds('listbox', '', 'Mobile'));
-  assert.ok(holds('checkgroup', 'I do not wish to answer.', "I don't wish to answer", { expect: { picked: ['I do not wish to answer.'] } }));
-  // Every requested box in a group, not just one of them.
-  assert.ok(!holds('checkgroup', 'Asian', 'Asian; White', { expect: { picked: ['Asian', 'White'] } }));
-  // "How did you hear": a site that settles on another job site than the one clicked still holds a true answer.
-  const heard = { alts: ['Other Job Board', 'Indeed', 'LinkedIn', 'Job Board'], listed: true, question: 'How Did You Hear About Us?' };
-  assert.ok(holds('multiselect', 'Indeed', 'Other Job Board', { ...heard, expect: { picked: ['Job Board'] } }));
-  assert.ok(!holds('multiselect', 'Friend or Family Member', 'Other Job Board', { ...heard, expect: { picked: ['Job Board'] } }));
-  // Anywhere else, a different option than the one clicked is not kept, even when it says the answer too.
-  assert.ok(!holds('multiselect', 'Indeed', 'Indeed', { alts: ['Indeed'], question: 'Source', expect: { picked: ['LinkedIn'] } }));
-});
-
 test('a phone number goes in without the code its own country-code box already shows', () => {
   const phone = { id: '224', kind: 'text', question: 'Phone Number' };
   const code = (value) => ({ id: '220', kind: 'multiselect', question: 'Country / Territory Phone Code', value });
@@ -177,22 +108,6 @@ test('a phone number goes in without the code its own country-code box already s
   // Boxes: ticked for yes, unticked for no.
   assert.ok(holds('checkbox', 'on', 'Yes') && holds('checkbox', '', 'No'));
   assert.ok(!holds('checkbox', '', 'Yes') && !holds('checkbox', 'on', 'No'));
-});
-
-const failedUpload = `<div data-automation-id="formField-resume"><label>Resume *</label><input type=file id=cv aria-required=true><div id=files></div></div>`;
-
-test('a failed required upload stops the run before Submit, even with --submit', async () => {
-  const { r, clicked } = await fill(failedUpload, { submit: true });
-  assert.equal(r.status, 'needs_human', r.reason);
-  assert.match(r.reason, /Resume.*never listed/);
-  assert.equal(clicked.submitted, false);
-});
-
-test('a failed required upload stops the run before Next', async () => {
-  const { r, clicked } = await fill(failedUpload, {}, { next: true });
-  assert.equal(r.status, 'needs_human', r.reason);
-  assert.match(r.reason, /Resume/);
-  assert.equal(clicked.next, false);
 });
 
 const twoWrongCities = `<div id=wrap><label for=city>City</label><input id=city></div>
@@ -267,40 +182,42 @@ test('a repair that holds is not repaired again in a later round (College Board 
   } finally { await page.close(); }
 });
 
-test('after the run stops at Review, the person\'s own Submit click works (one-page app, no reload)', async () => {
-  // Like Workday: Next swaps the page in place, so the guard the filler put on the form page is still there at Review.
-  const page = await browser.newPage();
-  try {
-    await page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: `<!doctype html><meta charset=utf-8>
-      <div id=app><div data-automation-id=progressBarActiveStep><label>step 1 of 2</label><label>Apply</label></div><form onsubmit="return false"><label for=first>First Name *</label><input id=first required>
-      <button type=button id=go>Next</button></form></div>
-      <script>document.getElementById('go').onclick = () => { document.getElementById('app').innerHTML =
-        '<div data-automation-id=progressBarActiveStep><label>step 2 of 2</label><label>Review</label></div><form onsubmit="return false"><button type=button onclick="window.__submitted=true">Submit</button></form>'; };</script>` }));
-    const r = await fillApplication(page, { url: 'http://test.local/form', bank: bank(), resume });
-    assert.equal(r.status, 'ready', r.reason);
-    assert.equal(await page.evaluate(() => !!window.__submitted), false, 'the filler did not submit');
-    await page.getByRole('button', { name: 'Submit' }).click();
-    assert.equal(await page.evaluate(() => !!window.__submitted), true, 'the person\'s click went through');
-  } finally { await page.close(); }
-});
-
-// A Workday page with its own Cover Letter box above the resume's: each file goes in its own box, and the resume never
-// goes into the cover letter's (it used to take the first empty box).
-const listed = (id, label) => `<div data-automation-id="formField-${id}"><label>${label}</label><input type=file id=${id}
-  onchange="document.getElementById('${id}-files').innerHTML='<div data-automation-id=file-upload-item>'+this.files[0].name+'</div>'"><div id=${id}-files></div></div>`;
-
-test('a cover letter box gets the cover letter, and the resume goes into its own box', async () => {
-  const coverLetter = join(mkdtempSync(join(tmpdir(), 'sf-cover-')), 'Testy_Tester_Cover_Letter.pdf');
-  writeFileSync(coverLetter, '%PDF-1.4 cover');
-  const { rows } = await fill(listed('cover', 'Cover Letter') + listed('cv', 'Resume/CV *'), { coverLetter });
-  assert.equal(rows.find((f) => f.source === 'cover letter')?.status, 'filled', JSON.stringify(rows));
-  assert.equal(rows.find((f) => f.source === 'cover letter').answer, 'Testy_Tester_Cover_Letter.pdf');
-  assert.equal(rows.find((f) => f.source === 'resume')?.status, 'filled', JSON.stringify(rows));
-  assert.notEqual(rows.find((f) => f.source === 'resume').question, rows.find((f) => f.source === 'cover letter').question);
-});
-
-test('without a cover letter set up, the cover letter box is left alone and the resume still goes in its box', async () => {
-  const { rows } = await fill(listed('cover', 'Cover Letter') + listed('cv', 'Resume/CV *'));
-  assert.equal(rows.some((f) => f.source === 'cover letter'), false);
-  assert.match(rows.find((f) => f.source === 'resume')?.question || '', /resume/i);
+test('what counts as the page holding the answer', () => {
+  const t = (value, answer, o = {}) => holds('text', value, answer, o);
+  // Text: the same words, any case and spacing.
+  assert.ok(t('Testy ', 'testy'));
+  assert.ok(!t('', 'Testy') && !t('Test', 'Testy'));
+  // A phone number in the site's own format, only in a phone field.
+  assert.ok(t('(555) 555-0123', '5555550123', { question: 'Phone Number' }));
+  assert.ok(t('+1 555 555 0123', '(555) 555-0123', { type: 'tel' }));
+  assert.ok(t('(555) 555-0123', '+1 555 555 0123', { type: 'tel' }));
+  // Another country's code is another number.
+  assert.ok(!t('+44 555 555 0123', '+1 555 555 0123', { type: 'tel' }));
+  assert.ok(!t('+44 555 555 0123', '(555) 555-0123', { type: 'tel' }));
+  assert.ok(!t('(555) 555-0123', '5555550123', { question: 'Employee ID' }));
+  assert.ok(!t('555', '5555550123', { question: 'Phone Number' }));
+  // A plain number with separators is the same number; a range is not its digits run together.
+  assert.ok(t('150,000', '150000'));
+  assert.ok(!t('100200', '100-200') && !t('100-200', '100200'));
+  // Cut text only counts when the box's own limit cut it.
+  assert.ok(t('I build .NET services', 'I build .NET services like these.', { maxLength: 21 }));
+  assert.ok(!t('I build .NET services', 'I build .NET services like these.'));
+  assert.ok(!t('I build .NET', 'I build .NET services like these.', { maxLength: 21 }));
+  // Dates: the same numbers in order, leading zeros or not.
+  assert.ok(holds('date', '11/9/2026', '11/09/2026') && holds('date', '07/2023', '07/2023'));
+  assert.ok(!holds('date', '', '07/2023') && !holds('date', '08/2023', '07/2023'));
+  // Choices: what the field shows is the option the fill clicked; a changed choice is not enough.
+  assert.ok(holds('listbox', 'Mobile', 'Mobile', { expect: { picked: ['Mobile'] } }));
+  assert.ok(!holds('listbox', 'Home', 'Mobile', { expect: { picked: ['Mobile'] } }));
+  assert.ok(!holds('listbox', 'Home', 'Mobile'));
+  assert.ok(!holds('listbox', '', 'Mobile'));
+  assert.ok(holds('checkgroup', 'I do not wish to answer.', "I don't wish to answer", { expect: { picked: ['I do not wish to answer.'] } }));
+  // Every requested box in a group, not just one of them.
+  assert.ok(!holds('checkgroup', 'Asian', 'Asian; White', { expect: { picked: ['Asian', 'White'] } }));
+  // "How did you hear": a site that settles on another job site than the one clicked still holds a true answer.
+  const heard = { alts: ['Other Job Board', 'Indeed', 'LinkedIn', 'Job Board'], listed: true, question: 'How Did You Hear About Us?' };
+  assert.ok(holds('multiselect', 'Indeed', 'Other Job Board', { ...heard, expect: { picked: ['Job Board'] } }));
+  assert.ok(!holds('multiselect', 'Friend or Family Member', 'Other Job Board', { ...heard, expect: { picked: ['Job Board'] } }));
+  // Anywhere else, a different option than the one clicked is not kept, even when it says the answer too.
+  assert.ok(!holds('multiselect', 'Indeed', 'Indeed', { alts: ['Indeed'], question: 'Source', expect: { picked: ['LinkedIn'] } }));
 });

@@ -27,7 +27,7 @@ implementation, because the tests must exist before it does.
    1. The real running app, driven end to end (a browser test for a web feature), whenever the spec's *Real-world check* asks for it.
    2. Saved copies of real data in `tests/fixtures/real/`, such as a real web page, a real document or a real API response. If a sample you need is missing, say exactly which real sample the owner should provide, and write the test to use it.
    3. Small hand-made inputs, only for edge cases, shaped like real ones.
-4. **Workday: real only** (owner's rule, 2026-11-24). Tests for Workday behaviour go only in `smart-filler/test/live/`, on the real postings with the real AI, stopping at Review. Never write a Workday test with a mock site, saved page, fake AI or made-up Workday page.
+4. **Workday: real only** (owner's rule, 2026-11-24). Tests for Workday behaviour go only in `smart-filler/test/live/`, on the real postings with the real AI, stopping at Review. Never write a Workday test with a mock site, saved page, fake AI or made-up Workday page. For any Workday change, run `cd smart-filler && npm run test:workday-live` to see the live tests fail, and never pass `--submit`.
 5. **Never mock or fake the thing being tested.** Fake only what a test can't reach, such as paid APIs or sending email, and add a comment saying so.
 6. **The tests must fail before the feature exists.** Run them. Each one must fail because the feature is missing (an assertion failure, or a missing function, command or page). A typo, a syntax error or a broken fixture doesn't count. Fix the test until that holds.
 

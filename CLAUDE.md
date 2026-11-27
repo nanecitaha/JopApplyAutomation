@@ -7,7 +7,7 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
 - Build: none. Plain JavaScript and Python, with no build step.
 - Tests. Healthy output is shown after each command.
   - `cd finder && npm test`: `ℹ pass 152 ℹ fail 0`
-  - `cd accounts && npm test`: `ℹ pass 35 ℹ fail 0` (slow, about 2.5 minutes, because it uses a real browser)
+  - `cd accounts && npm test`: `ℹ pass 29 ℹ fail 0` (slow, about 2.5 minutes, because it uses a real browser)
   - `cd smart-filler && npm test`: `ℹ fail 0` (slow: each test opens a real browser and takes about 20–55 seconds). It has no Workday tests.
   - **Workday: `cd smart-filler && npm run test:workday-live`** (owner's rule, 2026-11-24). Run it for any change that touches Workday behaviour (`smart-filler/`, `filler/workday/`, Workday parts of `accounts/`, or the server's answer and AI code that Workday runs use). It fills real postings with the owner's real account and the real AI, and stops at Review. Healthy: `ℹ fail 0`. It needs the Job Apply server running. Never pass `--submit`. There are no mock or fake Workday tests: don't write any.
   - `node filler/test-harness/match-tests.js`: `All 79 checks passed.`
@@ -15,7 +15,7 @@ Finds jobs, makes a resume for each one, fills the application form and submits 
   - `python3 -m unittest gateway.test_gateway`: `Ran 56 tests … OK`
   - Server: run each file on its own. Run together, they interfere with each other.
     `for f in server/test_*.py; do .claude/scripts/run-one-test.sh "$f"; done`
-    These failed on main at install time (2026-11-22): 3 tests in `test_server.Answers` (legal and standard answers), and 1 in `test_multi_user_migrate`. In Smart Filler, 1 test also failed before that run was stopped: "a guest Workday application is filled page by page and stops at Review without submitting".
+    These failed on main at install time (2026-11-22): 3 tests in `test_server.Answers` (legal and standard answers), and 1 in `test_multi_user_migrate`.
 - Run one test: `.claude/scripts/run-one-test.sh "<test file>::<test name>"`
 - Lint: there is no linter. `.claude/scripts/syntax-check.sh` checks that every file parses, and it runs after each edit.
 - Run the app: double-click **Job Apply**, or `python3 launcher.py` (`--help` lists the options).

@@ -328,3 +328,13 @@ I. **The rule "Never delete, skip or loosen a test"** is overridden for these Wo
 J. **Other specs.** `20261123-e2e-checks-stale` now only needs to fix the extension's batch check
    (`filler/test-harness/e2e-batch.js`); its Smart Filler half goes away. `20261124-injection-skip-invent-answers` and
    `20261123-posting-text-reads-as-submitted` must check their Workday behaviour with the live command.
+
+### Flagged concerns added by the build (owner decisions relayed 2026-11-26)
+K. **AC-6 fails for Highmark Health only, accepted as a known failure** (owner: "Accept as known failure"). The
+   live runs reach Review on Alkami and Green Dot every time. Highmark stops first at "School or University" (Workday's
+   list has no match for the saved school), then at sign-in (Workday's click layer ignores the filler's click; a
+   person's click works). Tracked as bug `20261127-workday-highmark-signin-school`.
+L. **The AC-6 "window open" check reads the run record** (owner: "Read the record"): it checks the `windowOpen`
+   value the run wrote, not that the filler is still running, so the proof can be re-checked after the window closes.
+   An owner-approved change to a locked test.
+
