@@ -139,3 +139,5 @@ None yet.
 - 2026-12-03 Plan committed
 - 2026-12-03 Owner approved the plan in chat ("Approve"); website pause box left as is (follow-up)
 - 2026-12-03 Acceptance tests committed (24 tests, all failing before the build)
+- 2026-12-03 Built: limits helpers, engine wait hook (+ copy), run.js wait, panel Run-screen boxes and countdown, docs. New tests: 22 of 24 pass.
+- 2026-12-03 Blocked: test_ac4_continue_after_the_person_fixes_it_carries_on_to_review and test_ac4_continue_in_auto_goes_through_the_usual_submit fail because their test Review page (heading + Submit, no step bar, no fields) is not recognised by the engine even with the switch off (reproduced: "No application form and no Apply button on the page."). Asked the owner to let the test-writer fix that page; owner said "No, stop here". Build stopped; no verify, no PR.
