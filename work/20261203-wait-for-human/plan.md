@@ -138,3 +138,4 @@ None yet.
 ## Progress
 - 2026-12-03 Plan committed
 - 2026-12-03 Owner approved the plan in chat ("Approve"); website pause box left as is (follow-up)
+- 2026-12-03 Acceptance tests committed (24 tests, all failing before the build)
