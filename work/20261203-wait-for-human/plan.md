@@ -133,7 +133,8 @@ HTML page served locally (owner allowed non-Workday cases, concern 6), never Wor
 Turn "Wait for me" off (the default): behaviour is as today. Or revert the PR on GitHub.
 
 ## Divergences
-None yet.
+- **Owner-approved test change** (owner in chat, 2026-12-03: "Yes, finish it", after the Orchestrate session relayed "do what ever is needed"; this replaces the owner's earlier "No, stop here"). The locked file `smart-filler/test/acceptance-20261203-wait-for-human.test.js` had a fake Review page (a heading and a Submit button only) that the engine never recognises, even with the switch off (reproduced: "No application form and no Apply button on the page."). The test-writer added plain "Step 1 of 2" / "Step 2 of 2" lines to the fake pages (no Workday markup); no assertion changed. The engine was not changed for it.
+- The Run-screen pause box saves on this Chrome (`autoDelayHere`) and wins over the website's value; the website's own pause box (`finder/`, 1–600) is unchanged (owner approved the plan with this flagged).
 
 ## Progress
 - 2026-12-03 Plan committed
@@ -141,3 +142,4 @@ None yet.
 - 2026-12-03 Acceptance tests committed (24 tests, all failing before the build)
 - 2026-12-03 Built: limits helpers, engine wait hook (+ copy), run.js wait, panel Run-screen boxes and countdown, docs. New tests: 22 of 24 pass.
 - 2026-12-03 Blocked: test_ac4_continue_after_the_person_fixes_it_carries_on_to_review and test_ac4_continue_in_auto_goes_through_the_usual_submit fail because their test Review page (heading + Submit, no step bar, no fields) is not recognised by the engine even with the switch off (reproduced: "No application form and no Apply button on the page."). Asked the owner to let the test-writer fix that page; owner said "No, stop here". Build stopped; no verify, no PR.
+- 2026-12-03 Resumed: owner said "Yes, finish it"; test-writer fixed the fake Review page (24/24 pass)

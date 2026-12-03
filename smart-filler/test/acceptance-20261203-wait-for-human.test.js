@@ -32,13 +32,14 @@ after(async () => { await browser?.close(); });
 
 const BADGE = '<label for=badge>Badge Number *</label><input id=badge required>';
 const BADGE2 = '<label for=locker>Locker Code *</label><input id=locker required>';
-const REVIEW = '<h2>Review</h2><form onsubmit="return false"><button type=button onclick="sessionStorage.submitted=1">Submit</button></form>';
+const REVIEW = '<p>Step 2 of 2</p><h2>Review</h2><form onsubmit="return false"><button type=button onclick="sessionStorage.submitted=1">Submit</button></form>';
 // /form holds `fields` and a Next to /review (or, with next: false, a Submit). Next only moves on when every required
-// box has a value, like a real site.
+// box has a value, like a real site. With a Next, both pages carry a plain "Step n of 2" line (generic, not Workday
+// markup) so the engine reads /review as the last step of the form, as it does on a real multi-step application.
 function serve(page, fields, { next = true, review = REVIEW } = {}) {
   return page.route('http://test.local/**', (r) => r.fulfill({ contentType: 'text/html', body: r.request().url().endsWith('/review')
     ? `<!doctype html><meta charset=utf-8>${review}`
-    : `<!doctype html><meta charset=utf-8><h2>Apply</h2><form onsubmit="return false">${fields}${next
+    : `<!doctype html><meta charset=utf-8>${next ? '<p>Step 1 of 2</p>' : ''}<h2>Apply</h2><form onsubmit="return false">${fields}${next
       ? `<button type=button onclick="if([...document.querySelectorAll('[required]')].every(e=>e.value)){sessionStorage.next=1;location.href='/review'}">Next</button>`
       : '<button type=button onclick="sessionStorage.submitted=1;document.body.innerHTML=\'<h1>Thank you for applying</h1>\'">Submit</button>'}</form>` }));
 }
