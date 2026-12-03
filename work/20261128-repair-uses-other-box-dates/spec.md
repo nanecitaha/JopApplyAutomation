@@ -47,11 +47,6 @@ similar).
 ## Flagged concerns
 Touches the AI repair path (CLAUDE.md: don't change AI safety checks without asking). This change narrows what the AI
 is shown; it does not loosen `vetRepair`. Owner to confirm.
-- 2026-12-03, owner override (owner's words in chat, relayed by the orchestrator about Important #1 of the ai-review on
-  PR #51: "Merge without live proof"): for this item only, the owner waived the CLAUDE.md rule that a Workday change
-  must pass `npm run test:workday-live` (`ℹ fail 0`) before merge. The live runs could not exercise this change
-  (Alkami and Green Dot already applied to, Highmark sign-in is an on-hold bug, Summit Racing not in `postings.json`).
-  The rule stays in force for every other item.
 
 ## Risk
 Medium: changes repair behaviour on every Workday page with job and school boxes. Easy to undo (one function).
