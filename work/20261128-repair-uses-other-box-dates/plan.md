@@ -71,10 +71,17 @@ No new exports. Observable behaviour (through the existing `fill`/`run` entry po
 Revert the PR on GitHub.
 
 ## Divergences
-None.
+- Size: source change is 24 added / 8 removed lines across the two engine copies (budget ~30). Tests add ~280 lines
+  (generic acceptance file plus a live acceptance file read from the live run record).
+- Live Workday check could not exercise this change: Alkami and Green Dot were already applied to on 2026-11-27
+  (Workday shows "You applied for this job"), and Highmark sign-in fails (separate bug, on hold). No box-repair case
+  came up, so the live AC checks skipped. Summit Racing (the spec's real input) is not in postings.json.
+- Simplifier proposed one cosmetic edit (hoist a repeated map lookup); not applied, to keep the tested code as run.
 
 ## Progress
 - 2026-12-03 Plan committed
 - 2026-12-03 Fix committed (bfa78fa); smart-filler npm test 214/214, match-tests 105/105
 - 2026-12-03 Verify round 1: FAIL (INCOMPLETE: AC-1..AC-4 PASS; live Workday run blocked by Gmail token preflight)
 - 2026-12-03 Live Workday run 2026-12-03T22-55-37-615Z: ℹ pass 3 ℹ fail 2 ℹ skipped 6. All 3 postings needs_human: every AI call got http_401 from the Job Apply server ("Missing or wrong access key"); Highmark sign-in needs_human. Environment blocker, not this change. Waiting on owner.
+- 2026-12-03 Live Workday run 2026-12-03T23-08-36-613Z (after owner fixed port 5070): ℹ pass 3 ℹ fail 2 ℹ skipped 6. Alkami and Green Dot: "You applied for this job on November 27, 2026", no form; Highmark: "Still on the sign-in form after signing in" (on-hold bug). Not caused by this change.
+- 2026-12-03 Simplifier: no changes. evidence-check: all evidence holds up. Closed out; status done.

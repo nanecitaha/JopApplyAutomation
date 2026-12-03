@@ -2,7 +2,7 @@
 id: 20261128-repair-uses-other-box-dates
 title: AI repair must not fill a job or school box with another box's saved answer
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-11-28
 ---
