@@ -2,7 +2,7 @@
 id: 20261203-one-workday-engine-copy
 title: Keep one copy of the Workday filler code
 type: chore
-status: draft        # draft → ready (the spec PR sets this) → done (the build PR sets this) | parked
+status: ready        # draft → ready (the spec PR sets this) → done (the build PR sets this) | parked
 originator: owner
 created: 2026-12-03
 ---
