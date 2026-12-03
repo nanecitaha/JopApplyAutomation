@@ -4,7 +4,7 @@ Status: **history.** Designed and built 2026-11-16 (commits `d5c9454`, `4c99cbb`
 
 ## Goal
 
-The filler never waits for a person on a question. Every field ends up filled, and every application ends in one of two states:
+The filler never waits for a person on a question, unless the person turns on **Wait for me** (Workday in this Chrome only, owner 2026-12-03: a stop then waits for them to fix it, with a countdown; see README.md). Every field ends up filled, and every application ends in one of two states:
 - **submitted** (auto mode) or **ready** (manual mode), or
 - **parked** as ActionNeeded (`needs_human`), with the reason, screenshots and steps tried saved, while the queue moves on.
 
@@ -223,7 +223,7 @@ Not done in step 2: the Workday engine's own EEO path (a saved opt-out with no o
 
 ### Step 6: limits and timers, not live
 - **Server caps per application** (`store.application_ai_calls`: this job's AI calls since its latest application began): **60 answer calls** (`ai.ANSWER_CALLS_PER_APPLICATION`; past it, `answer_questions` uses the fixed defaults with no AI) and **40 field-agent actions** (`ai.AGENT_CALLS_PER_APPLICATION`; past it, `field_step` returns stop). The extension also counts the agent's 40 per application and 8 per field (step 5).
-- **Timers** (`filler/lib/limits.js`, used by `panel.js` `batchLoop`), **Auto mode only**: the job is parked (`needs_human`, with the reason) when nothing has moved for **90 seconds** or after **8 minutes** in all. "Moved": anything the panel says, each field the page filled and each agent action that changed it (`content.js` `progressed()` → a `progress` message), and our own server working (`alive()`: tailoring, answering). The general filler's tab is sent to `about:blank`, which ends that job's work; the Workday filler is stopped through its `stop` object.
+- **Timers** (`filler/lib/limits.js`, used by `panel.js` `batchLoop`), **Auto mode only**: the job is parked (`needs_human`, with the reason) when nothing has moved for **90 seconds** or after **8 minutes** in all. With **Wait for me** on, the minutes the person set are added to both (`limitsFor` in `filler/lib/limits.js`; owner, 2026-12-03). These clocks don't run on Workday jobs, so today that only matters once the in-tab filler gets Wait for me. "Moved": anything the panel says, each field the page filled and each agent action that changed it (`content.js` `progressed()` → a `progress` message), and our own server working (`alive()`: tailoring, answering). The general filler's tab is sent to `about:blank`, which ends that job's work; the Workday filler is stopped through its `stop` object.
 - **Never once Submit is pressed**: `autoSubmit` and the Workday filler's `beforeSubmit` (new `onSubmit` option in `filler/workday/run.js`) mark the job as submitting, and from then on no clock stops it; a clock that ran out just before refuses the Submit instead. Manual mode and the server's page-by-page filler (`filler: 'smart'`, which keeps its own limits) run no clock.
 - Tests: `test_server.ApplicationLimits` (3), `smart-filler/test/limits.test.js` (2). The panel's clock itself runs only in the extension.
 

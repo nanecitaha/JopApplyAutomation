@@ -52,6 +52,8 @@ hr { border: 0; border-top: 1px solid #e5e7eb; margin: 16px 0; }
 .switch input:focus-visible + span { outline: 2px solid #2563eb; outline-offset: -2px; }
 .inline { display: inline-flex; align-items: center; gap: 4px; margin: 0; }
 #batchCount { width: 58px; }
+#waitMinutes, #autoDelay { width: 58px; }
+#askCountdown { font-weight: 600; margin-top: 4px; }
 .s-ai b { color: #9333ea; }
 [hidden] { display: none !important; }
 

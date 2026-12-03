@@ -2060,7 +2060,7 @@ async function recoverNavigation(page, ctx, state) {
   return { state, reason: history.length ? 'the AI action did not advance the page' : '' };
 }
 
-async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, coverLetter = null, jobRegion = '', experience = null, repair = null, choose = null, agent = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
+async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resume = null, coverLetter = null, jobRegion = '', experience = null, repair = null, choose = null, agent = null, snapshot = null, onJobPage = null, trace = null, submit = false, signIn = null, beforeSubmit = null, waitForHuman = null, log = () => {}, auditEvent = null, maxPages = 15, dryRun = false }) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   let state = await settle(page, { url: '', step: { n: 0, name: '' }, fields: [], errors: '', passwords: [] }, 5000);
   unresolved.clear();
@@ -2088,18 +2088,43 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   const aiChoices = () => pages.flatMap((p) => p.fields.filter((f) => ['ai-choice', 'closest-match'].includes(f.source) && f.status === 'filled').map((f) => ({ page: p.step, question: f.question, saved: f.saved, chose: f.answer, ...(f.protected ? { protected: true } : {}) })));
   // missingFacts: a work-authorization or sponsorship option needed a fact that isn't saved; nothing was chosen.
   const missingFacts = () => pages.flatMap((p) => p.fields.filter((f) => f.missing?.length).map((f) => ({ page: p.step, question: f.question, facts: f.missing })));
-  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices(), missingFacts: missingFacts(), audit: ctx.audit.finish(status, reason, reportOf(ctx.blockers || [])) });
+  const result = (status, reason) => ({ status, reason, pages, url: page.url(), blockers: reportOf(ctx.blockers || []), ...recoveryReport(ctx, status), review: reviewOf(), aiChoices: aiChoices(), missingFacts: missingFacts(), waits, audit: ctx.audit.finish(status, reason, reportOf(ctx.blockers || [])) });
   let stuck = 0;
   let signIns = 0;
   let reloads = 0;
+  let turn = 0;
+  let limit = maxPages + 6;
+  // "Wait for me" (docs/no-stop-filler.md): where the run would end as needs_human, the person may fix the page in
+  // the window and let it go on. With no hook (the switch off, the server's own window) it ends as before.
+  // Returns the run's result, or null to go round the page loop again with the page read afresh.
+  const waits = [];
+  const halt = async (status, reason) => {
+    if (status !== 'needs_human' || !waitForHuman || page.isClosed()) return result(status, reason);
+    const wait = { reason, startedAt: new Date().toISOString() };
+    waits.push(wait);
+    ctx.audit.emit('wait.started', { reason });
+    const answer = await Promise.resolve().then(() => waitForHuman(reason)).catch(() => null);
+    wait.outcome = ['continued', 'skipped', 'timed_out', 'closed'].includes(answer?.outcome) ? answer.outcome : 'skipped';
+    wait.endedAt = new Date().toISOString();
+    ctx.audit.emit('wait.ended', { reason, outcome: wait.outcome });
+    if (wait.outcome !== 'continued' || page.isClosed()) return result('needs_human', answer?.note ? `${reason} ${answer.note}` : reason);
+    // The person fixed it: the retry counts start again, and so does the page budget.
+    log('Going on after your fix…');
+    stuck = 0; signIns = 0; reloads = 0;
+    ctx.entryClicks?.clear();
+    limit = turn + 1 + maxPages + 6;
+    state = await look(page);
+    return null;
+  };
 
-  for (let turn = 0; turn < maxPages + 6; turn++) {
-    if (state.captcha) return result('needs_human', 'A CAPTCHA is on the page.');
+  pages: for (; ; turn++) {
+    if (turn >= limit) { const out = await halt('needs_human', 'Too many pages.'); if (out) return out; }
+    if (state.captcha) { const out = await halt('needs_human', 'A CAPTCHA is on the page.'); if (out) return out; continue pages; }
     noteAiText(ctx, state);
     // The site's own error page asks for a refresh: do what it says, twice at most.
     if (OOPS.test(state.body)) {
       const code = (/error code:\s*(\S+)/i.exec(state.body) || [])[1] || '';
-      if (++reloads > 2) return result('needs_human', `The site keeps showing "Something went wrong" ${code}. Close other windows on this application and try again later.`);
+      if (++reloads > 2) { const out = await halt('needs_human', `The site keeps showing "Something went wrong" ${code}. Close other windows on this application and try again later.`); if (out) return out; continue pages; }
       log(`The site showed an error ${code}: reloading`);
       await sleep(2000);
       await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
@@ -2112,11 +2137,11 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     // A sign-in or sign-up page. Workday draws its Create Account page as step 1 of the step bar, so this comes
     // before the step check: password boxes mean the account step, never a form page.
     if (state.passwords.length) {
-      if (!signIn) return result('needs_human', 'The site wants you to sign in, and no account is set up for it.');
-      if (++signIns > 3) return result('needs_human', 'Still on the sign-in page after signing in.');
+      if (!signIn) { const out = await halt('needs_human', 'The site wants you to sign in, and no account is set up for it.'); if (out) return out; continue pages; }
+      if (++signIns > 3) { const out = await halt('needs_human', 'Still on the sign-in page after signing in.'); if (out) return out; continue pages; }
       log('Signing in…');
       const r = await signIn(page, state);
-      if (!r.ok && !r.resume) return result(r.status || 'needs_human', r.reason);
+      if (!r.ok && !r.resume) { const out = await halt(r.status || 'needs_human', r.reason); if (out) return out; continue pages; }
       state = await settle(page, state);
       continue;
     }
@@ -2126,7 +2151,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       const recovery = await recoverNavigation(page, ctx, state);
       state = recovery.state;
       if (recovery.progressed) continue;
-      return result('needs_human', `${state.step.name || 'Sign in'}: ${recovery.reason || 'could not open the email sign-in form'}.`);
+      { const out = await halt('needs_human', `${state.step.name || 'Sign in'}: ${recovery.reason || 'could not open the email sign-in form'}.`); if (out) return out; continue pages; }
     }
     // Not in the form yet: Apply or a guest path. A page header's own controls (a language picker, a search box) don't
     // make it a form: only a step bar, a required field, or other fields with no Apply button left to click do.
@@ -2179,7 +2204,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       // The same button clicked twice on the same page with nothing to show for it: a third click won't help.
       const clickKey = `${state.url}|${go.label}`;
       const clicks = (ctx.entryClicks ||= new Map()).get(clickKey) || 0;
-      if (clicks >= 2) return result('needs_human', `"${go.label}" was clicked twice and the application did not open. If the Chrome window was hidden or minimized, keep it on screen and try again.`);
+      if (clicks >= 2) { const out = await halt('needs_human', `"${go.label}" was clicked twice and the application did not open. If the Chrome window was hidden or minimized, keep it on screen and try again.`); if (out) return out; continue pages; }
       ctx.entryClicks.set(clickKey, clicks + 1);
       log(`Opening "${go.label}"`);
       await at(page, go.id).click();
@@ -2235,7 +2260,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
     if (entries.length) { filled.push(...entries); state = await look(page); }
     // Only a required job or school field, a wrong "I currently work here", or extra saved jobs stop the run;
     // an optional field that couldn't be filled is left in the report.
-    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, url: page.url(), fields: filled }); ctx.audit.recordPage(label, filled); return result('needs_human', 'Could not reconcile current experience; review work history.'); }
+    if (entries.some(f => f.status === 'failed' && (f.required || f.blocking)) && !(await recoverFields(page, state, ctx, filled)).resolved) { pages.push({ step: label, url: page.url(), fields: filled }); ctx.audit.recordPage(label, filled); { const out = await halt('needs_human', 'Could not reconcile current experience; review work history.'); if (out) return out; continue pages; } }
     // Fields can also arrive after filling starts (a late wave, or "If yes, explain"): go again while the page shows
     // empty fields that haven't been tried yet.
     const untried = (s) => s.fields.some((f) => !f.value && f.kind !== 'file' && !ctx.entryIds.has(`${s.step.n}:${f.id}`) && !ctx.tried.has(`${s.step.n}:${f.question}`));
@@ -2273,33 +2298,33 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       }
     }
     ctx.blockers = list;
-    if (!state) return result('needs_human', describe(label, list));
+    if (!state) { const out = await halt('needs_human', describe(label, list)); if (out) return out; continue pages; }
     // What still blocks stops the run before Next or Submit: the page could be sent with a wrong answer, a missing
     // resume, a field the site flags, or a field nobody checked.
     if (stopsNext(list).length) {
       await clearUnkept(page, list, ctx);
-      return result('needs_human', describe(label, list));
+      { const out = await halt('needs_human', describe(label, list)); if (out) return out; continue pages; }
     }
     // The last page (Review, or a one-page form with only Submit): stop here. Submitting is a separate decision,
     // and the only place the engine ever clicks Submit.
     // Dry run (tests and probes): fill the first form page, then stop before anything is sent.
     if (dryRun) return result('dry_run', `${label}: filled; stopped before Next (dry run).`);
     if (lastStep || (send && !next)) {
-      if (!send) return result('needs_human', `${label}: the last step has no Submit button.`);
+      if (!send) { const out = await halt('needs_human', `${label}: the last step has no Submit button.`); if (out) return out; continue pages; }
       if (!submit) return result('ready', 'Filled every page; stopped at Review without submitting.');
       // The same blocker list as every Next, read again right before Submit. Here everything on it stops, page errors
       // too; and the page's own error text and invalid fields, as before.
       ({ list, state } = await blockersOf(page));
       ctx.blockers = list;
-      if (list.length) return result('needs_human', `Review validation failed; application was not submitted. ${describe(label, list)}`);
+      if (list.length) { const out = await halt('needs_human', `Review validation failed; application was not submitted. ${describe(label, list)}`); if (out) return out; continue pages; }
       if (state.errors || state.fields.some(f => f.invalid || (f.required && !f.value)))
-        return result('needs_human', 'Review validation failed; application was not submitted.');
+        { const out = await halt('needs_human', 'Review validation failed; application was not submitted.'); if (out) return out; continue pages; }
       const currentSend = pick(state.buttons, SUBMIT, /pageFooterSubmitButton/);
-      if (!currentSend || !SUBMIT.test(currentSend.label)) return result('needs_human', 'No confirmed Submit action on the current page.');
+      if (!currentSend || !SUBMIT.test(currentSend.label)) { const out = await halt('needs_human', 'No confirmed Submit action on the current page.'); if (out) return out; continue pages; }
       // The app is told first (a batch marks the job as being sent, so a crash from here on never sends it twice).
       // If it can't be told, nothing is sent.
       if (beforeSubmit && !(await Promise.resolve().then(beforeSubmit).catch(() => false)))
-        return result('needs_human', 'Filled to Review, but the app could not record the submit, so it was not sent.');
+        { const out = await halt('needs_human', 'Filled to Review, but the app could not record the submit, so it was not sent.'); if (out) return out; continue pages; }
       log('Submitting…');
       await page.evaluate(() => { window.__sfAllowSubmit = true; });
       const clickedAt = Date.now();
@@ -2314,9 +2339,9 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       const recovery = await recoverNavigation(page, ctx, state);
       state = recovery.state;
       if (recovery.progressed) continue;
-      return result('needs_human', `${label}: no Next button found${recovery.reason ? '; ' + recovery.reason : ''}.`);
+      { const out = await halt('needs_human', `${label}: no Next button found${recovery.reason ? '; ' + recovery.reason : ''}.`); if (out) return out; continue pages; }
     }
-    if (SUBMIT.test(next.label)) return result('needs_human', `${label}: refusing to click "${next.label}" as Next.`);
+    if (SUBMIT.test(next.label)) { const out = await halt('needs_human', `${label}: refusing to click "${next.label}" as Next.`); if (out) return out; continue pages; }
     const before = state;
     log(`${label}: Next`);
     // Tracking and request parameters can change when a site rejects Next. Verify a route, step, or form change.
@@ -2324,7 +2349,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       routeOf(s.url) !== routeOf(before.url) || newForm(before, s);
     // Every Next, first try and each retry, goes through the same blocker check (guardedNext).
     const go = await guardedNext(page, next.id, label, ctx);
-    if (go.blocked) return result('needs_human', go.blocked);
+    if (go.blocked) { const out = await halt('needs_human', go.blocked); if (out) return out; continue pages; }
     if (go.list.length) log(`${label}: going on despite: ${pageErrors(go.list)}`);
     if (!go.clicked) { state = await look(page); continue; }
     state = await settle(page, before);
@@ -2339,7 +2364,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
         }
         // Retry Next directly: ordinary bank filling must not overwrite the repaired value.
         const again = await guardedNext(page, next.id, label, ctx);
-        if (again.blocked) return result('needs_human', again.blocked);
+        if (again.blocked) { const out = await halt('needs_human', again.blocked); if (out) return out; continue pages; }
         // Not clicked: the button is no longer Next (it may have become Submit). Read the page again and let the
         // loop decide what it is now; Submit only ever goes through the Review path above.
         if (!again.clicked) { state = await look(page); reread = true; break; }
@@ -2351,10 +2376,9 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
       // Next stalled: the stop says what the page shows, banner included.
       ({ list } = await blockersOf(page, state));
       ctx.blockers = list;
-      if (list.length) return result('needs_human', `${describe(label, list)}. Next did not move on.`);
-      if (state.errors) return result('needs_human', `${label}: recovery exhausted: ${state.errors}`);
-      if (++stuck > 2) return result('needs_human', `${label}: Next did not move on.`);
+      if (list.length) { const out = await halt('needs_human', `${describe(label, list)}. Next did not move on.`); if (out) return out; continue pages; }
+      if (state.errors) { const out = await halt('needs_human', `${label}: recovery exhausted: ${state.errors}`); if (out) return out; continue pages; }
+      if (++stuck > 2) { const out = await halt('needs_human', `${label}: Next did not move on.`); if (out) return out; continue pages; }
     } else stuck = 0;
   }
-  return result('needs_human', 'Too many pages.');
 }
