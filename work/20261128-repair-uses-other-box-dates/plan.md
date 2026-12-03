@@ -87,3 +87,4 @@ Revert the PR on GitHub.
 - 2026-12-03 Simplifier: no changes. evidence-check: all evidence holds up. Closed out; status done.
 - 2026-12-03 Review fixes: round 1. Owner waived live proof for this item ("Merge without live proof"); recorded in spec.md Flagged concerns; verification.md updated with the real live runs; intent status kept done to match PASS-with-waiver.
 - 2026-12-03 Owner switched to live proof ("yea I switch"): waiver text removed from spec.md; postings.json now Highmark + Summit Racing R007072 (Alkami, Green Dot removed: already applied).
+- 2026-12-03 Live run 2026-12-03T23-19-19-587Z (Highmark + Summit): ℹ tests 11 ℹ pass 5 ℹ fail 2 ℹ skipped 4. Live AC-1 and AC-4 pass on Summit; live AC-2 skipped; failures are Highmark sign-in (on hold). Follow-up PR, since #51 merged first.
