@@ -75,3 +75,5 @@ None.
 
 ## Progress
 - 2026-12-03 Plan committed
+- 2026-12-03 Fix committed (bfa78fa); smart-filler npm test 214/214, match-tests 105/105
+- 2026-12-03 Verify round 1: FAIL (INCOMPLETE: AC-1..AC-4 PASS; live Workday run blocked by Gmail token preflight)
