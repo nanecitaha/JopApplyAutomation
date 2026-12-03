@@ -1370,6 +1370,7 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
       refreshedCurrent = await currentBox();
     }
     const ok = await isSet(refreshedCurrent);
+    ctx.boxValues.set(`${ctx.step}|${label}|${current.question}`, item.current ? 'Yes' : 'No');
     done.push({ question: `${name}: ${current.question}`, answer: item.current ? 'Yes' : 'No', source: 'experience', status: ok ? 'filled' : 'failed', required: current.required, blocking: true });
     await sleep(700);
     fields = await find();
@@ -1382,6 +1383,8 @@ async function fillBox(page, ctx, item, label, parts, anchor) {
       ctx.entryIds.add(`${ctx.step}:${field.id}`); // ids start over on a new page: keyed by step
       if (part === 'to' && item.current) continue;
       const answer = item[part];
+      // What experience.json says for this box's field: the only saved answer an AI repair may adapt for it.
+      ctx.boxValues.set(`${ctx.step}|${label}|${field.question}`, answer ?? '');
       if (answer === undefined || answer === null || answer === '') {
         done.push({ question: `${name}: ${field.question}`, status: 'left', reason: 'Not in experience.json.', required: field.required });
         continue;
@@ -1657,9 +1660,14 @@ async function recoverFields(page, state, ctx, filled) {
     if (isPrivateId(field)) { skip(field, 'a private ID field is never sent to the AI'); continue; }
     if (!ACTION_FOR[field.kind]) { skip(field, `a ${field.kind} field is never repaired`); continue; }
     const evidence = await at(page, field.id).evaluate(fieldEvidence).catch(() => ({ error: '', constraints: {} }));
-    const previous = [...filled].reverse().find(x => x.question.endsWith(field.question) && x.answer);
-    const saved = bankAnswer(field, ctx.bank);
-    const original = field.kind === 'checkgroup' ? (saved && !saved.skip ? saved.answer : '') : saved?.answer || previous?.answer || '';
+    // A job or school box field is repaired only from its own experience.json value: a bank "From" or another box's
+    // date is true for one job and wrong for this box.
+    const inBox = ctx.experience && ctx.entryStep === `${state.step.n}:${state.step.name}` && field.entry && ENTRY_PARTS.some(([, re]) => re.test(field.question));
+    if (inBox && !String(ctx.boxValues.get(`${ctx.step}|${field.entry}|${field.question}`) ?? '').trim()) { skip(field, 'not in experience.json; only you can fill it'); continue; }
+    const previous = inBox ? null : [...filled].reverse().find(x => x.question.endsWith(field.question) && x.answer);
+    const saved = inBox ? null : bankAnswer(field, ctx.bank);
+    const original = inBox ? ctx.boxValues.get(`${ctx.step}|${field.entry}|${field.question}`)
+      : field.kind === 'checkgroup' ? (saved && !saved.skip ? saved.answer : '') : saved?.answer || previous?.answer || '';
     if (field.kind === 'checkgroup' && !String(original ?? '').trim()) {
       skip(field, 'no saved answer for this checkbox group');
       continue;
@@ -2059,7 +2067,7 @@ async function fillRun(page, { url, bank = {}, ai = null, jobCheck = null, resum
   repaired.clear();
   leftWhy.clear();
   skipped.clear();
-  const ctx = { bank, ai, log, resume, coverLetter, jobRegion, experience, repair, choose, agent, url, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), step: 0 };
+  const ctx = { bank, ai, log, resume, coverLetter, jobRegion, experience, repair, choose, agent, url, recovery: new Map(), pageLabel: '', repairs: new Map(), repairHistory: new Map(), repairCalls: 0, tried: new Set(), checked: new Set(), entryIds: new Set(), boxValues: new Map(), step: 0 };
   ctx.audit = runAudit((event) => auditEvent?.(event));
   const auditPage = () => ctx.pageLabel;
   ctx.repair = ctx.audit.wrap('repair', repair, auditPage);
