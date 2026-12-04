@@ -13,7 +13,11 @@ default):
 1. **No account yet**: Smart Filler runs the admin's account creator (`accounts/src/signup.js`, the same code, copied
    into `filler/workday/accounts/`) in the person's own tab: it fills the sign-up form with their email, a new random
    password that fits the site's rules, and their name and phone from the answer bank, ticks only real terms and privacy
-   boxes (never marketing), and sends the form. The password is saved on the server at once, encrypted.
+   boxes (never marketing, job alerts or text messages), and sends the form. A box labeled only "I understand" (or
+   "I have read", "Understood") under the site's terms, privacy or data-use notice counts as a privacy box. If the site
+   still answers "Please check the box to continue", it ticks that box and sends the form once more, but only if the
+   box is a terms, privacy or data-use box and accepting terms is on; otherwise the job stops as Needs you, naming the
+   box. The password is saved on the server at once, encrypted.
 2. **The site emails a code**: the panel asks for it ("Type the code Cotality emailed to you@…") and Smart Filler puts
    it in.
 3. **The site emails a link**: the panel says to open the verification link in that email. Smart Filler tries to sign in

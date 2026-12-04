@@ -124,3 +124,4 @@ None yet.
 - 2026-12-03 Owner approved the plan (risk high gate)
 - 2026-12-03 Failing tests written by test-writer (accounts acceptance file + live AC-10 file): pass 2, fail 7 locally
 - 2026-12-03 signup.js: "I understand" rule, wider notice reader, one retry after a "check the box" refusal (local AC-1..AC-7 pass)
+- 2026-12-03 Extension copy synced (diff empty); README.md and docs/site-accounts.md updated; accounts npm test: pass 38 fail 0
