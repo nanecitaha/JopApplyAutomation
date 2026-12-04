@@ -90,13 +90,13 @@ async function settle(page, before, ms = 8000) {
 
 // A sign-up box's own label and the text beside it, read inside the page. It climbs from the box until the text says
 // what it is about (a terms, privacy or data-use notice, or marketing): on Workday the notice is a paragraph beside the
-// box's own wrapper. At most 6 levels, never into a block over 1,500 characters. Also: does the site mark the box
+// box's own wrapper, or the form itself. At most 8 levels, never into a block over 1,500 characters. Also: does the site mark the box
 // invalid, or show its error (alert) next to it.
 function nearBox(el, [consent, not, alert]) {
   const lab = (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label');
   const about = [new RegExp(consent, 'i'), new RegExp(not, 'i')];
   let node = el.parentElement, text = '', error = false;
-  for (let i = 0; node && i < 6; i++, node = node.parentElement) {
+  for (let i = 0; node && i < 8; i++, node = node.parentElement) {
     const t = (node.innerText || '').trim();
     if (t.length > 1500) break;
     if (i < 4 && alert && alert.split(' | ').some((a) => a && t.includes(a))) error = true;
@@ -260,6 +260,8 @@ export async function createAccount(page, { url, email, password: given = null, 
     const before = state;
     await act(page, submit.id, (l) => l.click());
     state = await settle(page, state, 12000);
+    // If all that changed is the old error going away (its box is ticked now), wait for what the click itself does.
+    if (before.alerts && !state.alerts && state.url === before.url && state.inputs.map((i) => i.id).join() === before.inputs.map((i) => i.id).join()) state = await settle(page, state, 12000);
     // Say what the click did, not what was meant: a page that stays the same means the site never took the form.
     const changed = state.url !== before.url || state.alerts !== before.alerts || state.inputs.map((i) => i.id).join() !== before.inputs.map((i) => i.id).join();
     log(changed ? `Clicked "${submit.label}": the page changed` : `Clicked "${submit.label}", but the page did not change`);

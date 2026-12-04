@@ -117,7 +117,11 @@ Tests drive the public function that already exists; no new exports.
 Revert the PR on GitHub. Accounts already made stay saved and keep working; nothing in the database changes shape.
 
 ## Divergences
-None yet.
+- The notice reader climbs at most 8 levels, not 6: on the live Acxiom form the notice is in the form element, 7 levels
+  above the box (evidence/live-acxiom-form-2026-12-04.md). Found by the first live run.
+- Added one extra wait after a Create Account click when the only change was the old error disappearing (the box it
+  named is now ticked). The live run showed the site accepted the second click but the creator read the page too early
+  and reported "unconfirmed". Not in the plan's steps; one line in createAccount.
 
 ## Progress
 - 2026-12-03 Plan committed
@@ -126,3 +130,4 @@ None yet.
 - 2026-12-03 signup.js: "I understand" rule, wider notice reader, one retry after a "check the box" refusal (local AC-1..AC-7 pass)
 - 2026-12-03 Extension copy synced (diff empty); README.md and docs/site-accounts.md updated; accounts npm test: pass 38 fail 0
 - 2026-12-03 smart-filler npm test: pass 240 fail 4 (1 caused by the new locked live test's comment naming src/cli.js, asking owner; 1 pre-existing on main: postings.json has 4; 2 were a missing server/venv in the worktree, pass 5 fail 0 after linking it). Live run started.
+- 2026-12-04 Live run 1 (2026-12-04T01-18-34-042Z): retry ticked the box and Acxiom registered the account, but the first-pass rule missed the box (notice 7 levels up) and the result was read too early. Fixed both; reader checked on the live form; accounts npm test: pass 38 fail 0
