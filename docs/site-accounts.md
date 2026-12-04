@@ -14,7 +14,8 @@ default):
    into `filler/workday/accounts/`) in the person's own tab: it fills the sign-up form with their email, a new random
    password that fits the site's rules, and their name and phone from the answer bank, ticks only real terms and privacy
    boxes (never marketing, job alerts or text messages), and sends the form. A box labeled only "I understand" (or
-   "I have read", "Understood") under the site's terms, privacy or data-use notice counts as a privacy box. If the site
+   "I have read", "Understood") right under the site's terms, privacy or data-use notice counts as a privacy box; a
+   personal statement (age, a licence, work authorization) never does. If the site
    still answers "Please check the box to continue", it ticks that box and sends the form once more, but only if the
    box is a terms, privacy or data-use box and accepting terms is on; otherwise the job stops as Needs you, naming the
    box. The password is saved on the server at once, encrypted.

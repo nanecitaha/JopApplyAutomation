@@ -127,6 +127,11 @@ Revert the PR on GitHub. Accounts already made stay saved and keep working; noth
   (test_ac8) and `diff` instead.
 - Size: budget about +70/-15 in signup.js; actual +83/-24 (the 8-level reader and the extra wait are the difference).
   Whole branch: 9 files, +681/-50 (the two copies of signup.js, two test files, docs, and this work item's files).
+- Review round 1 (PR #57): the notice reader no longer climbs until it finds consent words; it takes the text closest
+  to the box (first wrapper with more than 25 characters besides the label and the site's error). A new PERSONAL word
+  list (certify, work authorization, sponsorship, licence, years of age, 18/21, convicted, veteran, citizen and the like)
+  blocks a tick on both passes. The retry accepts a box only by its own consent label, or a short "I understand"/"I accept"/
+  bare "Yes"/"OK" label with the notice right next to it. New non-locked test accounts/test/signup-notice-in-form.test.js.
 
 ## Progress
 - 2026-12-03 Plan committed
@@ -140,3 +145,5 @@ Revert the PR on GitHub. Accounts already made stay saved and keep working; noth
 - 2026-12-04 Owner-approved test change: removed the trailing comment naming src/cli.js from the live acceptance file (it broke the older 20261123 test_ac2)
 - 2026-12-04 Verify round 1: FAIL (INCOMPLETE: AC-1..AC-9 and AC-11 PASS; AC-10 UNVERIFIED because the Acxiom account now exists and the sign-up cannot be re-run live). smart-filler npm test: pass 243 fail 1 (test_ac3 postings count, fails on main too). Asking the owner.
 - 2026-12-04 Owner accepted AC-10 as unverified and asked for the PR. Simplifier: moved one helper. accounts npm test: pass 38 fail 0; evidence-check: 12 ok, 1 problem (AC-10 UNVERIFIED).
+- 2026-12-04 Review fixes: round 1 (3 Important findings from the PR #57 review; nits skipped as the owner chose). New test signup-notice-in-form.test.js failed 3 of 4 before the fix. accounts npm test: pass 42 fail 0. Reader re-checked read-only on the live Acxiom form: consent true, personal false.
+- 2026-12-04 Live run 3 (2026-12-04T04-31-52-629Z): Acxiom and Flexera filled to Review without submitting; pass 6 fail 2 skipped 5 (fails: Highmark sign-in, on hold; Summit stopped on tier 2 employment dates). AC-10 sign-up check skipped (Acxiom account already saved).

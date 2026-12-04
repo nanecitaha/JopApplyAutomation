@@ -38,3 +38,13 @@ Account: needs_human. Signup did not show a success result; account creation is 
 The sign-up record shows the site accepted the second click (`POST …/register` 303, then `…/jobapplications` 200), so the
 account was made. The creator read the page before Workday moved on: the old error disappearing counted as "the page
 changed". It now waits for what the click itself does when only the old error went away.
+
+## After the review fixes (PR #57 review, round 1), checked 2026-12-04 (read-only, nothing typed or sent)
+The reader now takes only the text closest to the box (the first wrapper with more than 25 characters besides the
+label and the site's error), and a personal statement in it blocks the tick. Run on the same live form:
+```
+{ "label": "I understand", "shortUnderstand": true, "consent": true, "notTerms": false, "personal": false,
+  "contextStart": "Email Address*\nPassword*\nVerify New Password*\n\nBy creating an account I understand that Acxiom will use my data for the purposes of application for employment.\n" }
+```
+So the real Acxiom box is still ticked on the first pass. Personal boxes and an "I understand" under a work-authorization
+certification on the same layout are covered by accounts/test/signup-notice-in-form.test.js.
