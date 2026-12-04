@@ -53,8 +53,10 @@ before the first `await`. The part up to creating `batch` goes inside `try { ...
 Revert the PR on GitHub.
 
 ## Divergences
-None.
+None. Size: panel.js +16/-8 (budget ~15), test 126 lines (budget ~100), within budget. Simplifier pass skipped: the code change is one 16-line guard.
 
 ## Progress
 - 2026-12-03 Plan committed
 - 2026-12-03 Failing test committed (55a9c92); fix applied in filler/panel/panel.js: AC tests 3 pass, 0 fail
+- 2026-12-03 Verify round 1: PASS (evidence-check: all evidence holds up)
+- 2026-12-03 Fix mode off; intent status done; closed out

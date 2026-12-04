@@ -2,7 +2,7 @@
 id: 20261203-double-batch-start
 title: Two quick clicks on "Start batch" run two batches at once, and one crashes with "Cannot set properties of null (setting 'resumeSource')"
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-12-03
 ---
