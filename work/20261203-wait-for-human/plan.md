@@ -146,3 +146,4 @@ Turn "Wait for me" off (the default): behaviour is as today. Or revert the PR on
 - 2026-12-03 Tests: smart-filler `npm test` ℹ tests 238 ℹ pass 238 ℹ fail 0; match-tests "All 105 checks passed."; syntax-check clean
 - 2026-12-03 Live run 1 (old postings, before PR #53): ℹ pass 3 ℹ fail 2 ℹ skipped 6, same as main's run an hour earlier (Alkami already applied; Highmark sign-in bug, on hold)
 - 2026-12-03 Merged origin/main (PR #53 new postings). Live run 2 (2026-12-03T23-54-34-700Z): ℹ tests 11 ℹ pass 3 ℹ fail 3 ℹ skipped 5. Flexera filled to Review (ready). Acxiom: account sign-up refused ("Please check the box to continue", account creator). Highmark: "Still on the sign-in form after signing in" (on-hold bug). Neither path touches this change.
+- 2026-12-03 Verify round 1: FAIL (INCOMPLETE: every AC passes; the live Workday run is not green for reasons outside this change; owner to decide)
