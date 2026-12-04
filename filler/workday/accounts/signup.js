@@ -21,6 +21,10 @@ const SHORT_ACCEPT = /^(i )?(accept|agree|acknowledge|consent)( to (the )?(above
 const SHORT_UNDERSTAND = /^(i )?(understand|understood|have read( and understand)?|confirm (that )?i have read)( (the|this) (above|notice|statement))?[.!]?$/i;
 const CONSENT_TEXT = /\b(terms|privacy|personal (data|information)|data protection|processing of my|notice|policy|use (of )?(my|your) (personal )?(data|information)|information we collect)\b|\bdata\b.{0,40}\bfor the purposes? of\b/i;
 const NOT_TERMS = /marketing|newsletter|promotional|text messages?|\bsms\b|job alerts?|news and updates|special offers/i;
+// A personal statement (age, licence, work authorization, record): never ticked as consent, whatever notice is near it.
+const PERSONAL = /certif(y|ied|ication)|authori[sz](ed|ation) to work|work authori[sz]ation|sponsor|licen[sc]e|years of age|\b(18|21)\b|convicted|felony|criminal|veteran|citizen|disabilit|clearance/i;
+// A box labeled only "Yes" or "OK": it means what the text beside it says.
+const BARE_YES = /^(yes|ok(ay)?)[.!]?$/i;
 // The site's error after Create Account when a box was left empty ("Please check the box to continue").
 const BOX_REQUIRED = /check (the |this )?box|tick (the |this )?box|you must (accept|agree)|please (accept|agree)|box is required|must be (checked|ticked)/i;
 const APPLY = /^apply( now| for (this )?job| to (this )?job)?$/i;
@@ -88,28 +92,32 @@ async function settle(page, before, ms = 8000) {
   return look(page);
 }
 
-// A sign-up box's own label and the text beside it, read inside the page. It climbs from the box until the text says
-// what it is about (a terms, privacy or data-use notice, or marketing): on Workday the notice is a paragraph beside the
-// box's own wrapper, or the form itself. At most 8 levels, never into a block over 1,500 characters. Also: does the site mark the box
-// invalid, or show its error (alert) next to it.
-function nearBox(el, [consent, not, alert]) {
+// A sign-up box's label and the text closest to it: the first wrapper, at most 8 levels up, with more than 25
+// characters besides the label and the site's own error (on Workday that can be the form itself).
+// Also whether the site marks the box invalid or shows its error (alert) next to it.
+function nearBox(el, alert) {
   const lab = (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label');
-  const about = [new RegExp(consent, 'i'), new RegExp(not, 'i')];
+  const label = (lab?.innerText || '').trim();
+  const alerts = alert ? alert.split(' | ').filter(Boolean) : [];
   let node = el.parentElement, text = '', error = false;
   for (let i = 0; node && i < 8; i++, node = node.parentElement) {
-    const t = (node.innerText || '').trim();
+    let t = (node.innerText || '').trim();
     if (t.length > 1500) break;
-    if (i < 4 && alert && alert.split(' | ').some((a) => a && t.includes(a))) error = true;
+    if (i < 4 && alerts.some((a) => t.includes(a))) error = true;
+    for (const a of alerts) t = t.split(a).join(' ').trim();
     text = t;
-    if (t.length > 25 && about.some((re) => re.test(t))) break;
+    if (t.length - label.length > 25) break;
   }
-  return { label: (lab?.innerText || '').trim().slice(0, 120), context: text.slice(0, 900), invalid: !!el.closest('[aria-invalid="true"]'), error };
+  return { label: label.slice(0, 120), context: text.slice(0, 900), invalid: !!el.closest('[aria-invalid="true"]'), error };
 }
 
 function readNear(page, id, alert = '') {
-  return page.locator(`[data-jaa="${id}"]`).evaluate(nearBox, [CONSENT_TEXT.source, NOT_TERMS.source, alert])
+  return page.locator(`[data-jaa="${id}"]`).evaluate(nearBox, alert)
     .catch(() => ({ label: '', context: '', invalid: false, error: false }));
 }
+
+// The text closest to the box is the site's terms, privacy or data-use notice, and no personal statement or marketing.
+const consentNotice = (near) => CONSENT_TEXT.test(near.context) && !NOT_TERMS.test(near.context) && !PERSONAL.test(near.context);
 
 // Ticks a sign-up box and says whether it stayed ticked.
 async function tick(page, id) {
@@ -142,7 +150,7 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms, 
       if (!box.required) { left(); continue; }
       return `The sign-up form requires the box "${(near.label || box.label).slice(0, 80)}", and marketing or text-message boxes are never ticked.`;
     }
-    const shortConsent = acceptTerms && (SHORT_ACCEPT.test(near.label) || SHORT_UNDERSTAND.test(near.label)) && CONSENT_TEXT.test(near.context) && !NOT_TERMS.test(near.context);
+    const shortConsent = acceptTerms && (SHORT_ACCEPT.test(near.label) || SHORT_UNDERSTAND.test(near.label)) && consentNotice(near);
     if (shortConsent) log(`Accepting the terms box "${near.label}": the text beside it is the site's terms and privacy notice.`);
     // The words a person reads: the label's own text, not the box's id or name (an id like "agree" says nothing).
     if (!TERMS.test(near.label || box.label) && !shortConsent) {
@@ -196,7 +204,10 @@ async function tickRequiredBox(page, state, acceptTerms) {
   if (!hit) return no('could not tell which box');
   if (!acceptTerms) return no('accepting terms is off in the settings');
   if (NOT_TERMS.test(hit.label || hit.box.label) || NOT_TERMS.test(hit.context)) return no('it is a marketing, job-alert or text-message box');
-  const consent = TERMS.test(hit.label) || SHORT_ACCEPT.test(hit.label) || SHORT_UNDERSTAND.test(hit.label) || CONSENT_TEXT.test(hit.context);
+  if (PERSONAL.test(hit.label || hit.box.label)) return no('it is a personal statement');
+  // Only the label, or a short label with the notice right next to it, can make it a consent box.
+  const short = SHORT_ACCEPT.test(hit.label) || SHORT_UNDERSTAND.test(hit.label) || BARE_YES.test(hit.label);
+  const consent = (TERMS.test(hit.label) && !PERSONAL.test(hit.context)) || (short && consentNotice(hit));
   if (!consent) return no('it is not a terms or privacy box');
   if (!(await tick(page, hit.box.id))) return no('the tick did not stick');
   return { label, problem: null };
