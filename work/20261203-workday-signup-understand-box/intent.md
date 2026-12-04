@@ -2,7 +2,7 @@
 id: 20261203-workday-signup-understand-box
 title: Workday account creator leaves Acxiom's "I understand" box unticked, so the sign-up is refused
 type: bugfix
-status: ready
+status: done
 originator: owner
 created: 2026-12-03
 ---

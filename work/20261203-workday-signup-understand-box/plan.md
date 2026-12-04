@@ -122,6 +122,11 @@ Revert the PR on GitHub. Accounts already made stay saved and keep working; noth
 - Added one extra wait after a Create Account click when the only change was the old error disappearing (the box it
   named is now ticked). The live run showed the site accepted the second click but the creator read the page too early
   and reported "unconfirmed". Not in the plan's steps; one line in createAccount.
+- One owner-approved test change (2026-12-04): a trailing comment naming src/cli.js removed from the new live test file.
+- The plan named smart-filler/test/extension-workday.test.js for AC-8; the copy is checked by the new acceptance test
+  (test_ac8) and `diff` instead.
+- Size: budget about +70/-15 in signup.js; actual +83/-24 (the 8-level reader and the extra wait are the difference).
+  Whole branch: 9 files, +681/-50 (the two copies of signup.js, two test files, docs, and this work item's files).
 
 ## Progress
 - 2026-12-03 Plan committed
@@ -134,3 +139,4 @@ Revert the PR on GitHub. Accounts already made stay saved and keep working; noth
 - 2026-12-04 Live run 2 (2026-12-04T01-27-19-224Z): Acxiom signed in with the new account and filled up to My Experience, stopped on a non-compete question (tier 2, owner's rule) - not this change. AC-10 sign-up check skipped (account already saved); no posting refused for an unticked box. Live: pass 6 fail 2 skipped 5 (fails: Highmark sign-in on hold; Acxiom/Summit/Highmark not at Review).
 - 2026-12-04 Owner-approved test change: removed the trailing comment naming src/cli.js from the live acceptance file (it broke the older 20261123 test_ac2)
 - 2026-12-04 Verify round 1: FAIL (INCOMPLETE: AC-1..AC-9 and AC-11 PASS; AC-10 UNVERIFIED because the Acxiom account now exists and the sign-up cannot be re-run live). smart-filler npm test: pass 243 fail 1 (test_ac3 postings count, fails on main too). Asking the owner.
+- 2026-12-04 Owner accepted AC-10 as unverified and asked for the PR. Simplifier: moved one helper. accounts npm test: pass 38 fail 0; evidence-check: 12 ok, 1 problem (AC-10 UNVERIFIED).
