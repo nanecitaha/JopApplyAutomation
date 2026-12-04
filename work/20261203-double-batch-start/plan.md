@@ -57,3 +57,4 @@ None.
 
 ## Progress
 - 2026-12-03 Plan committed
+- 2026-12-03 Failing test committed (55a9c92); fix applied in filler/panel/panel.js: AC tests 3 pass, 0 fail

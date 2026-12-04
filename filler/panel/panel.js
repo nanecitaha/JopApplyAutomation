@@ -905,6 +905,7 @@ async function applyWithSmartFiller(job) {
 
 // ---------- batches ----------
 let batch = null;
+let starting = false; // a start is talking to the server: a second click then must not start a second batch
 let manualChoice = null; // set by the Applied, Needs me later and Skip buttons
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const currentMode = () => document.querySelector('input[name="mode"]:checked').value;
@@ -920,14 +921,21 @@ function setBatchButtons(running) {
 }
 
 async function startBatch() {
-  if (batch || busy) return;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab) return;
-  try { await bg({ type: 'syncBank' }); }
-  catch (e) { batchMsg(`Server not reachable at ${settings.tailorUrl}. Is it running?`); return; }
-  const start = await jobApi('/batch/start', { count: Number($('batchCount').value), mode: currentMode() });
-  if (!start.ok) { batchMsg(start.message || 'Could not start.'); return; }
-  batch = { runId: start.runId, planned: start.planned, tabId: tab.id, stop: false, notice: start.notice };
+  if (batch || busy || starting) return;
+  starting = true;
+  $('batchStart').disabled = true;
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab) return;
+    try { await bg({ type: 'syncBank' }); }
+    catch (e) { batchMsg(`Server not reachable at ${settings.tailorUrl}. Is it running?`); return; }
+    const start = await jobApi('/batch/start', { count: Number($('batchCount').value), mode: currentMode() });
+    if (!start.ok) { batchMsg(start.message || 'Could not start.'); return; }
+    batch = { runId: start.runId, planned: start.planned, tabId: tab.id, stop: false, notice: start.notice };
+  } finally {
+    starting = false;
+    if (!batch) $('batchStart').disabled = false; // a failed start leaves the button working
+  }
   setBatchButtons(true);
   try {
     await batchLoop();
