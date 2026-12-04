@@ -180,6 +180,8 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms, 
   return null;
 }
 
+const boxRefusal = (label, why) => `The site requires the box "${label || 'a checkbox'}" before creating the account, and it was not ticked: ${why}.`;
+
 // The site refused the sign-up because a box must be ticked. Finds that box (the one the site marks invalid or shows
 // its error beside, or the only empty one) and ticks it if it is a terms, privacy or data-use box and accepting terms
 // is on. Returns { label, problem }: problem is null when the box is now ticked.
@@ -199,8 +201,6 @@ async function tickRequiredBox(page, state, acceptTerms) {
   if (!(await tick(page, hit.box.id))) return no('the tick did not stick');
   return { label, problem: null };
 }
-
-const boxRefusal = (label, why) => `The site requires the box "${label || 'a checkbox'}" before creating the account, and it was not ticked: ${why}.`;
 
 function pick(buttons, re, avoid) {
   return buttons.find((b) => re.test(b.label) && !(avoid && avoid.test(b.label)));
