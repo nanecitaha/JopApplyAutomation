@@ -15,7 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 
 const ACXIOM_SITE = 'acxiomllc.wd5.myworkdayjobs.com'; // the live posting this bug was found on (postings.json)
 const CHECK_THE_BOX = /please check the box|check the box to continue/i;
-const MADE_ACCOUNT = /No account on \S+ yet: creating one/;              // smart-filler/src/cli.js
+const MADE_ACCOUNT = /No account on \S+ yet: creating one/;
 const WAITS_FOR_EMAIL = /Open the verification link|Type the code \S+ emailed to|Nobody verified the account|Nobody typed the code|No verification email arrived in time|Waiting for the verification email|wants the account verified/;
 
 function liveRun() {
