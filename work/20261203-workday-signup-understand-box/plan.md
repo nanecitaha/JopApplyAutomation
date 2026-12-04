@@ -125,3 +125,4 @@ None yet.
 - 2026-12-03 Failing tests written by test-writer (accounts acceptance file + live AC-10 file): pass 2, fail 7 locally
 - 2026-12-03 signup.js: "I understand" rule, wider notice reader, one retry after a "check the box" refusal (local AC-1..AC-7 pass)
 - 2026-12-03 Extension copy synced (diff empty); README.md and docs/site-accounts.md updated; accounts npm test: pass 38 fail 0
+- 2026-12-03 smart-filler npm test: pass 240 fail 4 (1 caused by the new locked live test's comment naming src/cli.js, asking owner; 1 pre-existing on main: postings.json has 4; 2 were a missing server/venv in the worktree, pass 5 fail 0 after linking it). Live run started.
