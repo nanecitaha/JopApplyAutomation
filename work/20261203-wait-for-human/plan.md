@@ -134,6 +134,7 @@ Turn "Wait for me" off (the default): behaviour is as today. Or revert the PR on
 
 ## Divergences
 - **Owner-approved test change** (owner in chat, 2026-12-03: "Yes, finish it", after the Orchestrate session relayed "do what ever is needed"; this replaces the owner's earlier "No, stop here"). The locked file `smart-filler/test/acceptance-20261203-wait-for-human.test.js` had a fake Review page (a heading and a Submit button only) that the engine never recognises, even with the switch off (reproduced: "No application form and no Apply button on the page."). The test-writer added plain "Step 1 of 2" / "Step 2 of 2" lines to the fake pages (no Workday markup); no assertion changed. The engine was not changed for it.
+- Size: budget ~220 lines of code and docs; actual 172 added / 52 removed outside tests, the engine copy and work/ (`git diff --shortstat`: 12 files, 836+/78- in all, mostly the 430-line test and the engine copy).
 - The Run-screen pause box saves on this Chrome (`autoDelayHere`) and wins over the website's value; the website's own pause box (`finder/`, 1–600) is unchanged (owner approved the plan with this flagged).
 
 ## Progress
@@ -147,3 +148,4 @@ Turn "Wait for me" off (the default): behaviour is as today. Or revert the PR on
 - 2026-12-03 Live run 1 (old postings, before PR #53): ℹ pass 3 ℹ fail 2 ℹ skipped 6, same as main's run an hour earlier (Alkami already applied; Highmark sign-in bug, on hold)
 - 2026-12-03 Merged origin/main (PR #53 new postings). Live run 2 (2026-12-03T23-54-34-700Z): ℹ tests 11 ℹ pass 3 ℹ fail 3 ℹ skipped 5. Flexera filled to Review (ready). Acxiom: account sign-up refused ("Please check the box to continue", account creator). Highmark: "Still on the sign-in form after signing in" (on-hold bug). Neither path touches this change.
 - 2026-12-03 Verify round 1: FAIL (INCOMPLETE: every AC passes; the live Workday run is not green for reasons outside this change; owner to decide)
+- 2026-12-03 Simplifier: no changes. Closed out (status: done); PR opened

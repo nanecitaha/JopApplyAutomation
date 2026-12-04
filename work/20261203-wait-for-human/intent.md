@@ -2,7 +2,7 @@
 id: 20261203-wait-for-human
 title: Wait for human response (Workday Smart Filler)
 type: feature
-status: ready
+status: done
 originator: owner
 created: 2026-12-03
 ---
