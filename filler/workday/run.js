@@ -7,6 +7,7 @@ import { attachTab, createCdpPage } from './cdp-page.js';
 import { MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInAgain, signInWith } from './engine/engine.js';
 import { serverApi } from './engine/answers.js';
 import { createAccount } from './accounts/signup.js';
+import { waitHook } from './wait.js';
 
 export const WORKDAY = /\.(myworkdayjobs|myworkdaysite)\.com$/i;
 export const isWorkday = (url) => { try { return WORKDAY.test(new URL(url).hostname); } catch { return false; } };
@@ -42,9 +43,12 @@ const cleanName = (s) => String(s || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '')
 // onSubmit(): asked just before Submit; false means don't send (the panel's time limit ran out).
 // ask({ kind: 'code' | 'done' | 'password', text, confirmLabel?, signal? }): a question in the panel; resolves to { code } | { done: true } |
 // { password } | null (skipped, or no answer in time). Without it, job-site accounts aren't used.
+// waitMinutes: "Wait for me" (docs/no-stop-filler.md). Above 0, a stop that would end the job as needs_human asks the
+// person in the panel (ask kind 'wait') and waits up to that many minutes, fresh for each stop. focus(): brings the
+// tab and its window to the front.
 export async function fillWorkday({ tabId, transport = null, url, base, headers, bank = {}, getResume = null, getCoverLetter = null,
   fallbackResume = null, submit = false, applicationId = null, jobRegion = '', useAi = true, say = () => {}, stop = { stopped: false },
-  signInWait = SIGN_IN_WAIT_MS, ask = null, company = '', onSubmit = () => true }) {
+  signInWait = SIGN_IN_WAIT_MS, ask = null, company = '', onSubmit = () => true, waitMinutes = 0, focus = null }) {
   const api = async (path, body, { raw = false, timeout = 60000 } = {}) => {
     const res = await fetch(base + path, body === undefined
       ? { headers: await headers(), signal: AbortSignal.timeout(timeout) }
@@ -245,6 +249,8 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       }
       return byHand(`Smart Filler couldn't make the account (${r.reason || r.status}). Sign in or create it yourself in this tab; Smart Filler goes on once you're in.`);
     };
+    // "Wait for me": the person fixes the page in the window, then presses "I fixed it, continue" or "Skip now".
+    const waitForHuman = waitHook({ ask, waitMinutes, focus, stop, isClosed: () => page.isClosed(), say });
     const beforeSubmit = submit && Number.isInteger(applicationId) ? async () => {
       // Stopped, or out of time, just before Submit: not sent. Past this, the panel's clock never stops it (step 6).
       if (stop.stopped || onSubmit() === false) return false;
@@ -252,7 +258,7 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       return !!(r && r.ok === true);
     } : null;
 
-    const r = await fillApplication(page, { url, bank, resume, coverLetter, jobRegion, experience, onJobPage, signIn, submit: !!beforeSubmit, beforeSubmit,
+    const r = await fillApplication(page, { url, bank, resume, coverLetter, jobRegion, experience, onJobPage, signIn, submit: !!beforeSubmit, beforeSubmit, waitForHuman,
       trace: (label) => say(label),
       auditEvent: (e) => events.push({ at: new Date().toISOString(), ...e }),
       repair: ai ? (field) => ai.repair(field) : null,
@@ -267,7 +273,7 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
     r.aiUsage = ai ? ai.usage() : null;
 
     // The record of what was filled and asked, for the person (filler_fields, ai_calls).
-    const report = { url, status: r.status, reason: r.reason, pages: r.pages, blockers: r.blockers };
+    const report = { url, status: r.status, reason: r.reason, pages: r.pages, blockers: r.blockers, waits: r.waits || [] };
     const evidence = ['needs_human', 'failed'].includes(r.status) ? await stuckEvidence(page) : null;
     const rec = await api('/smart-fill/record', { report, events: events.filter((e) => RECORDED.has(e.type)), applicationId: Number.isInteger(applicationId) ? applicationId : null,
       ...(evidence ? { evidence } : {}) })

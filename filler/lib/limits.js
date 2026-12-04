@@ -16,5 +16,21 @@
     return null;
   }
 
-  g.JAFLimits = { LIMITS, newWatch, tripReason };
+  // "Wait for me" on (docs/no-stop-filler.md): the minutes the person set are added to both limits. 0, or not a
+  // number, gives the plain limits.
+  function limitsFor(waitMinutes) {
+    const m = Number(waitMinutes);
+    if (!Number.isFinite(m) || m <= 0) return LIMITS;
+    return { quietMs: LIMITS.quietMs + m * 60000, totalMs: LIMITS.totalMs + m * 60000 };
+  }
+
+  const clamp = (v, min, max, fallback) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  // The pause between Auto jobs, in seconds (5 to 60), and the "Wait for me" minutes (1 to 30).
+  const clampPause = (seconds) => clamp(seconds, 5, 60, 15);
+  const clampWaitMinutes = (minutes) => clamp(minutes, 1, 30, 5);
+
+  g.JAFLimits = { LIMITS, newWatch, tripReason, limitsFor, clampPause, clampWaitMinutes };
 })(globalThis);

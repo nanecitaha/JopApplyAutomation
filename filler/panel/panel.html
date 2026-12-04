@@ -35,6 +35,12 @@
         <button id="batchStart" class="primary">Start</button>
         <button id="batchStop" disabled>Stop</button>
       </div>
+      <div class="row">
+        <label class="inline check"><input id="waitForMe" type="checkbox"> Wait for me</label>
+        <label class="inline">Minutes <input id="waitMinutes" type="number" min="1" max="30" value="5"></label>
+        <label class="inline">Pause between Auto jobs (seconds) <input id="autoDelay" type="number" min="5" max="60"></label>
+      </div>
+      <div id="waitNote" class="muted" hidden>"Wait for me" works only when Workday fills in this Chrome (Settings, Workday applications).</div>
       <div id="batchMsg" class="muted">Manual: each job is filled, then you check it and click Submit.</div>
       <div id="batchManual" class="row" hidden>
         <button id="batchApplied" class="primary">Applied, next job</button>
@@ -53,9 +59,11 @@
     </div>
     <div id="crawlLine" class="muted" hidden></div>
     <div id="status" class="muted">Open a job application and press Fill.</div>
-    <!-- A question from the Workday filler: a code the site emailed, "Done" after opening a link, or a password to save. -->
+    <!-- A question from the Workday filler: a code the site emailed, "Done" after opening a link, a password to save,
+         or "Wait for me" (a stop the person can fix in the window, with a countdown). -->
     <div id="askBox" class="blocker warn" hidden>
       <div id="askText"></div>
+      <div id="askCountdown" hidden></div>
       <div class="row" style="margin:6px 0 0">
         <input id="askInput" autocomplete="off" hidden>
         <button id="askOk" class="primary">Done</button>
@@ -119,7 +127,6 @@
     <label>Fuzzy match threshold (0.5 = loose, 0.8 = strict) <input id="threshold" type="number" min="0.4" max="0.95" step="0.05"></label>
     <label class="check"><input id="autoRun" type="checkbox"> Fill automatically when the panel opens</label>
     <label class="check"><input id="useAi" type="checkbox"> Ask the AI about questions the answer bank can't answer</label>
-    <label>Pause between Auto jobs (seconds) <input id="autoDelay" type="number" min="1" max="600"></label>
     <label class="check"><input id="displayResumePath" type="checkbox"> Copy the tailored resume's file path to the clipboard (displayResumePath)</label>
     <div class="row"><button id="saveSettings" class="primary">Save settings</button><span id="settingsMsg" class="muted"></span></div>
     <hr>

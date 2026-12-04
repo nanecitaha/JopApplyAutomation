@@ -1,6 +1,6 @@
 const M = globalThis.JAFMatch;
 const $ = id => document.getElementById(id);
-const DEFAULTS = { resumeMode: 'tailor', tailorUrl: 'http://localhost:5070', accessKey: '', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: true, useAi: true, autoDelay: 15 };
+const DEFAULTS = { resumeMode: 'tailor', tailorUrl: 'http://localhost:5070', accessKey: '', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: true, useAi: true, autoDelay: 15, waitForMe: false, waitMinutes: 5 };
 
 let settings = { ...DEFAULTS };
 let tabId = null;
@@ -529,7 +529,7 @@ async function importBankFile(file) {
 // ---------- settings ----------
 // A download from the website (connection.json) says where the server is and carries the key; Settings don't show them.
 // Its other settings are kept on the website too, except the fixed resume file (a file on this computer).
-const WEBSITE_SETTINGS = ['resumeMode', 'tailorTimeout', 'threshold', 'autoRun', 'useAi', 'autoDelay', 'displayResumePath'];
+const WEBSITE_SETTINGS = ['resumeMode', 'tailorTimeout', 'threshold', 'autoRun', 'useAi', 'displayResumePath'];
 let connection = null;
 let idHeaders = {};
 async function loadSettings() {
@@ -554,8 +554,16 @@ async function loadSettings() {
       const { siteSettings } = await chrome.storage.local.get('siteSettings');
       Object.assign(settings, siteSettings || {});
     }
+    // The pause typed on the Run screen wins over the website's on this Chrome.
+    if (s && s.autoDelayHere) settings.autoDelay = s.autoDelay;
   }
-  for (const k of ['resumeMode', 'tailorUrl', 'accessKey', 'tailorTimeout', 'threshold', 'autoDelay']) $(k).value = settings[k];
+  for (const k of ['resumeMode', 'tailorUrl', 'accessKey', 'tailorTimeout', 'threshold']) $(k).value = settings[k];
+  // The Run screen: "Wait for me", its minutes, and the pause between Auto jobs (5 to 60 seconds; an older 1 shows as 5).
+  settings.autoDelay = JAFLimits.clampPause(settings.autoDelay);
+  settings.waitMinutes = JAFLimits.clampWaitMinutes(settings.waitMinutes);
+  $('autoDelay').value = settings.autoDelay;
+  $('waitForMe').checked = !!settings.waitForMe;
+  $('waitMinutes').value = settings.waitMinutes;
   for (const k of WEBSITE_SETTINGS) $(k).closest('label').hidden = !!connection;
   $('websiteSettings').hidden = !connection;
   $('connectionFields').hidden = !!connection;
@@ -565,6 +573,7 @@ async function loadSettings() {
     $('connectedAs').textContent = `Linked to ${connection.site || connection.server}${signedIn && signedIn.name ? ` as ${signedIn.name}` : ''}.`;
   }
   $('workdayWhere').value = workdayWhere();
+  $('waitNote').hidden = workdayWhere() !== 'server';
   $('useAi').checked = !!settings.useAi;
   $('autoRun').checked = !!settings.autoRun;
   $('displayResumePath').checked = !!settings.displayResumePath;
@@ -578,7 +587,7 @@ async function saveSettings() {
     tailorTimeout: Math.max(10, Number($('tailorTimeout').value) || 180),
     threshold: Math.min(0.95, Math.max(0.4, Number($('threshold').value) || 0.6)), autoRun: $('autoRun').checked,
     displayResumePath: $('displayResumePath').checked, useAi: $('useAi').checked,
-    autoDelay: Math.max(1, Number($('autoDelay').value) || 15), workdayWhere: $('workdayWhere').value === 'server' ? 'server' : 'chrome' };
+    autoDelay: settings.autoDelay, autoDelayHere: settings.autoDelayHere, waitForMe: settings.waitForMe, waitMinutes: settings.waitMinutes, workdayWhere: $('workdayWhere').value === 'server' ? 'server' : 'chrome' };
   const f = $('fixedFile').files[0];
   const toSet = { settings };
   if (f) toSet.fixedResume = await blobToFile(f, f.name);
@@ -586,6 +595,19 @@ async function saveSettings() {
   $('settingsMsg').textContent = 'Saved.';
   setTimeout(() => { $('settingsMsg').textContent = ''; }, 2000);
   loadSettings();
+}
+
+// The Run screen's boxes are saved as soon as they change. pause: the pause box was the one changed.
+async function saveRunPrefs(pause) {
+  settings.autoDelay = JAFLimits.clampPause($('autoDelay').value);
+  settings.waitForMe = $('waitForMe').checked;
+  settings.waitMinutes = JAFLimits.clampWaitMinutes($('waitMinutes').value);
+  if (pause) settings.autoDelayHere = true;
+  $('autoDelay').value = settings.autoDelay;
+  $('waitMinutes').value = settings.waitMinutes;
+  const { settings: saved } = await chrome.storage.local.get('settings');
+  await chrome.storage.local.set({ settings: { ...(saved || {}), autoDelay: settings.autoDelay, waitForMe: settings.waitForMe,
+    waitMinutes: settings.waitMinutes, ...(settings.autoDelayHere ? { autoDelayHere: true } : {}) } });
 }
 
 // ---------- jobs from the database ----------
@@ -717,18 +739,23 @@ async function waitForSubmit(tabId) {
 }
 
 // A question from the Workday filler (job-site accounts, docs/site-accounts.md): kind 'code' (a code the site emailed),
-// 'done' (they opened the link the site emailed) or 'password' (save the one they use there, optional). Resolves to
-// { code } | { done: true } | { password } | null (Skip, a newer question, or 10 minutes without an answer).
+// 'done' (they opened the link the site emailed), 'password' (save the one they use there, optional) or 'wait' ("Wait
+// for me": a stop they can fix in the window, shown with a countdown to its deadline). Resolves to { code } |
+// { done: true } | { password } | null (Skip, a newer question, or no answer in time: 10 minutes, or a wait's deadline).
 // What is typed goes only to the filler, never into the page's history or the panel's own storage.
 let askOpen = null;
-function askInPanel({ kind, text, signal, confirmLabel }) {
+function askInPanel({ kind, text, signal, confirmLabel, deadline }) {
   if (askOpen) askOpen(null);
   return new Promise(resolve => {
-    const box = $('askBox'), input = $('askInput');
+    const box = $('askBox'), input = $('askInput'), countdown = $('askCountdown');
+    const wait = kind === 'wait';
+    let tick = null;
     const done = value => {
       if (askOpen !== finish) return;
       askOpen = null;
       clearTimeout(timer);
+      clearInterval(tick);
+      countdown.hidden = true;
       signal?.removeEventListener('abort', cancel);
       box.hidden = true;
       input.value = '';
@@ -737,22 +764,32 @@ function askInPanel({ kind, text, signal, confirmLabel }) {
     const finish = done;
     const cancel = () => done(null);
     askOpen = finish;
-    const timer = setTimeout(() => done(null), 10 * 60 * 1000);
+    const timer = setTimeout(() => done(null), wait ? Math.max(0, deadline - Date.now()) : 10 * 60 * 1000);
     signal?.addEventListener('abort', cancel, { once: true });
-    $('askText').textContent = text;
-    input.hidden = kind === 'done';
+    $('askText').textContent = wait ? `Needs you: ${text} Fix it in the job's window, then continue.` : text;
+    countdown.hidden = !wait;
+    if (wait) {
+      const show = () => {
+        const sec = Math.ceil(Math.max(0, deadline - Date.now()) / 1000);
+        countdown.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')} left`;
+      };
+      show();
+      tick = setInterval(show, 1000);
+    }
+    input.hidden = kind === 'done' || wait;
     input.type = kind === 'password' ? 'password' : 'text';
     input.placeholder = kind === 'code' ? 'Code from the email' : kind === 'password' ? 'Your password on this site' : '';
-    $('askOk').textContent = confirmLabel ?? (kind === 'done' ? 'Done' : kind === 'password' ? 'Save it' : 'Use this code');
+    $('askOk').textContent = confirmLabel ?? (wait ? 'I fixed it, continue' : kind === 'done' ? 'Done' : kind === 'password' ? 'Save it' : 'Use this code');
+    $('askSkip').textContent = wait ? 'Skip now' : 'Skip';
     $('askOk').onclick = () => {
       const value = input.value.trim();
-      if (kind === 'done') return done({ done: true });
+      if (kind === 'done' || wait) return done({ done: true });
       if (!value) return;
       done(kind === 'code' ? { code: value } : { password: input.value });
     };
     $('askSkip').onclick = () => done(null);
     box.hidden = false;
-    if (kind !== 'done') input.focus();
+    if (!input.hidden) input.focus();
   });
 }
 
@@ -794,6 +831,8 @@ async function applyWorkdayHere(job) {
         getCoverLetter: coverLetterFile, fallbackResume: settings.resumeMode === 'off' ? null : fixedResume || null,
         submit: !!(batch && currentMode() === 'auto' && job.applicationId), applicationId: Number.isInteger(job.applicationId) ? job.applicationId : null,
         jobRegion: job.region === 'us' ? 'us' : '', useAi: !!settings.useAi, say, stop, ask: askInPanel, company: job.company || '',
+        waitMinutes: settings.waitForMe ? JAFLimits.clampWaitMinutes(settings.waitMinutes) : 0,
+        focus: async () => { const tab = await chrome.tabs.update(tabId, { active: true }); if (tab) await chrome.windows.update(tab.windowId, { focused: true }); },
         onSubmit: () => { if (jobWatch && jobWatch.reason) return false; if (jobWatch) jobWatch.submitting = true; return true; } });
     } catch (e) {
       return { outcome: 'needs_human', reason: `Smart Filler couldn't fill this tab: ${e.message}` };
@@ -921,7 +960,8 @@ async function batchLoop() {
     // The page-by-page filler on the server (job.filler 'smart') keeps its own limits: it can't be stopped mid-Submit from here.
     jobWatch = currentMode() === 'auto' && job.filler !== 'smart' ? JAFLimits.newWatch() : null;
     const ticker = jobWatch && setInterval(() => {
-      const why = JAFLimits.tripReason(jobWatch);
+      // "Wait for me" on: the minutes set are added to both limits.
+      const why = JAFLimits.tripReason(jobWatch, Date.now(), JAFLimits.limitsFor(settings.waitForMe ? settings.waitMinutes : 0));
       if (!why) return;
       jobWatch.reason = why;
       jobWatch.stop.stopped = true;
@@ -961,8 +1001,9 @@ async function batchLoop() {
       await sleep(4000); // long enough to read before the next job opens in this tab
     }
     if (outcome.submitted && currentMode() === 'auto') {
-      status(`Waiting ${settings.autoDelay}s before the next job…`);
-      await sleep(settings.autoDelay * 1000);
+      const pause = JAFLimits.clampPause(settings.autoDelay);
+      status(`Waiting ${pause}s before the next job…`);
+      await sleep(pause * 1000);
     }
   }
 }
@@ -1116,6 +1157,9 @@ document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () =>
 }));
 $('runBtn').addEventListener('click', run);
 $('batchStart').addEventListener('click', startBatch);
+$('waitForMe').addEventListener('change', () => saveRunPrefs(false));
+$('waitMinutes').addEventListener('change', () => saveRunPrefs(false));
+$('autoDelay').addEventListener('change', () => saveRunPrefs(true));
 $('batchStop').addEventListener('click', () => { if (batch) { batch.stop = true; batchMsg('Stopping after this step…'); } });
 $('batchApplied').addEventListener('click', () => { manualChoice = { outcome: 'applied', reason: 'Marked applied by you.' }; });
 $('batchNeeds').addEventListener('click', () => { manualChoice = { outcome: 'needs_human', reason: 'You set this aside.' }; });
