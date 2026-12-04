@@ -7,6 +7,7 @@ import { attachTab, createCdpPage } from './cdp-page.js';
 import { MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInAgain, signInWith } from './engine/engine.js';
 import { serverApi } from './engine/answers.js';
 import { createAccount } from './accounts/signup.js';
+import { waitHook } from './wait.js';
 
 export const WORKDAY = /\.(myworkdayjobs|myworkdaysite)\.com$/i;
 export const isWorkday = (url) => { try { return WORKDAY.test(new URL(url).hostname); } catch { return false; } };
@@ -249,27 +250,7 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
       return byHand(`Smart Filler couldn't make the account (${r.reason || r.status}). Sign in or create it yourself in this tab; Smart Filler goes on once you're in.`);
     };
     // "Wait for me": the person fixes the page in the window, then presses "I fixed it, continue" or "Skip now".
-    const waitForHuman = ask && waitMinutes > 0 ? async (reason) => {
-      const deadline = Date.now() + waitMinutes * 60000;
-      await Promise.resolve().then(() => focus?.()).catch(() => {});
-      say(`Waiting for you (${waitMinutes} min): ${reason}`);
-      let answer;
-      const prompt = new AbortController();
-      ask({ kind: 'wait', text: reason, deadline, signal: prompt.signal }).then((a) => { answer = a; }, () => { answer = null; });
-      try {
-        while (answer === undefined) {
-          if (stop.stopped || page.isClosed()) return { outcome: 'closed' };
-          if (Date.now() >= deadline) break;
-          await sleep(500);
-        }
-      } finally {
-        prompt.abort();
-      }
-      if (answer?.done) { say('Going on…'); return { outcome: 'continued' }; }
-      if (answer === null && Date.now() < deadline - 1000) { say('Skipped: this job is left for you.'); return { outcome: 'skipped' }; }
-      say(`Nobody answered in ${waitMinutes} minutes: this job is left for you.`);
-      return { outcome: 'timed_out', note: `(nobody answered in ${waitMinutes} minutes)` };
-    } : null;
+    const waitForHuman = waitHook({ ask, waitMinutes, focus, stop, isClosed: () => page.isClosed(), say });
     const beforeSubmit = submit && Number.isInteger(applicationId) ? async () => {
       // Stopped, or out of time, just before Submit: not sent. Past this, the panel's clock never stops it (step 6).
       if (stop.stopped || onSubmit() === false) return false;
