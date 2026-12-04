@@ -121,3 +121,5 @@ None yet.
 
 ## Progress
 - 2026-12-03 Plan committed
+- 2026-12-03 Owner approved the plan (risk high gate)
+- 2026-12-03 Failing tests written by test-writer (accounts acceptance file + live AC-10 file): pass 2, fail 7 locally
