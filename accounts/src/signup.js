@@ -17,8 +17,16 @@ const CHECK_EMAIL = /verify your (email|account)|confirm your (email|account)|ch
 const TERMS = /agree|terms|privacy|consent|policy/i;
 // A box labeled only "I accept" / "I acknowledge", with the agreement written beside it (Evolent, Copeland on Workday).
 const SHORT_ACCEPT = /^(i )?(accept|agree|acknowledge|consent)( to (the )?(above|this|terms))?[.!]?$/i;
-const CONSENT_TEXT = /\b(terms|privacy|personal (data|information)|data protection|processing of my|notice|policy)\b/i;
+// A box labeled only "I understand" / "I have read", under the site's privacy or data-use notice (Acxiom on Workday).
+const SHORT_UNDERSTAND = /^(i )?(understand|understood|have read( and understand)?|confirm (that )?i have read)( (the|this) (above|notice|statement))?[.!]?$/i;
+const CONSENT_TEXT = /\b(terms|privacy|personal (data|information)|data protection|processing of my|notice|policy|use (of )?(my|your) (personal )?(data|information)|information we collect)\b|\bdata\b.{0,40}\bfor the purposes? of\b/i;
 const NOT_TERMS = /marketing|newsletter|promotional|text messages?|\bsms\b|job alerts?|news and updates|special offers/i;
+// A personal statement (age, licence, work authorization, record): never ticked as consent, whatever notice is near it.
+const PERSONAL = /certif(y|ied|ication)|authori[sz](ed|ation) to work|work authori[sz]ation|sponsor|licen[sc]e|years of age|\b(18|21)\b|convicted|felony|criminal|veteran|citizen|disabilit|clearance/i;
+// A box labeled only "Yes" or "OK": it means what the text beside it says.
+const BARE_YES = /^(yes|ok(ay)?)[.!]?$/i;
+// The site's error after Create Account when a box was left empty ("Please check the box to continue").
+const BOX_REQUIRED = /check (the |this )?box|tick (the |this )?box|you must (accept|agree)|please (accept|agree)|box is required|must be (checked|ticked)/i;
 const APPLY = /^apply( now| for (this )?job| to (this )?job)?$/i;
 const GUEST = /^(apply manually|continue as (a )?guest|apply as (a )?guest|apply without (an )?account|guest apply)\b/i;
 const CLOSED = /no longer (available|accepting|open)|position has been filled|job (posting )?(has been |is )?(closed|filled|removed|expired)|page you are looking for (doesn.t|does not) exist|job (was )?not found|posting (has )?expired/i;
@@ -84,6 +92,44 @@ async function settle(page, before, ms = 8000) {
   return look(page);
 }
 
+// A sign-up box's label and the text closest to it: the first wrapper, at most 8 levels up, with more than 25
+// characters besides the label and the site's own error (on Workday that can be the form itself).
+// Also whether the site marks the box invalid or shows its error (alert) next to it.
+function nearBox(el, alert) {
+  const lab = (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label');
+  const label = (lab?.innerText || '').trim();
+  const alerts = alert ? alert.split(' | ').filter(Boolean) : [];
+  let node = el.parentElement, text = '', error = false;
+  for (let i = 0; node && i < 8; i++, node = node.parentElement) {
+    let t = (node.innerText || '').trim();
+    if (t.length > 1500) break;
+    if (i < 4 && alerts.some((a) => t.includes(a))) error = true;
+    for (const a of alerts) t = t.split(a).join(' ').trim();
+    text = t;
+    if (t.length - label.length > 25) break;
+  }
+  return { label: label.slice(0, 120), context: text.slice(0, 900), invalid: !!el.closest('[aria-invalid="true"]'), error };
+}
+
+function readNear(page, id, alert = '') {
+  return page.locator(`[data-jaa="${id}"]`).evaluate(nearBox, alert)
+    .catch(() => ({ label: '', context: '', invalid: false, error: false }));
+}
+
+// The text closest to the box is the site's terms, privacy or data-use notice, and no personal statement or marketing.
+const consentNotice = (near) => CONSENT_TEXT.test(near.context) && !NOT_TERMS.test(near.context) && !PERSONAL.test(near.context);
+
+// Ticks a sign-up box and says whether it stayed ticked.
+async function tick(page, id) {
+  // Workday hides the real box under a drawn one: if checking it didn't stick, click its label instead.
+  await act(page, id, async (l) => {
+    await l.check({ force: true }).catch(() => {});
+    if (!(await l.isChecked().catch(() => false))) await l.evaluate((e) => { const lb = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (lb || e).click(); });
+  });
+  await sleep(400); // a redraw can untick it
+  return page.locator(`[data-jaa="${id}"]`).isChecked().catch(() => false);
+}
+
 // Fills the sign-up form on the page. Returns null when filled, or the reason it can't be.
 async function fillSignup(page, state, { email, password, profile, acceptTerms, repair, log = () => {} }) {
   const passwords = state.inputs.filter((i) => i.type === 'password');
@@ -97,28 +143,21 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms, 
     if (key && profile[key]) await act(page, i.id, (l) => l.fill(profile[key]));
   }
   for (const box of state.inputs.filter((i) => i.type === 'checkbox' && !i.value)) {
-    const near = await page.locator(`[data-jaa="${box.id}"]`).evaluate((el) => {
-      const lab = (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label');
-      let node = el.parentElement, text = '';
-      for (let i = 0; node && i < 4; i++, node = node.parentElement) {
-        text = (node.innerText || '').trim();
-        if (text.length > 25) break;
-      }
-      return { label: (lab?.innerText || '').trim().slice(0, 120), context: text.slice(0, 900) };
-    }).catch(() => ({ label: '', context: '' }));
+    const near = await readNear(page, box.id);
+    const left = () => log(`Left the box "${(near.label || box.label).slice(0, 80)}" unticked.`);
     // A box whose own label opts in to marketing, newsletters or text messages is never ticked, even one that says "I agree".
     if (NOT_TERMS.test(near.label || box.label)) {
-      if (!box.required) continue;
+      if (!box.required) { left(); continue; }
       return `The sign-up form requires the box "${(near.label || box.label).slice(0, 80)}", and marketing or text-message boxes are never ticked.`;
     }
-    const shortConsent = acceptTerms && SHORT_ACCEPT.test(near.label) && CONSENT_TEXT.test(near.context) && !NOT_TERMS.test(near.context);
+    const shortConsent = acceptTerms && (SHORT_ACCEPT.test(near.label) || SHORT_UNDERSTAND.test(near.label)) && consentNotice(near);
     if (shortConsent) log(`Accepting the terms box "${near.label}": the text beside it is the site's terms and privacy notice.`);
     // The words a person reads: the label's own text, not the box's id or name (an id like "agree" says nothing).
     if (!TERMS.test(near.label || box.label) && !shortConsent) {
       // A short label such as "I accept" may have its explanation beside it.
       // Ask the same recovery service about only this checkbox's local text.
       if (!repair || !acceptTerms) {
-        if (!box.required) continue;
+        if (!box.required) { left(); continue; }
         return 'Unrecognized required checkbox; cannot assume it is consent.';
       }
       const context = await page.locator(`[data-jaa="${box.id}"]`).evaluate(el => {
@@ -135,25 +174,43 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms, 
         error: 'Unchecked checkbox prevents account creation.', constraints: { context }, options: ['Yes', 'No'], history: [] }); }
       catch { return 'AI could not classify the account checkbox.'; }
       if (decision?.action !== 'set' || !/^(yes|true)$/i.test(decision.value)) {
-        if (!box.required) continue;
+        if (!box.required) { left(); continue; }
         return 'AI could not identify required checkbox as authorized consent.';
       }
     }
     if (!acceptTerms) return `The site asks you to accept its terms ("${box.label.slice(0, 80)}"). Accepting is off in the settings.`;
-    // Workday hides the real box under a drawn one: if checking it didn't stick, click its label instead.
-    await act(page, box.id, async (l) => {
-      await l.check({ force: true }).catch(() => {});
-      if (!(await l.isChecked().catch(() => false))) await l.evaluate((e) => { const lb = e.id && document.querySelector(`label[for="${CSS.escape(e.id)}"]`); (lb || e).click(); });
-    });
     // Create Account is only clicked with the box really ticked: a refused sign-up costs the job.
-    await sleep(400); // a redraw can untick it
-    const ticked = await page.locator(`[data-jaa="${box.id}"]`).isChecked().catch(() => false);
-    if (!ticked) return `Could not tick the box "${(near.label || box.label).slice(0, 80)}" on the sign-up form.`;
+    if (!(await tick(page, box.id))) return `Could not tick the box "${(near.label || box.label).slice(0, 80)}" on the sign-up form.`;
   }
   const after = await look(page);
   const blank = after.inputs.filter((i) => i.required && !i.value && i.type !== 'checkbox');
   if (blank.length) return `The sign-up form asks for more than email and password: ${blank.map((b) => b.label.slice(0, 40)).join('; ')}`;
   return null;
+}
+
+const boxRefusal = (label, why) => `The site requires the box "${label || 'a checkbox'}" before creating the account, and it was not ticked: ${why}.`;
+
+// The site refused the sign-up because a box must be ticked. Finds that box (the one the site marks invalid or shows
+// its error beside, or the only empty one) and ticks it if it is a terms, privacy or data-use box and accepting terms
+// is on. Returns { label, problem }: problem is null when the box is now ticked.
+async function tickRequiredBox(page, state, acceptTerms) {
+  const open = state.inputs.filter((i) => i.type === 'checkbox' && !i.value);
+  const boxes = [];
+  for (const box of open) boxes.push({ box, ...(await readNear(page, box.id, state.alerts)) });
+  const pointed = boxes.filter((b) => b.invalid || b.error);
+  const hit = pointed.length === 1 ? pointed[0] : boxes.length === 1 ? boxes[0] : null;
+  const label = hit ? (hit.label || hit.box.label).slice(0, 80) : '';
+  const no = (why) => ({ label, problem: boxRefusal(label, why) });
+  if (!hit) return no('could not tell which box');
+  if (!acceptTerms) return no('accepting terms is off in the settings');
+  if (NOT_TERMS.test(hit.label || hit.box.label) || NOT_TERMS.test(hit.context)) return no('it is a marketing, job-alert or text-message box');
+  if (PERSONAL.test(hit.label || hit.box.label)) return no('it is a personal statement');
+  // Only the label, or a short label with the notice right next to it, can make it a consent box.
+  const short = SHORT_ACCEPT.test(hit.label) || SHORT_UNDERSTAND.test(hit.label) || BARE_YES.test(hit.label);
+  const consent = (TERMS.test(hit.label) && !PERSONAL.test(hit.context)) || (short && consentNotice(hit));
+  if (!consent) return no('it is not a terms or privacy box');
+  if (!(await tick(page, hit.box.id))) return no('the tick did not stick');
+  return { label, problem: null };
 }
 
 function pick(buttons, re, avoid) {
@@ -200,6 +257,8 @@ export async function createAccount(page, { url, email, password: given = null, 
   // recordDir: save what the site showed and answered around the Create Account click (see diagnose.js).
   // The recorder writes files, so it is loaded only when asked for (never in Smart Filler's copy of this file).
   const rec = recordDir ? (await import('./diagnose.js')).signupRecorder(page, { dir: recordDir, password: () => password }) : null;
+  let retriedBox = null; // the box ticked after a "check the box" refusal: once per sign-up
+  let boxStop = null;    // why the sign-up stopped over a box the site requires
   for (let attempt = 1; ; attempt++) {
     const problem = await fillSignup(page, state, { email, password, profile, acceptTerms, repair, log });
     if (problem) rec?.save();
@@ -212,11 +271,22 @@ export async function createAccount(page, { url, email, password: given = null, 
     const before = state;
     await act(page, submit.id, (l) => l.click());
     state = await settle(page, state, 12000);
+    // If all that changed is the old error going away (its box is ticked now), wait for what the click itself does.
+    if (before.alerts && !state.alerts && state.url === before.url && state.inputs.map((i) => i.id).join() === before.inputs.map((i) => i.id).join()) state = await settle(page, state, 12000);
     // Say what the click did, not what was meant: a page that stays the same means the site never took the form.
     const changed = state.url !== before.url || state.alerts !== before.alerts || state.inputs.map((i) => i.id).join() !== before.inputs.map((i) => i.id).join();
     log(changed ? `Clicked "${submit.label}": the page changed` : `Clicked "${submit.label}", but the page did not change`);
     sent = true;
     if (rec) await rec.stage(`after-${attempt}`, state);
+    // Refused because a box must be ticked: tick it and send the form once more, if it is a terms or privacy box.
+    if (state.inputs.some((i) => i.type === 'password') && BOX_REQUIRED.test(state.alerts)) {
+      const box = retriedBox !== null ? { problem: boxRefusal(retriedBox, 'the site refused it again') } : await tickRequiredBox(page, state, acceptTerms);
+      if (box.problem) { boxStop = box.problem; break; }
+      retriedBox = box.label;
+      log(`The site asked for the box "${box.label}" to be ticked. Ticked it and trying once more.`);
+      state = await look(page);
+      continue;
+    }
     // Refused because of the password: make one that fits what the error says, and send the form again.
     const refused = state.inputs.some((i) => i.type === 'password') && PASSWORD_ERROR.test(state.alerts) && !EXISTS.test(state.alerts);
     if (!refused || given || attempt >= TRIES) break;
@@ -227,7 +297,7 @@ export async function createAccount(page, { url, email, password: given = null, 
     log(`The site refused the password (${state.alerts.slice(0, 80)}). Trying another.`);
     password = generatePassword(rules);
   }
-  const result = await finish(page, state, { since, readEmail, deferVerificationLink, log });
+  const result = boxStop ? { status: 'needs_human', reason: boxStop } : await finish(page, state, { since, readEmail, deferVerificationLink, log });
   if (rec) {
     await rec.stage('end', await look(page));
     rec.note('result', { status: result.status, reason: result.reason });
@@ -240,7 +310,7 @@ export async function createAccount(page, { url, email, password: given = null, 
     log(`Sign-up recorded: ${rec.file}`);
   }
   // The password is kept whenever the site may now have an account with it.
-  const kept = sent && !['failed', 'exists'].includes(result.status);
+  const kept = sent && !boxStop && !['failed', 'exists'].includes(result.status);
   return { ...result, password: kept ? password : null };
 }
 
