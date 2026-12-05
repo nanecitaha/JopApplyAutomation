@@ -2,7 +2,7 @@
 id: 20261205-close-frees-ports
 title: Close Job Apply frees the ports even when the launcher is gone
 type: bugfix
-status: draft
+status: ready
 originator: owner
 created: 2026-12-05
 ---
@@ -41,9 +41,8 @@ The owner, whenever they close the app. `launcher.py` (`--stop`), `Close Job App
 `Close Job Apply.cmd`, and the dashboard's Close app button (finder dashboard and/or server).
 
 ## Constraints
-- Close only stops processes Job Apply itself started (the existing `is_our_process` check). If
-  another program holds one of those ports, Close leaves it running and says which port is still
-  in use.
+- ~~Close only stops processes Job Apply itself started.~~ Replaced by the owner, 2026-12-05: "just
+  clear these ports when close is called". Close stops whatever is on ports 5070, 4173 and 8470.
 - Must not change the normal close path when the launcher is alive.
 
 ## Out of scope
