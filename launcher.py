@@ -452,20 +452,21 @@ def free_ports(ports, grace=STOP_GRACE_SECONDS, sleep=time.sleep):
     def busy():
         return [port for port in ports if port_in_use(port)]
 
+    def wait_free(seconds):
+        deadline = time.time() + seconds
+        while busy() and time.time() < deadline:
+            sleep(0.1)
+        return not busy()
+
     stopped = sorted({pid for port in ports for pid in listening_pids(port)})
     for pid in stopped:
         stop(pid, False)
-    for force, wait in ((False, grace), (True, 3)):
-        if force:
-            for pid in {pid for port in busy() for pid in listening_pids(port)}:
-                stop(pid, True)
-                if pid not in stopped:
-                    stopped.append(pid)
-        deadline = time.time() + wait
-        while busy() and time.time() < deadline:
-            sleep(0.1)
-        if not busy():
-            break
+    if not wait_free(grace):
+        for pid in {pid for port in busy() for pid in listening_pids(port)}:
+            stop(pid, True)
+            if pid not in stopped:
+                stopped.append(pid)
+        wait_free(3)
     return stopped, busy()
 
 
