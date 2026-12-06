@@ -2,7 +2,7 @@
 id: 20261205-close-frees-ports
 title: Close Job Apply frees the ports even when the launcher is gone
 type: bugfix
-status: ready
+status: done
 originator: owner
 created: 2026-12-05
 ---
