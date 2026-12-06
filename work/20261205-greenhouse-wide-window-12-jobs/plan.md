@@ -60,3 +60,6 @@ None yet.
 ## Progress
 - 2026-12-05 Plan committed
 - 2026-12-05 Plan revised after measuring the real page: the list box loses to the taller details pane; fix scrolls every auto/scroll box
+- 2026-12-05 Failing test committed (deb0b78): 3 of 5 fail at 12 jobs, reason end
+- 2026-12-05 Fix committed: scrollStep scrolls every auto/scroll box; extension copy synced. Acceptance 5/5, finder 166/166, match-tests 105/105, syntax-check OK
+- 2026-12-05 Real-world check: 1280x720 found 278, 1920x1080 found 275 (was 12)
