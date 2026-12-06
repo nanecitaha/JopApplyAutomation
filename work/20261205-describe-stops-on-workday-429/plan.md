@@ -51,3 +51,4 @@ None.
 ## Progress
 - 2026-12-05 Owner said "Fix 1" in chat before PR #62 merged (overrides "stop until the spec is accepted"). Intent and spec copied from docs/bug-hunt-20261205.
 - 2026-12-05 Plan committed
+- 2026-12-05 Failing test locked (fef07dc); fix in finder/src/describe.js: a 429 skips only that site for the rest of the run. finder: ℹ pass 158 ℹ fail 0
