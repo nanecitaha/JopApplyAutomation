@@ -56,3 +56,4 @@ Revert the PR on GitHub.
 - 2026-12-05 Failing test locked (fef07dc); fix in finder/src/describe.js: a 429 skips only that site for the rest of the run. finder: ℹ pass 158 ℹ fail 0
 - 2026-12-05 Verify round 1: PASS
 - 2026-12-05 Closed out: status done, PR opened
+- 2026-12-05 Merged origin/main (conflict only in intent.md status; kept done). finder: ℹ pass 161 ℹ fail 0; evidence-check holds up
