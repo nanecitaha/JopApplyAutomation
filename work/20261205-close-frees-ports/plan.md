@@ -88,9 +88,12 @@ Revert the PR on GitHub. Close goes back to only asking the launcher.
 - `stop_running(lock, ports=())`: `ports` has a default so the existing tests in `test_launcher.py`, which call `stop_running(lock)`, still run unchanged.
 - `finder/src/ui.html` (not in the spec's areas): when the launcher is gone the dashboard hid the panel holding **Close app**, so AC-5's "pressing Close app" was impossible. It now keeps the panel visible (with no process list) when `GET /api/app` says `canClose`.
 - `spawnStop` refuses (409, "started by hand") when `JOB_APPLY_CONFIG` is not set, and `GET /api/app` adds `canClose`. Reason: a dashboard the launcher did not start can't know its copy's ports, and the first version ran a real `launcher.py --stop` on the default ports from the existing test `ui.test.js` ("closing only works when the launcher runs it"). That restarted the owner's running services once on 2026-12-05 during this build; the launcher was alive and restarted them. Every dashboard the launcher starts has `JOB_APPLY_CONFIG`, so requirement 3 is unchanged for real use, and the existing test stays as it is.
+- Size: budget ~90 lines in code and docs; actual 110 added / 25 removed in `launcher.py`, `finder/src/ui.js`, `finder/src/ui.html`, `README.md` (5 files changed against 3 planned code/doc files, the extra being `ui.html`). Whole branch incl. tests and work files: 8 files, 598 insertions, 25 deletions.
 
 ## Progress
 - 2026-12-05 Plan committed
 - 2026-12-05 Failing tests committed by test-writer (test: failing test for 20261205-close-frees-ports); fix mode on
 - 2026-12-05 Implemented free_ports/close_ports/stop_running, dashboard spawnStop, README; guard on JOB_APPLY_CONFIG and Close app button visibility
 - 2026-12-05 Verify round 1: PASS
+- 2026-12-05 Simplifier pass on free_ports; tests and evidence-check re-run, all pass
+- 2026-12-05 Close-out: divergences and size recorded, status done
