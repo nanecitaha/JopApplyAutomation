@@ -46,9 +46,13 @@ a pause. On a 429 / `RateLimitError`, save the error as today, add the host, set
 Revert the PR on GitHub.
 
 ## Divergences
-None.
+- Built before the bug-hunt PR #62 was merged, because the owner said "Fix 1" in chat.
+- Simplifier pass skipped: the code change is 14 lines with nothing to remove.
+- Size: budget ~15 code lines; actual `finder/src/describe.js | 14 ++-` (10 added, 4 removed), plus the 102-line test.
 
 ## Progress
 - 2026-12-05 Owner said "Fix 1" in chat before PR #62 merged (overrides "stop until the spec is accepted"). Intent and spec copied from docs/bug-hunt-20261205.
 - 2026-12-05 Plan committed
 - 2026-12-05 Failing test locked (fef07dc); fix in finder/src/describe.js: a 429 skips only that site for the rest of the run. finder: ℹ pass 158 ℹ fail 0
+- 2026-12-05 Verify round 1: PASS
+- 2026-12-05 Closed out: status done, PR opened
