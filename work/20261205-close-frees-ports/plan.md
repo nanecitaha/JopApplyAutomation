@@ -93,3 +93,4 @@ Revert the PR on GitHub. Close goes back to only asking the launcher.
 - 2026-12-05 Plan committed
 - 2026-12-05 Failing tests committed by test-writer (test: failing test for 20261205-close-frees-ports); fix mode on
 - 2026-12-05 Implemented free_ports/close_ports/stop_running, dashboard spawnStop, README; guard on JOB_APPLY_CONFIG and Close app button visibility
+- 2026-12-05 Verify round 1: PASS
