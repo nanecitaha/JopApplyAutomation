@@ -423,23 +423,91 @@ def show_extension_help(data_dir):
     return True
 
 
-def stop_running(lock):
-    holder = lock.holder()
-    if not holder:
-        print('Job Apply is not running.')
-        return 0
-    if WINDOWS:
-        with open(os.path.join(os.path.dirname(lock.path), 'app-close-request'), 'w', encoding='utf-8'):
+def listening_pids(port):
+    """The processes listening on this port, never this one."""
+    try:
+        if WINDOWS:
+            out = subprocess.run(['netstat', '-ano', '-p', 'TCP'], capture_output=True, text=True, timeout=10).stdout
+            pids = {int(cols[-1]) for cols in (line.split() for line in out.splitlines())
+                    if len(cols) >= 5 and cols[3] == 'LISTENING' and cols[1].rsplit(':', 1)[-1] == str(port) and cols[-1].isdigit()}
+        else:
+            out = subprocess.run(['lsof', '-t', f'-iTCP:{port}', '-sTCP:LISTEN'], capture_output=True, text=True, timeout=5).stdout
+            pids = {int(line) for line in out.split() if line.isdigit()}
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return pids - {os.getpid(), 0}
+
+
+def free_ports(ports, grace=STOP_GRACE_SECONDS, sleep=time.sleep):
+    """Stops whatever listens on these ports: politely, then by force. Returns (the pids it stopped, the ports still busy)."""
+    def stop(pid, force):
+        if WINDOWS:
+            subprocess.run(['taskkill', '/PID', str(pid), '/T'] + (['/F'] if force else []), capture_output=True, check=False)
+            return
+        try:
+            os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
             pass
-    else:
-        os.kill(holder['pid'], signal.SIGTERM)
-    for _ in range(int((STOP_GRACE_SECONDS + 5) / 0.2)):
-        if not pid_alive(holder['pid']):
-            print('Job Apply is closed.')
-            return 0
-        time.sleep(0.2)
-    print('Job Apply did not close in time.')
-    return 1
+
+    def busy():
+        return [port for port in ports if port_in_use(port)]
+
+    stopped = sorted({pid for port in ports for pid in listening_pids(port)})
+    for pid in stopped:
+        stop(pid, False)
+    for force, wait in ((False, grace), (True, 3)):
+        if force:
+            for pid in {pid for port in busy() for pid in listening_pids(port)}:
+                stop(pid, True)
+                if pid not in stopped:
+                    stopped.append(pid)
+        deadline = time.time() + wait
+        while busy() and time.time() < deadline:
+            sleep(0.1)
+        if not busy():
+            break
+    return stopped, busy()
+
+
+def close_ports(args, status_path):
+    """The ports Close clears: this copy's server, dashboard and gateway, and any the last status file lists."""
+    ports = {args.server_port, args.dashboard_port, args.gateway_port}
+    try:
+        with open(status_path, encoding='utf-8') as f:
+            ports.update(s.get('port') for s in json.load(f).get('services', []))
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return sorted(p for p in ports if isinstance(p, int))
+
+
+def stop_running(lock, ports=()):
+    """Asks a running launcher to close, then stops whatever is still on the app's ports, launcher or not."""
+    holder = lock.holder()
+    closed = None
+    if holder:
+        if WINDOWS:
+            with open(os.path.join(os.path.dirname(lock.path), 'app-close-request'), 'w', encoding='utf-8'):
+                pass
+        else:
+            os.kill(holder['pid'], signal.SIGTERM)
+        closed = False
+        for _ in range(int((STOP_GRACE_SECONDS + 5) / 0.2)):
+            if not pid_alive(holder['pid']):
+                closed = True
+                break
+            time.sleep(0.2)
+    stopped, busy = free_ports(ports)
+    if stopped:
+        print(f"Stopped {len(stopped)} leftover service{'s' if len(stopped) != 1 else ''} on ports {', '.join(map(str, ports))}.")
+    for port in busy:
+        print(f'Port {port} is still in use.')
+    if closed is False:
+        print('Job Apply did not close in time.')
+        return 1
+    if busy:
+        return 1
+    print('Job Apply is closed.' if closed or stopped else 'Job Apply is not running.')
+    return 0
 
 
 def prepare(args, status_path, dialog):
@@ -627,7 +695,7 @@ def main(argv=None):
     dashboard_url = f'http://127.0.0.1:{args.dashboard_port}/'
 
     if args.stop:
-        return stop_running(lock)
+        return stop_running(lock, close_ports(args, status_path))
 
     # Taken before setup: a first run installs for minutes, and a second launch then must not install alongside it.
     try:

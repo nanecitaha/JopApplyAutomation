@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, join, sep } from 'node:path';
@@ -42,9 +42,19 @@ export function appStatus(dataDir, now = Date.now()) {
   return { managed: true, ...status, extensionSeenAt };
 }
 
-export function requestClose(dataDir, now = Date.now()) {
-  if (!appStatus(dataDir, now).managed) throw fail(409, 'This dashboard was started by hand, so close it from its terminal.');
-  writeFileSync(join(dataDir, 'app-close-request'), new Date(now).toISOString());
+// With the launcher gone, Close app runs Close Job Apply for this copy, which frees the app's ports (this dashboard's too),
+// so it must outlive this process.
+export function spawnStop(dataDir) {
+  const launcher = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'launcher.py');
+  const config = process.env.JOB_APPLY_CONFIG;
+  spawn(process.platform === 'win32' ? 'python' : 'python3',
+    [launcher, '--stop', '--no-browser', '--data-dir', dataDir, ...(config ? ['--config', config] : [])],
+    { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
+}
+
+export function requestClose(dataDir, now = Date.now(), start = spawnStop) {
+  if (appStatus(dataDir, now).managed) writeFileSync(join(dataDir, 'app-close-request'), new Date(now).toISOString());
+  else start(dataDir);
   return { closing: true };
 }
 
