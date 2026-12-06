@@ -36,6 +36,6 @@ to a scratch database.
   has `overflow-y: hidden`.
 
 ## Note for the owner
-During testing, the crawler profile's remembered window size changed (it now opens at 1200×700, which also
-gets the wide layout). Before this hunt, your crawls already stopped at 12, so this doesn't make anything worse. It
-does mean every dashboard Greenhouse crawl stops at 12 until the fix lands.
+Testing changed the crawler profile's remembered window size. It now opens at 800×600, a size where the crawl
+works. Until the fix lands, dashboard Greenhouse crawls will find all their jobs as long as nobody resizes or
+maximizes the crawler's Chrome window. Once it's bigger, they stop at 12 again.
