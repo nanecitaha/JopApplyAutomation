@@ -2,7 +2,7 @@
 id: 20261205-describe-stops-on-workday-429
 title: One "too many requests" answer from Workday stops Describe for every job, so new jobs at the top of the queue are skipped
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-12-05
 ---

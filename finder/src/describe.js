@@ -6,11 +6,18 @@ const DELAY_MS = 400;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Stage 2: fetches and stores the description of jobs that lack one. A 404/410 means the posting is gone, so the job is closed;
-// any other failure is recorded and the job is retried on the next run.
+// any other failure is recorded and the job is retried on the next run. A 429 skips only that site for the rest of the run.
 export async function describeJobs({ db, all, limit, fetchImpl = fetch, sleep = wait, now = () => new Date() }) {
   const jobs = jobsToDescribe(db, { all, limit });
   const outcome = { described: 0, closed: 0, failed: [], chars: 0, stoppedEarly: false, remaining: 0 };
-  for (const [i, job] of jobs.entries()) {
+  // A site that says "too many requests" is left alone for the rest of the run; the other sites still get their turn.
+  const limited = new Set();
+  for (const job of jobs) {
+    const host = new URL(job.url).host;
+    if (limited.has(host)) {
+      outcome.remaining++;
+      continue;
+    }
     try {
       const posting = await fetchPosting(job.url, fetchImpl);
       saveDescription(db, job.url, posting, now());
@@ -25,8 +32,7 @@ export async function describeJobs({ db, all, limit, fetchImpl = fetch, sleep = 
         outcome.failed.push({ url: job.url, title: job.title, error: e.message });
         if (e instanceof RateLimitError || (e instanceof HttpError && e.status === 429)) {
           outcome.stoppedEarly = true;
-          outcome.remaining = jobs.length - i - 1;
-          break;
+          limited.add(host);
         }
       }
     }
