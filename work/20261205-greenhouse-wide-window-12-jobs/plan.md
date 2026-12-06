@@ -55,7 +55,9 @@ Trial on the real page with this change (scratch override, before any code edit)
 Revert the PR on GitHub. Nothing is stored differently.
 
 ## Divergences
-None yet.
+- The cause differed from the intent and spec's guess. The real page's results list is in an `overflow-y: auto` box, beside a taller `auto` job-details pane. The `hidden` box is the page-wide wrapper. So the fix scrolls every auto/scroll box instead of the spec's suggested `scrollIntoView` (tried on the real page: still 12). The test-writer's mock was rebuilt to the measured layout before the test was committed. It still matches AC-1's wording: the list sits inside an `overflow-y: hidden` ancestor.
+- The simplifier was skipped: the code change is 6 lines in one function (plus its synced copy).
+- Size: code 2 files, +14/-10 (budget ~10 lines); test 1 file, +177 (budget ~120). The mock layout needed more lines to copy the real page's three boxes and its load trigger.
 
 ## Progress
 - 2026-12-05 Plan committed
@@ -63,3 +65,4 @@ None yet.
 - 2026-12-05 Failing test committed (deb0b78): 3 of 5 fail at 12 jobs, reason end
 - 2026-12-05 Fix committed: scrollStep scrolls every auto/scroll box; extension copy synced. Acceptance 5/5, finder 166/166, match-tests 105/105, syntax-check OK
 - 2026-12-05 Real-world check: 1280x720 found 278, 1920x1080 found 275 (was 12)
+- 2026-12-05 Verify round 1: PASS

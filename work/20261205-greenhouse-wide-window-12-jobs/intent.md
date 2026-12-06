@@ -2,7 +2,7 @@
 id: 20261205-greenhouse-wide-window-12-jobs
 title: Greenhouse saved searches stop at 12 jobs when the crawler's Chrome window is a normal desktop size
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-12-05
 ---
