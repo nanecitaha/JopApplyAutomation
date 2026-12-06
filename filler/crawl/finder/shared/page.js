@@ -9,17 +9,19 @@ export function collectHrefs() {
   };
 }
 
-// One "scroll for more" step: click a "Load more" button if there is one, then scroll the results container to its end.
+// One "scroll for more" step: click a "Load more" button if there is one, then scroll the window and every scrolling box to its end.
 export function scrollStep() {
   const more = [...document.querySelectorAll('button, [role="button"]')].find((b) => /^(load|show|see) more( jobs| results)?$/i.test((b.textContent || '').trim()));
   more?.click();
-  // The results list may scroll inside its own container rather than the window.
+  // The results list may scroll inside its own box rather than the window, next to a taller box (Greenhouse's wide
+  // layout puts a job-details pane beside the list), so every box is scrolled, not just the tallest. Boxes with
+  // overflow-y: hidden are left alone: scrolling Greenhouse's page-wide one pushes the list off screen and stops loading.
   const scrollers = [...document.querySelectorAll('div, main, section, ul')].filter(
     (el) => el.scrollHeight > el.clientHeight + 100 && /(auto|scroll)/.test(getComputedStyle(el).overflowY),
   );
-  const target = [document.scrollingElement, ...scrollers].filter(Boolean).sort((a, b) => b.scrollHeight - a.scrollHeight)[0];
-  target?.scrollTo({ top: target.scrollHeight });
-  return { clicked: Boolean(more), scrolled: Boolean(target) };
+  const targets = [document.scrollingElement, ...scrollers].filter(Boolean);
+  for (const target of targets) target.scrollTo({ top: target.scrollHeight });
+  return { clicked: Boolean(more), scrolled: targets.length > 0 };
 }
 
 // Markup facts about the Apply controls, to paste back when no link is found.

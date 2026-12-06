@@ -1,0 +1,15 @@
+Real-world check, 2026-12-05. Reproduction script from intent.md (headless, crawler profile, page size set before load),
+saved search id 3 "Full Stack Software Engineer" (my.greenhouse.io, maxJobs 999).
+
+Before the fix (origin/main scrollStep):
+{"size":"1280x720","found":12,"reason":"end","scrolls":3,"seconds":8.509}
+
+After the fix (branch work/20261205-greenhouse-wide-window-12-jobs):
+{"size":"1280x720","found":278,"reason":"end","scrolls":26,"seconds":59.926}
+{"size":"1920x1080","found":275,"reason":"end","scrolls":26,"seconds":62.093}
+
+Measured layout at 1280x720 (elements with scrollHeight > clientHeight + 100):
+- page-wide wrapper DIV  overflow-y hidden  0,0 1280x720      scrollHeight 4115  12 job links (all, as descendants)
+- results list DIV       overflow-y auto    24,280 430x408    scrollHeight 2584  12 job links
+- job-details pane DIV   overflow-y auto    478,280 778x408   scrollHeight 7371   0 job links
+Old scrollStep scrolled only the tallest auto box (the details pane), so the list never moved.
