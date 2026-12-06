@@ -974,9 +974,14 @@ async function renderSchedule() {
 let appClosing = false;
 async function loadApp() {
   // Only the admin sees the app's processes and Close app; for anyone else the server refuses and the panel stays hidden.
+  // With the launcher gone (not managed), the admin still gets Close app if the launcher started this dashboard; it then clears the app's ports.
   const app = await api('/api/app').catch(() => ({ managed: false }));
-  $('#app-box').hidden = !app.managed;
-  if (!app.managed) return;
+  $('#app-box').hidden = !app.managed && !app.canClose;
+  if (!app?.managed) {
+    fill($('#app-services'));
+    fill($('#app-setup'));
+    return;
+  }
   fill($('#app-services'), app.services.map((s) => el('span', { title: `Log: ${s.log}` },
     el('span', { class: `dot${s.state === 'running' ? ' on' : ''}` }),
     `${s.name}: ${s.state === 'running' ? `running (process ${s.pid})` : s.state === 'failed' ? 'keeps stopping, see its log' : 'restarting'}${s.restarts ? `, restarted ${s.restarts}x` : ''}`)));

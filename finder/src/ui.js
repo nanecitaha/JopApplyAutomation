@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { basename, dirname, join, sep } from 'node:path';
@@ -42,9 +42,20 @@ export function appStatus(dataDir, now = Date.now()) {
   return { managed: true, ...status, extensionSeenAt };
 }
 
-export function requestClose(dataDir, now = Date.now()) {
-  if (!appStatus(dataDir, now).managed) throw fail(409, 'This dashboard was started by hand, so close it from its terminal.');
-  writeFileSync(join(dataDir, 'app-close-request'), new Date(now).toISOString());
+// With the launcher gone, Close app runs Close Job Apply for this copy, which frees the app's ports (this dashboard's too),
+// so it must outlive this process. Only a dashboard the launcher started knows its copy's config, and so its ports;
+// one started by hand refuses, rather than closing whichever copy runs on the usual ports.
+export function spawnStop(dataDir) {
+  const config = process.env.JOB_APPLY_CONFIG;
+  if (!config) throw fail(409, 'This dashboard was started by hand, so close it from its terminal.');
+  const launcher = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'launcher.py');
+  spawn(process.platform === 'win32' ? 'python' : 'python3', [launcher, '--stop', '--no-browser', '--data-dir', dataDir, '--config', config],
+    { detached: true, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
+}
+
+export function requestClose(dataDir, now = Date.now(), start = spawnStop) {
+  if (appStatus(dataDir, now).managed) writeFileSync(join(dataDir, 'app-close-request'), new Date(now).toISOString());
+  else start(dataDir);
   return { closing: true };
 }
 
@@ -620,7 +631,7 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     // The app's processes, setup checks and Close app are the admin's alone.
     'GET /api/app': ({ me }) => {
       adminOnly(me);
-      return appStatus(dirname(config.dbPath ?? '.'));
+      return { ...appStatus(dirname(config.dbPath ?? '.')), canClose: Boolean(process.env.JOB_APPLY_CONFIG) };
     },
     'POST /api/app/close': ({ me }) => {
       adminOnly(me);

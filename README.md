@@ -75,7 +75,7 @@ Each person's answers differ, so nothing carries over. **Whoever sets this up, i
 
 **Start:** double-click **Job Apply**. It starts the server and dashboard, opens the dashboard signed in, and restarts anything that crashes. The dashboard only opens this way (or through the gateway): a bookmark of it says to open Job Apply. If something keeps crashing, it stops trying and the dashboard shows that. Keep its window open.
 
-**Close:** use one of these. Each one also stops anything the app started, such as a running search:
+**Close:** use one of these. Each one also stops anything the app started, such as a running search. Close also frees the app's ports (5070, 4173 and 8470, or the ones in your config) by stopping whatever program is still on them, even if the Job Apply window is already gone:
 - **Close app** at the top of the dashboard
 - double-click **Close Job Apply**
 - press Ctrl+C in the app's window, or close that window
