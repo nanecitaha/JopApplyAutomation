@@ -1,0 +1,55 @@
+---
+id: 20261208-ca-picks-ca-mau
+---
+
+# Plan: Saved answer "CA" picks "Cà Mau" instead of California
+
+## Approach
+The option matcher now knows the US state and territory codes. A saved answer like "CA" or "NY" picks the option whose
+name is that state's full name ("California", "New York"), as a perfect match. And a one- or two-letter answer no
+longer wins the "option starts with the answer as a word" rule just because removing accents made the option's first
+word look the same ("Cà Mau" → "ca mau"): for short answers that rule compares the option as written, accents kept.
+
+Technical detail, all in `bestOption` in `filler/lib/match.js`:
+- A `US_STATES` map (two-letter code → lower-case full name, 50 states + DC + PR, GU, VI, AS, MP).
+- If `a` (normalized answer) is a key and the option's normalized text equals the full name, score 1.
+- The prefix rule (`t.startsWith(a + ' ') || a.startsWith(t + ' ')`) uses, when `a.length <= 2`, the option lower-cased
+  without accent folding (`String(o).toLowerCase().trim()`), so "cà mau" does not start with "ca ".
+
+## Interface
+- `JAFMatch.bestOption(options, answer, hints) -> index | -1` (unchanged signature; new behaviour per AC-1..AC-3).
+
+## Size budget
+- Files to change: 1 code file (`filler/lib/match.js`) plus the acceptance test file.
+- Lines added/removed: ~15 in match.js.
+- New libraries: none.
+
+## Steps (in order)
+1. `filler/lib/match.js`: add `US_STATES`; in `bestOption`, the state-code exact match and the unfolded prefix check for short answers.
+
+## Tests that prove it
+| Acceptance criterion | Test or check |
+|---|---|
+| AC-1 | `filler/test/acceptance-20261208-ca-picks-ca-mau.test.js` (CA among states and Vietnamese provinces → California) |
+| AC-2 | same file (CA with only Cà Mau / Cao Bằng → -1) |
+| AC-3 | same file (NY → New York) |
+| AC-4 | `node filler/test-harness/match-tests.js` → `All 79 checks passed.` |
+
+## Risks
+- Riskiest step: the short-answer prefix change. A two-letter answer that relied on an accented first word now matches less; that is the point of requirement 2.
+- What could break: a short answer like "US" or "No" matching an option such as "US Citizen" — still works, because without accents the raw text starts with the same word. Yes/No are scored by earlier rules.
+- Workday (`smart-filler`) calls the same `bestOption`, so it gets the fix too; it does not change Workday's own state recovery (`smart-filler/src/recovery.js`, another work item's file).
+
+## Options considered and rejected
+- Importing the state map from `smart-filler/src/recovery.js`: the extension can't import Node modules, and that file belongs to another work item.
+- Dropping accent folding for all answers: breaks "Málaga" = "Malaga", which the match tests check.
+- A Greenhouse-only rule: the owner's rule says fix the generic engine.
+
+## Rollback
+Revert the PR on GitHub.
+
+## Divergences
+None.
+
+## Progress
+- 2026-12-08 11:59 Plan committed
