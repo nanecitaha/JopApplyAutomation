@@ -55,3 +55,5 @@ None.
 - 2026-12-08 11:59 Plan committed
 - 2026-12-08 Failing test committed (e0286ef): AC tests 1 pass, 4 fail before the fix
 - 2026-12-08 Fix applied in filler/lib/match.js: AC tests 5 pass, 0 fail; match-tests 105 checks passed
+- 2026-12-08 Verify round 1: FAIL (INCOMPLETE: real-world Greenhouse check unverified; all 4 ACs PASS, evidence-check passes)
+- 2026-12-08 Real AtriCure State/Province list (4854 options) checked: main picks "Cà Mau" for CA, branch picks California (evidence/real-list-check.txt)

@@ -1,0 +1,13 @@
+# Real AtriCure Greenhouse State/Province list (4854 options), fetched 2026-12-08 from boards-api.greenhouse.io/v1/boards/atricure/jobs/<id>?questions=true
+$ node real-list-check.js <origin/main match.js> atricure-state-options.json
+CA         -> "Cà Mau"
+NY         -> null
+TX         -> null
+WA         -> null
+California -> "California"
+$ node real-list-check.js filler/lib/match.js atricure-state-options.json
+CA         -> "California"
+NY         -> "New York"
+TX         -> "Texas"
+WA         -> "Washington"
+California -> "California"
