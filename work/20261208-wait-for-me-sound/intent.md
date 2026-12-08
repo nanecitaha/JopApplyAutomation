@@ -2,7 +2,7 @@
 id: 20261208-wait-for-me-sound
 title: Sound alarm when "Wait for me" is waiting
 type: feature
-status: draft
+status: ready
 originator: owner
 created: 2026-12-08
 ---
