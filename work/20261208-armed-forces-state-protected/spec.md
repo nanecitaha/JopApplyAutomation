@@ -30,7 +30,7 @@ question, so it won't help choose a state. An address question should be ordinar
 AI safety checks (CLAUDE.md: don't change them without asking the owner).
 
 ## Flagged concerns
-- This changes the protected-question check, which is one of the AI safety checks. The owner must approve it before it is built.
+- This changes the protected-question check, which is one of the AI safety checks. **Approved by the owner on 2026-12-08** in chat, replying to the bug-hunt triage: "Fix all 3". The approval covers only this narrow change (an address question is not protected because of its options); AC-2 and AC-3 must still hold.
 
 ## Risk
 Medium: a mistake here could let the AI choose a veteran or identity answer. AC-2 and AC-3 guard that.
