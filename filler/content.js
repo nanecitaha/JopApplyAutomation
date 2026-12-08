@@ -1117,6 +1117,16 @@
 
   let overridden = new Set(); // bank entries answered differently on this page only
 
+  const CHOICE_KINDS = ['select', 'radio', 'buttons', 'checkbox', 'combo'];
+  // Whether every option chosen is the saved answer in its own words: the same text, the same bare yes/no
+  // ("Yes" → "Yes, I am authorized"), or one of the entry's hints.
+  function ownWords(entry, value) {
+    const parts = String(entry.answer).split(/\s*;\s*/).map(M.normalize).filter(Boolean);
+    const hints = (entry.hints || []).map(M.normalize).filter(Boolean);
+    return String(value).split(/\s*;\s*/).map(M.normalize).filter(Boolean).every(t =>
+      parts.some(a => t === a || (/^(yes|no)$/.test(a) && t.split(' ')[0] === a)) || hints.some(h => t.includes(h)));
+  }
+
   // agent: the panel turned the field agent on (the AI is on): a fill that doesn't take gets it (step 5).
   async function fill({ threshold, overrides, agent = false }) {
     armed = true;
@@ -1156,7 +1166,7 @@
         !String(m.entry.answer).split(/\s*;\s*/).every(part => M.bestOption(f.options, part, m.entry.hints) >= 0)) m = null;
 
       const current = getValue(f);
-      let status;
+      let status, picked = false;
       if (current) {
         status = m && m.kind === 'fuzzy' ? 'site-fuzzy' : 'site';
       } else if (!m) status = 'unknown';
@@ -1165,9 +1175,11 @@
         const r = await fillOrAgent(f, m.entry.answer, m.entry.hints, agent);
         if (r.aiCheck) { out.push({ ...base, status: 'skipped', reason: SKIPPED }); continue; } // the field agent met text aimed at an AI
         status = !r.ok ? 'failed' : (m.kind === 'exact' && !m.entry.verify ? 'filled' : 'fuzzy');
+        // The filler chose an option that isn't your saved answer ("CA" → "Cà Mau"): you verify it, and it's never saved.
+        if (status === 'filled' && CHOICE_KINDS.includes(f.kind) && !ownWords(m.entry, getValue(f))) { status = 'fuzzy'; picked = true; }
         if (r.ok) progressed();
       }
-      report.set(f.fid, { entryId: m && m.entry.id, kind: m ? m.kind : null, topic: m && m.topic, status, resolved: null,
+      report.set(f.fid, { entryId: m && m.entry.id, kind: m ? m.kind : null, topic: m && m.topic, status, resolved: null, picked,
         autoValue: status === 'filled' || status === 'fuzzy' ? getValue(f) : null });
       highlight(f, status);
       const item = { ...base, status, value: current, entryId: m && m.entry.id, matched: m && m.entry.q,
@@ -1241,7 +1253,8 @@
       const v = getValue(f);
       if (!q || !v || SENSITIVE.test(q)) continue;
       const r = report.get(f.fid);
-      if (r && (r.status === 'fuzzy' || r.status === 'site-fuzzy') && !r.resolved) continue; // never save unconfirmed fuzzy matches
+      // Never save unconfirmed fuzzy matches; an option the filler picked is saved only once you change it yourself.
+      if (r && (r.status === 'fuzzy' || r.status === 'site-fuzzy') && !r.resolved && !(r.picked && v !== r.autoValue)) continue;
       if (r && r.resolved === 'wrong' && r.autoValue && v === r.autoValue) continue; // still holds the rejected auto-fill
       if (r && r.status === 'ai' && v === r.autoValue) continue; // an AI answer goes to the bank only after you approve it
       if (r && overridden.has(r.entryId)) continue; // holds this job's city, which must not replace your home in the bank

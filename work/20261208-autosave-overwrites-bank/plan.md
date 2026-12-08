@@ -70,3 +70,5 @@ None.
 
 ## Progress
 - 2026-12-08 Plan committed
+- 2026-12-08 Failing test committed (AC-1, AC-2 failed; AC-3, AC-4 guard)
+- 2026-12-08 Fix in filler/content.js: picked options flagged fuzzy and not auto-saved; filler tests pass 7/7, match-tests 105/105
