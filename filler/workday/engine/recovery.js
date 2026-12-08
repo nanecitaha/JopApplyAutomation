@@ -32,7 +32,11 @@ export const ACTION_FOR = { text: 'fill', textarea: 'fill', date: 'fill', select
 // can help read the control, but its judgment alone never picks the answer.
 export const PROTECTED = /\b(race|racial|ethnic|hispanic|latin[oax]|gender|sex|sexual orientation|transgender|pronouns?|disabilit|disabled|veteran|military service|armed forces|work authori[sz]ation|authori[sz]ed to work|legally (authori[sz]ed|eligible|permitted)|eligible to work|right to work|sponsor|visa|consent|i agree|i acknowledge|terms (and|&) conditions|terms of (use|service)|privacy (policy|notice))/i;
 export const SOURCE_Q = /how did you (first )?(hear|find|learn|come across)|where did you (hear|find|see|learn)|how were you (referred|introduced)|(referral|recruiting|candidate|job|application) source|^source$|hear about (us|this)/i;
-export const isProtected = (field) => !SOURCE_Q.test(field.question || '') && PROTECTED.test(`${field.question || ''} ${(field.options || []).join(' ')}`);
+// The US state list's military-mail entries ("Armed Forces Americas", "Armed Forces Europe", ...) are places, not a
+// veteran signal, so the protected checks skip them when reading the options. The question's own words always count.
+const MILITARY_MAIL_STATE = /^\s*armed forces (americas|europe|pacific|africa|canada|middle east)\b/i;
+const optionText = (field) => (field.options || []).filter((o) => !MILITARY_MAIL_STATE.test(String(o))).join(' ');
+export const isProtected = (field) => !SOURCE_Q.test(field.question || '') && PROTECTED.test(`${field.question || ''} ${optionText(field)}`);
 
 // identity, strict or ordinary: the same words as server/ai.py (classify_question). Anything protected-looking that is not
 // plainly identity stays strict. Only identity accepts the AI's same-meaning pick (the server marks it match "closest").
@@ -42,7 +46,7 @@ const STRICT_Q = /\b(work authori[sz]ation|authori[sz]ed to work|legally (author
 const MORE_STRICT_Q = /\b(dob|bank|routing|account number|driver.?s licen[sc]e|work permit|immigration|age|old are you|years of age|ssn|salary|compensation)\b/i;
 const NEVER_REASONED = /social security|ssn|passport|national id|date of birth|birth ?date|\bdob\b|bank|routing|account number|driver|\bage\b|old are you|years of age|salary|compensation|pay (expectation|rate)|consent|i agree|i acknowledge|terms|privacy|convict|criminal|felony|background|drug/i;
 export function classifyQuestion(field) {
-  const text = `${field.question || ''} ${(field.options || []).join(' ')}`;
+  const text = `${field.question || ''} ${optionText(field)}`;
   return STRICT_Q.test(text) ? 'strict' : IDENTITY_Q.test(text) ? 'identity' : MORE_STRICT_Q.test(text) ? 'strict' : 'ordinary';
 }
 
