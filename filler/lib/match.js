@@ -242,6 +242,18 @@
   const YES_RE = /^(yes|y|true|i am|i do|i will|i have|i agree|agree)\b/;
   const NO_RE = /^(no|n|false|i am not|i do not|i don't|i will not|i won't|i have not)\b/;
 
+  // A saved two-letter US state or territory code ("CA") means that state's full name ("California").
+  const US_STATES = { al: 'alabama', ak: 'alaska', az: 'arizona', ar: 'arkansas', ca: 'california', co: 'colorado',
+    ct: 'connecticut', de: 'delaware', fl: 'florida', ga: 'georgia', hi: 'hawaii', id: 'idaho', il: 'illinois',
+    in: 'indiana', ia: 'iowa', ks: 'kansas', ky: 'kentucky', la: 'louisiana', me: 'maine', md: 'maryland',
+    ma: 'massachusetts', mi: 'michigan', mn: 'minnesota', ms: 'mississippi', mo: 'missouri', mt: 'montana',
+    ne: 'nebraska', nv: 'nevada', nh: 'new hampshire', nj: 'new jersey', nm: 'new mexico', ny: 'new york',
+    nc: 'north carolina', nd: 'north dakota', oh: 'ohio', ok: 'oklahoma', or: 'oregon', pa: 'pennsylvania',
+    ri: 'rhode island', sc: 'south carolina', sd: 'south dakota', tn: 'tennessee', tx: 'texas', ut: 'utah',
+    vt: 'vermont', va: 'virginia', wa: 'washington', wv: 'west virginia', wi: 'wisconsin', wy: 'wyoming',
+    dc: 'district of columbia', pr: 'puerto rico', gu: 'guam', vi: 'virgin islands', as: 'american samoa',
+    mp: 'northern mariana islands' };
+
   // Pick the option that best represents the answer. Returns index or -1.
   function bestOption(options, answer, hints) {
     const a = normalize(answer);
@@ -261,15 +273,17 @@
       // or "United States" loses to "U.S. Virgin Islands+1".
       const name = normalize(String(o).replace(/\s*\(?\+\d{1,4}\)?\s*$/, ''));
       let s = 0;
-      if (t === a || (name && name !== t && name === a)) s = 1;
+      // A one- or two-letter answer compares with the option's accented letters kept apart: folded, "Cà Mau" reads "ca mau".
+      const p = a.length <= 2 ? legacyNormalize(o) : t;
+      if (t === a || (name && name !== t && name === a) || (Object.hasOwn(US_STATES, a) && t === US_STATES[a])) s = 1;
       else if (crowded && side(t) && !/^(yes|y|true|no|n|false)$/.test(t)) s = hintN.some(h => t.includes(h)) ? 0.85 : 0;
       else if (isYes && YES_RE.test(t) && !NO_RE.test(t)) s = 0.95;
       else if (isNo && NO_RE.test(t)) s = 0.95;
-      else if (t.startsWith(a + ' ') || a.startsWith(t + ' ')) s = 0.9;
+      else if (p.startsWith(a + ' ') || a.startsWith(t + ' ')) s = 0.9;
       else if (hintN.some(h => t.includes(h))) s = 0.85;
       else if (a.length >= 3 && t.includes(a)) s = 0.8;
       else {
-        const d = similarity(tokens(t), tokens(a));
+        const d = similarity(tokens(p), tokens(a));
         if (d >= 0.5) s = d * 0.8;
       }
       if (s > bs) { bs = s; bi = i; }
