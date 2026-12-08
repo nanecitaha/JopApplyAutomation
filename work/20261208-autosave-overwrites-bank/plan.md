@@ -73,3 +73,5 @@ None.
 - 2026-12-08 Failing test committed (AC-1, AC-2 failed; AC-3, AC-4 guard)
 - 2026-12-08 Fix in filler/content.js: picked options flagged fuzzy and not auto-saved; filler tests pass 7/7, match-tests 105/105
 - 2026-12-08 Verify round 1: PASS
+- 2026-12-08 Simplifier: no changes needed; evidence-check passes
+- 2026-12-08 Size: filler/content.js +16/-3, new test file ~110 lines (budget ~20 and ~100): within budget
