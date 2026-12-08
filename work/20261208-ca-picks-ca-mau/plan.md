@@ -53,3 +53,5 @@ None.
 
 ## Progress
 - 2026-12-08 11:59 Plan committed
+- 2026-12-08 Failing test committed (e0286ef): AC tests 1 pass, 4 fail before the fix
+- 2026-12-08 Fix applied in filler/lib/match.js: AC tests 5 pass, 0 fail; match-tests 105 checks passed
