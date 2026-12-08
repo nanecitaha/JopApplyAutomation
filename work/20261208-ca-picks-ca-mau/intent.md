@@ -2,7 +2,7 @@
 id: 20261208-ca-picks-ca-mau
 title: Saved answer "CA" picks "Cà Mau" instead of California
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-12-08
 ---
