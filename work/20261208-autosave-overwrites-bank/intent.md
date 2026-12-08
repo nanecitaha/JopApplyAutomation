@@ -2,7 +2,7 @@
 id: 20261208-autosave-overwrites-bank
 title: Auto-save on Submit overwrites a saved answer with the filler's own wrong pick
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-12-08
 ---
