@@ -106,3 +106,6 @@ None yet.
 
 ## Progress
 - 2026-12-08 Plan committed
+- 2026-12-08 Acceptance tests written and locked (13 tests, all failing before the code)
+- 2026-12-08 Implemented: filler/lib/alarm.js, Sound box in the panel, run.js sign-in wait, README; acceptance tests 13/13 pass
+- 2026-12-08 Live run 1 collided with another builder's live run (same Chrome profiles): rerunning after theirs ends
