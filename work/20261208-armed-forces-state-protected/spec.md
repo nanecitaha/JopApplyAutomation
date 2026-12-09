@@ -31,6 +31,7 @@ AI safety checks (CLAUDE.md: don't change them without asking the owner).
 
 ## Flagged concerns
 - This changes the protected-question check, which is one of the AI safety checks. The owner must approve it before it is built.
+- 2026-12-08: the owner accepted AC-4 being unmet. The live run printed `ℹ fail 2`: the Highmark Health job is closed and its account was already needs_human, and Summit Racing stopped on My Experience work-history dates (From; To). State was never asked live. Asked "Accept the Workday fix despite the 2 unrelated live-test failures?", the owner answered: "Yes, accept it" (relayed by the coordinating session).
 
 ## Risk
 Medium: a mistake here could let the AI choose a veteran or identity answer. AC-2 and AC-3 guard that.
