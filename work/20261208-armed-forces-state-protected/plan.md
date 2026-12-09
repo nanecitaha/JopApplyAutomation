@@ -52,7 +52,10 @@ helper `optionText(field)` that joins the options minus those matches. `isProtec
 Revert the PR on GitHub.
 
 ## Divergences
-None.
+- Size: 4 files, +124/-4 in all; code is +8/-4 across the two recovery.js copies (budget ~10). The rest is the plan, the test file and verification.md.
+- AC-4 not met: the live run printed `ℹ fail 2` for reasons outside this change (Highmark job closed and its account already needs_human; Summit stops on My Experience From/To dates). State was not asked on any posting, so the "State shows California at Review" check could not be done live.
+- intent.md stays `status: ready` (not `done`) because AC-4 is open; the owner decides.
+- Simplifier step skipped: the code change is 8 lines with nothing to simplify.
 
 ## Progress
 - 2026-12-08 Plan committed
@@ -61,3 +64,5 @@ None.
 - 2026-12-08 smart-filler npm test: 249 pass, 3 fail; 2 were a missing Python env in the worktree (pass after linking it), 1 is pre-existing on main (postings.json lists 4 postings)
 - 2026-12-08 Live run 1 collided with another worktree's live run (shared Chrome profiles); only Acxiom ran (ready)
 - 2026-12-08 Live run 2 (no --submit): ℹ pass 6, ℹ fail 2. Acxiom and Flexera ready at Review. Highmark: job closed and account needs_human before the run; Summit: My Experience From/To dates left. Neither touches State or this change. State was not asked on any posting (addresses already saved on these accounts).
+- 2026-12-08 Verify round 1: FAIL (AC-1..AC-3 PASS; AC-4 FAIL on live-run failures unrelated to this change)
+- 2026-12-08 PR opened for the owner's decision on AC-4
