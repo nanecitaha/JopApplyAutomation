@@ -108,7 +108,7 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
     // alarm (the panel's Sound switch) rings for the whole wait.
     const waitForPerson = async (text) => {
       say(text);
-      try { alarm?.start(); } catch { /* no sound */ }
+      alarm?.start();
       try {
         const end = Date.now() + signInWait;
         while (Date.now() < end) {
@@ -120,7 +120,7 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
         }
         return { ok: false, status: 'needs_human', reason: 'Sign in to this site, then press Fill again.' };
       } finally {
-        try { alarm?.stop(); } catch { /* no sound */ }
+        alarm?.stop();
       }
     };
     // A copy linked to a website talks to <site>/ext. One that isn't can't reach job-site accounts, so it says where to get the one that can.
