@@ -111,3 +111,4 @@ None yet.
 - 2026-12-08 Live run 1 collided with another builder's live run (same Chrome profiles): rerunning after theirs ends
 - 2026-12-08 Live run 2 (data/smart-filler/live/2026-12-09T01-27-17-967Z): Acxiom and Flexera ready at Review; Highmark "closed" (job no longer open) and Summit Racing needs_human on From/To dates, both the same in the 2026-12-08T20-07-52Z run before this branch. ℹ pass 6, fail 2, skipped 5. Not caused by this change (the live runner uses smart-filler/src/cli.js, not the extension).
 - 2026-12-08 smart-filler npm test: 254 pass, 3 fail; 2 were the missing server/venv in this worktree (pass 5/5 once linked), 1 (postings.json lists 4) fails on main too
+- 2026-12-08 Verify round 1: PASS
