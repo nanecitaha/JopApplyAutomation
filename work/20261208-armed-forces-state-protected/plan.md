@@ -56,3 +56,6 @@ None.
 
 ## Progress
 - 2026-12-08 Plan committed
+- 2026-12-08 Failing tests committed and locked (4 of 8 fail: AC-1 in both copies)
+- 2026-12-08 Fix committed: both recovery.js copies skip military-mail state options when checking protection
+- 2026-12-08 smart-filler npm test: 249 pass, 3 fail; 2 were a missing Python env in the worktree (pass after linking it), 1 is pre-existing on main (postings.json lists 4 postings)
