@@ -45,10 +45,10 @@ const cleanName = (s) => String(s || '').trim().replace(/[^\p{L}\p{N}-]+/gu, '')
 // { password } | null (skipped, or no answer in time). Without it, job-site accounts aren't used.
 // waitMinutes: "Wait for me" (docs/no-stop-filler.md). Above 0, a stop that would end the job as needs_human asks the
 // person in the panel (ask kind 'wait') and waits up to that many minutes, fresh for each stop. focus(): brings the
-// tab and its window to the front.
+// tab and its window to the front. alarm: { start(), stop() } from the panel, rung while the person signs in.
 export async function fillWorkday({ tabId, transport = null, url, base, headers, bank = {}, getResume = null, getCoverLetter = null,
   fallbackResume = null, submit = false, applicationId = null, jobRegion = '', useAi = true, say = () => {}, stop = { stopped: false },
-  signInWait = SIGN_IN_WAIT_MS, ask = null, company = '', onSubmit = () => true, waitMinutes = 0, focus = null }) {
+  signInWait = SIGN_IN_WAIT_MS, ask = null, company = '', onSubmit = () => true, waitMinutes = 0, focus = null, alarm = null }) {
   const api = async (path, body, { raw = false, timeout = 60000 } = {}) => {
     const res = await fetch(base + path, body === undefined
       ? { headers: await headers(), signal: AbortSignal.timeout(timeout) }
@@ -105,17 +105,23 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
     const audit = (e) => events.push({ at: new Date().toISOString(), ...e });
 
     // The person signs in themselves, in this tab: Smart Filler goes on once the password boxes are gone.
+    // alarm (the panel's Sound switch) rings for the whole wait.
     const waitForPerson = async (text) => {
       say(text);
-      const end = Date.now() + signInWait;
-      while (Date.now() < end) {
-        if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for you to sign in.' };
-        await sleep(2000);
-        const left = await page.evaluate(() => [...document.querySelectorAll('input[type="password"]')]
-          .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(e).visibility !== 'hidden'; }).length).catch(() => 1);
-        if (!left) { say('Signed in: filling…'); return { ok: true }; }
+      alarm?.start();
+      try {
+        const end = Date.now() + signInWait;
+        while (Date.now() < end) {
+          if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for you to sign in.' };
+          await sleep(2000);
+          const left = await page.evaluate(() => [...document.querySelectorAll('input[type="password"]')]
+            .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(e).visibility !== 'hidden'; }).length).catch(() => 1);
+          if (!left) { say('Signed in: filling…'); return { ok: true }; }
+        }
+        return { ok: false, status: 'needs_human', reason: 'Sign in to this site, then press Fill again.' };
+      } finally {
+        alarm?.stop();
       }
-      return { ok: false, status: 'needs_human', reason: 'Sign in to this site, then press Fill again.' };
     };
     // A copy linked to a website talks to <site>/ext. One that isn't can't reach job-site accounts, so it says where to get the one that can.
     const linked = /\/ext\/?$/.test(String(base));

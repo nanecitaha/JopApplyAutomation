@@ -1,6 +1,6 @@
 const M = globalThis.JAFMatch;
 const $ = id => document.getElementById(id);
-const DEFAULTS = { resumeMode: 'tailor', tailorUrl: 'http://localhost:5070', accessKey: '', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: true, useAi: true, autoDelay: 15, waitForMe: false, waitMinutes: 5 };
+const DEFAULTS = { resumeMode: 'tailor', tailorUrl: 'http://localhost:5070', accessKey: '', tailorTimeout: 180, threshold: 0.6, autoRun: false, displayResumePath: true, useAi: true, autoDelay: 15, waitForMe: false, waitMinutes: 5, waitSound: true };
 
 let settings = { ...DEFAULTS };
 let tabId = null;
@@ -563,6 +563,7 @@ async function loadSettings() {
   settings.waitMinutes = JAFLimits.clampWaitMinutes(settings.waitMinutes);
   $('autoDelay').value = settings.autoDelay;
   $('waitForMe').checked = !!settings.waitForMe;
+  $('waitSound').checked = settings.waitSound !== false;
   $('waitMinutes').value = settings.waitMinutes;
   for (const k of WEBSITE_SETTINGS) $(k).closest('label').hidden = !!connection;
   $('websiteSettings').hidden = !connection;
@@ -587,7 +588,7 @@ async function saveSettings() {
     tailorTimeout: Math.max(10, Number($('tailorTimeout').value) || 180),
     threshold: Math.min(0.95, Math.max(0.4, Number($('threshold').value) || 0.6)), autoRun: $('autoRun').checked,
     displayResumePath: $('displayResumePath').checked, useAi: $('useAi').checked,
-    autoDelay: settings.autoDelay, autoDelayHere: settings.autoDelayHere, waitForMe: settings.waitForMe, waitMinutes: settings.waitMinutes, workdayWhere: $('workdayWhere').value === 'server' ? 'server' : 'chrome' };
+    autoDelay: settings.autoDelay, autoDelayHere: settings.autoDelayHere, waitForMe: settings.waitForMe, waitMinutes: settings.waitMinutes, waitSound: settings.waitSound, workdayWhere: $('workdayWhere').value === 'server' ? 'server' : 'chrome' };
   const f = $('fixedFile').files[0];
   const toSet = { settings };
   if (f) toSet.fixedResume = await blobToFile(f, f.name);
@@ -601,13 +602,14 @@ async function saveSettings() {
 async function saveRunPrefs(pause) {
   settings.autoDelay = JAFLimits.clampPause($('autoDelay').value);
   settings.waitForMe = $('waitForMe').checked;
+  settings.waitSound = $('waitSound').checked;
   settings.waitMinutes = JAFLimits.clampWaitMinutes($('waitMinutes').value);
   if (pause) settings.autoDelayHere = true;
   $('autoDelay').value = settings.autoDelay;
   $('waitMinutes').value = settings.waitMinutes;
   const { settings: saved } = await chrome.storage.local.get('settings');
   await chrome.storage.local.set({ settings: { ...(saved || {}), autoDelay: settings.autoDelay, waitForMe: settings.waitForMe,
-    waitMinutes: settings.waitMinutes, ...(settings.autoDelayHere ? { autoDelayHere: true } : {}) } });
+    waitMinutes: settings.waitMinutes, waitSound: settings.waitSound, ...(settings.autoDelayHere ? { autoDelayHere: true } : {}) } });
 }
 
 // ---------- jobs from the database ----------
@@ -744,6 +746,7 @@ async function waitForSubmit(tabId) {
 // { done: true } | { password } | null (Skip, a newer question, or no answer in time: 10 minutes, or a wait's deadline).
 // What is typed goes only to the filler, never into the page's history or the panel's own storage.
 let askOpen = null;
+const soundOn = () => settings.waitSound !== false;
 function askInPanel({ kind, text, signal, confirmLabel, deadline }) {
   if (askOpen) askOpen(null);
   return new Promise(resolve => {
@@ -755,6 +758,7 @@ function askInPanel({ kind, text, signal, confirmLabel, deadline }) {
       askOpen = null;
       clearTimeout(timer);
       clearInterval(tick);
+      JAFAlarm.stopAlarm();
       countdown.hidden = true;
       signal?.removeEventListener('abort', cancel);
       box.hidden = true;
@@ -789,6 +793,8 @@ function askInPanel({ kind, text, signal, confirmLabel, deadline }) {
     };
     $('askSkip').onclick = () => done(null);
     box.hidden = false;
+    // The alarm rings while the filler waits on the person (work/20261208-wait-for-me-sound).
+    if ((wait || kind === 'done') && soundOn()) JAFAlarm.startAlarm();
     if (!input.hidden) input.focus();
   });
 }
@@ -832,6 +838,7 @@ async function applyWorkdayHere(job) {
         submit: !!(batch && currentMode() === 'auto' && job.applicationId), applicationId: Number.isInteger(job.applicationId) ? job.applicationId : null,
         jobRegion: job.region === 'us' ? 'us' : '', useAi: !!settings.useAi, say, stop, ask: askInPanel, company: job.company || '',
         waitMinutes: settings.waitForMe ? JAFLimits.clampWaitMinutes(settings.waitMinutes) : 0,
+        alarm: { start: () => { if (soundOn()) JAFAlarm.startAlarm(); }, stop: () => JAFAlarm.stopAlarm() },
         focus: async () => { const tab = await chrome.tabs.update(tabId, { active: true }); if (tab) await chrome.windows.update(tab.windowId, { focused: true }); },
         onSubmit: () => { if (jobWatch && jobWatch.reason) return false; if (jobWatch) jobWatch.submitting = true; return true; } });
     } catch (e) {
@@ -1163,8 +1170,14 @@ document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () =>
   $(t.dataset.tab).classList.add('active');
   if (t.dataset.tab === 'bank') renderBank();
 }));
-$('runBtn').addEventListener('click', run);
-$('batchStart').addEventListener('click', startBatch);
+// A click lets later beeps play (Chrome may refuse sound that no click started).
+const unlockSound = () => { if (soundOn()) JAFAlarm.unlock(); };
+$('runBtn').addEventListener('click', () => { unlockSound(); run(); });
+$('batchStart').addEventListener('click', () => { unlockSound(); startBatch(); });
+$('waitSound').addEventListener('change', () => {
+  if ($('waitSound').checked) JAFAlarm.unlock(); else JAFAlarm.stopAlarm();
+  saveRunPrefs(false);
+});
 $('waitForMe').addEventListener('change', () => saveRunPrefs(false));
 $('waitMinutes').addEventListener('change', () => saveRunPrefs(false));
 $('autoDelay').addEventListener('change', () => saveRunPrefs(true));
