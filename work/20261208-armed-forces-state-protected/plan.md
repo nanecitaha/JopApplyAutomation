@@ -59,3 +59,5 @@ None.
 - 2026-12-08 Failing tests committed and locked (4 of 8 fail: AC-1 in both copies)
 - 2026-12-08 Fix committed: both recovery.js copies skip military-mail state options when checking protection
 - 2026-12-08 smart-filler npm test: 249 pass, 3 fail; 2 were a missing Python env in the worktree (pass after linking it), 1 is pre-existing on main (postings.json lists 4 postings)
+- 2026-12-08 Live run 1 collided with another worktree's live run (shared Chrome profiles); only Acxiom ran (ready)
+- 2026-12-08 Live run 2 (no --submit): ℹ pass 6, ℹ fail 2. Acxiom and Flexera ready at Review. Highmark: job closed and account needs_human before the run; Summit: My Experience From/To dates left. Neither touches State or this change. State was not asked on any posting (addresses already saved on these accounts).
