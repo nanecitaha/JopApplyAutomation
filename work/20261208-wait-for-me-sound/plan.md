@@ -102,7 +102,8 @@ first; if it is still refused, nothing throws, the wait goes on silently, and th
 Revert the PR on GitHub. No data or settings migrate; a saved `waitSound` key is simply ignored by the old code.
 
 ## Divergences
-None yet.
+- None in the code. Size: code and README 114 added, 15 removed (budget ~110). The whole branch is 563 added, 15 removed, most of it the locked acceptance test file and these work notes.
+- The live Workday run could not reach `fail 0`. Highmark's posting is closed ("The job is no longer open"), and Summit Racing stops on its From/To date boxes. Both happened the same way in run 2026-12-08T20-07-52Z, before this branch. The live runner uses smart-filler/src/cli.js and loads no filler/ code, so the sign-in alarm in filler/workday/run.js is covered by the panel acceptance test and by reading the code.
 
 ## Progress
 - 2026-12-08 Plan committed
@@ -112,3 +113,4 @@ None yet.
 - 2026-12-08 Live run 2 (data/smart-filler/live/2026-12-09T01-27-17-967Z): Acxiom and Flexera ready at Review; Highmark "closed" (job no longer open) and Summit Racing needs_human on From/To dates, both the same in the 2026-12-08T20-07-52Z run before this branch. ℹ pass 6, fail 2, skipped 5. Not caused by this change (the live runner uses smart-filler/src/cli.js, not the extension).
 - 2026-12-08 smart-filler npm test: 254 pass, 3 fail; 2 were the missing server/venv in this worktree (pass 5/5 once linked), 1 (postings.json lists 4) fails on main too
 - 2026-12-08 Verify round 1: PASS
+- 2026-12-08 Simplifier: removed try/catch around alarm calls in run.js; 43/43 panel and wait tests pass, evidence-check passes
