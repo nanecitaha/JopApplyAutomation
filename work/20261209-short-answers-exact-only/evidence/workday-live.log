@@ -1,0 +1,80 @@
+
+> job-smart-filler@0.1.0 test:workday-live
+> node test/live/run.js
+
+Acxiom (1 of 4): filling…
+  ready: Filled every page; stopped at Review without submitting. (its window stays open)
+Flexera (2 of 4): filling…
+  ready: Filled every page; stopped at Review without submitting. (its window stays open)
+Highmark Health (3 of 4): filling…
+  closed: The job is no longer open. (its window stays open)
+Summit Racing Equipment (4 of 4): filling…
+  needs_human: My Experience: required field(s) left for you: From; To (Actual or Expected) (its window stays open)
+Run record: /Users/vildantahananeci/Desktop/Projects/JopApplyAutomation/data/smart-filler/live/2026-12-10T01-02-19-872Z/run.json
+✔ test_ac2_live_run_opened_only_the_listed_postings_on_their_own_sites (2.406041ms)
+﹣ test_ac4_a_site_with_no_saved_account_gets_one_made_and_verified_from_the_mailbox (0.102833ms) # every posting's site already had a saved account before this run, so none was made: AC-4 needs a run where a site has none
+✖ test_ac5_a_saved_account_is_signed_in_with_and_the_site_keeps_one_account (1.093ms)
+✖ test_ac6_without_submit_every_posting_stops_at_review_never_clicks_submit_and_stays_open (2.285041ms)
+﹣ test_ac7_with_submit_only_typed_postings_are_sent_once_and_at_most_3 (0.109292ms) # this run was not started with --submit (agents never pass it): AC-7's live half is checked only on the owner's own --submit run
+﹣ test_ac8_a_captcha_fails_only_that_posting_with_the_not_solved_message (0.087666ms) # no site showed a CAPTCHA in this run, so AC-8 could not be checked live
+✔ test_ac9_no_saved_password_appears_in_the_run_record_or_its_logs (298.462625ms)
+✔ test_ac10_the_run_record_shows_no_email_password_or_answer (280.862792ms)
+✔ test_ac1_live_box_field_missing_from_experience_json_gets_no_ai_call_and_names_experience_json (6.609959ms)
+﹣ test_ac2_live_box_field_with_its_own_value_is_repaired_from_that_value_only (0.933334ms) # No job or school box value from experience.json failed to stick and reached the repair step in this run.
+✔ test_ac4_live_needs_you_line_for_a_missing_box_value_never_says_changes_your_saved_answer (0.98ms)
+﹣ test_ac10_live_acxiom_account_is_made_past_the_i_understand_box_and_the_posting_reaches_review (0.76725ms) # Acxiom (acxiomllc.wd5.myworkdayjobs.com): the run made no account (an account was already saved: verified), so the sign-up form could not be checked
+✔ test_ac10_no_posting_in_the_live_run_was_refused_for_an_unticked_sign_up_box (0.185ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 6
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 5
+ℹ todo 0
+ℹ duration_ms 794.0955
+
+✖ failing tests:
+
+test at test/live/acceptance-20261123-workday-real-url-tests.test.js:133:1
+✖ test_ac5_a_saved_account_is_signed_in_with_and_the_site_keeps_one_account (1.093ms)
+  AssertionError [ERR_ASSERTION]: Highmark Health (highmarkhealth.wd1.myworkdayjobs.com): signing in with the saved account did not work
+  + actual - expected
+  
+  + 'needs_human'
+  - 'verified'
+  
+      at TestContext.<anonymous> (file:///Users/vildantahananeci/Desktop/Projects/JopApplyAutomation/.claude/worktrees/exciting-benz-aa2c0a/smart-filler/test/live/acceptance-20261123-workday-real-url-tests.test.js:142:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1201:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+      at Test.postRun (node:internal/test_runner/test:1330:19)
+      at Test.run (node:internal/test_runner/test:1258:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'needs_human',
+    expected: 'verified',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at test/live/acceptance-20261123-workday-real-url-tests.test.js:151:1
+✖ test_ac6_without_submit_every_posting_stops_at_review_never_clicks_submit_and_stays_open (2.285041ms)
+  AssertionError [ERR_ASSERTION]: Highmark Health (highmarkhealth.wd1.myworkdayjobs.com): it must be filled to Review with nothing blocking it, but its status is "closed" (the run record has its message)
+  
+  'closed' !== 'ready'
+  
+      at TestContext.<anonymous> (file:///Users/vildantahananeci/Desktop/Projects/JopApplyAutomation/.claude/worktrees/exciting-benz-aa2c0a/smart-filler/test/live/acceptance-20261123-workday-real-url-tests.test.js:161:12)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1201:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+      at Test.postRun (node:internal/test_runner/test:1330:19)
+      at Test.run (node:internal/test_runner/test:1258:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'closed',
+    expected: 'ready',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
