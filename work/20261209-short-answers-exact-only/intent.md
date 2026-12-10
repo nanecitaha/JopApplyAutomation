@@ -2,7 +2,7 @@
 id: 20261209-short-answers-exact-only
 title: Short answers match only exactly or through a saved list of short forms; else the AI tries, then the owner
 type: bugfix
-status: draft
+status: ready
 originator: owner
 created: 2026-12-09
 ---
