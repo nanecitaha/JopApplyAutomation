@@ -64,3 +64,5 @@ Revert the PR on GitHub.
 - 2026-12-09 Plan committed
 - 2026-12-09 Failing test committed (AC-1, AC-2, AC-10 failed on main for the bug's reason); fix mode on
 - 2026-12-09 Implemented in bestOption; match-tests: All 105 checks passed; acceptance test 10/10
+- 2026-12-09 Live Workday run: pass 6, fail 2 (Highmark posting closed; same as runs on 2026-12-09 before this change)
+- 2026-12-09 Verify round 1: FAIL (INCOMPLETE: only the live run's fail 0 is open, blocked by the closed Highmark posting; every AC passes)
