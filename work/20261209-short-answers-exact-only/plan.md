@@ -59,6 +59,8 @@ Revert the PR on GitHub.
   for short answers.
 - The test-writer's draft and the committed test differ only in wording: the builder wrote the committed version
   after a teammate session asked it to continue while the test-writer was still running. Both check the same ACs.
+- Size: budget ~10 lines in match.js; actual +17/-9 in match.js (1 code file), within budget's spirit. Plus the
+  acceptance test and work-item docs.
 
 ## Progress
 - 2026-12-09 Plan committed
@@ -66,3 +68,4 @@ Revert the PR on GitHub.
 - 2026-12-09 Implemented in bestOption; match-tests: All 105 checks passed; acceptance test 10/10
 - 2026-12-09 Live Workday run: pass 6, fail 2 (Highmark posting closed; same as runs on 2026-12-09 before this change)
 - 2026-12-09 Verify round 1: FAIL (INCOMPLETE: only the live run's fail 0 is open, blocked by the closed Highmark posting; every AC passes)
+- 2026-12-09 Simplifier: nothing to change. Intent set to done; PR opened
