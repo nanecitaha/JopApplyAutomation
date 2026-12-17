@@ -142,3 +142,10 @@ Other:
 - 2026-12-17 AC-5 on a copy of the real database: 718 before, 299 after the first start, 299 after the second, kept rows
   identical, backup holds 718. Real database untouched (718, user_version 0)
 - 2026-12-17 Live Workday test could not start: the Gmail token is refused (HTTP 400). Needs the owner
+- 2026-12-17 `server/test_real_ai.py`: 5 of 5 pass; real database still 718 entries, user_version 0
+- 2026-12-17 smart-filler `npm test`: 263 pass, 2 fail (the two under Divergences). `e2e-batch.js`: 49 of 52, the same 3
+  checks fail on unchanged `origin/main`
+- 2026-12-17 Live Workday run 2026-12-17T16-26-24-532Z, branch server on the copy, no `--submit`: `ℹ pass 6 ℹ fail 2 ℹ
+  skipped 5`. Acxiom and Flexera reached Review; Highmark Health "no longer open" (and its sign-in, on hold); Summit
+  Racing stopped for school dates. The same four results as the runs of 2026-12-09 and 2026-12-10, before this change. Bank
+  count before and after: real 718/718, copy 299/299, with 7 AI calls made on the copy. So AC-9's `ℹ fail 0` is not met
