@@ -150,3 +150,4 @@ Other:
   Racing stopped for school dates. The same four results as the runs of 2026-12-09 and 2026-12-10, before this change. Bank
   count before and after: real 718/718, copy 299/299, with 7 AI calls made on the copy. So AC-9's `ℹ fail 0` is not met
 - 2026-12-17 Verify round 1: FAIL (AC-9 only: live run has 2 failures and test_repair fails, all the same on main; AC-1 to AC-8 pass)
+- 2026-12-17 Simplifier: nothing to change. Waiting for the owner's decision on AC-9
