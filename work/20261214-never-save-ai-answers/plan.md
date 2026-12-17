@@ -133,6 +133,8 @@ Other:
   `test_ac3_postings_list_has_2_or_3_workday_postings` (main lists 4).
 - smart-filler `test_ac13_auto_submit_rules_and_ai_safety_checks_are_unchanged` (20261123-workday-real-url-tests) fails on
   any branch that edits `server.py` or `ai.py`. It passes again once the branch is merged.
+- Size: 17 code, doc and old test files against about 14 budgeted, because of `test_real_ai.py`, two comment-only files
+  and the two tests outside the spec. About 160 lines added and 246 removed there, plus the new acceptance tests.
 
 ## Progress
 - 2026-12-16 18:25 Plan committed. Waiting for the owner's approval (risk: high)
@@ -151,3 +153,4 @@ Other:
   count before and after: real 718/718, copy 299/299, with 7 AI calls made on the copy. So AC-9's `ℹ fail 0` is not met
 - 2026-12-17 Verify round 1: FAIL (AC-9 only: live run has 2 failures and test_repair fails, all the same on main; AC-1 to AC-8 pass)
 - 2026-12-17 Simplifier: nothing to change. Waiting for the owner's decision on AC-9
+- 2026-12-17 Owner accepted AC-9 as a known failure ("Accept, open the PR"). Closing out
