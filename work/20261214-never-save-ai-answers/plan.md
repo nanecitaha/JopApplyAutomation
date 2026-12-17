@@ -113,8 +113,29 @@ into `answer_bank` (`ATTACH` the backup, `INSERT OR IGNORE INTO answer_bank SELE
 everything done since. Restoring the whole backup file also works but loses later work.
 
 ## Divergences
-None yet.
+Old tests of removed behaviour, changed as planned (step 6; the owner approved the two the spec doesn't name):
+- `server/test_server.py`: `LearnedAnswers` removed with the learning code; its one live check (an `auto` entry is never
+  a fact) moved to `SavedAiAnswersAreNotFacts`. The two tests that expected `review = 'pending'` now expect it empty.
+- `finder/test/ui.test.js`: the two review-list tests replaced by one: only your own edit reaches the bank.
+- `finder/test/people.test.js`: `GET /api/review` now expects 404.
+- `smart-filler/test/acceptance-20261124-injection-skip-invent-answers.test.js`: the invented answer is looked for in
+  the dashboard's application details, source `ai`, instead of on the review list.
+- `filler/test-harness/e2e-batch.js`: no longer expects `review = 'pending'`.
+
+Other:
+- Added `CleanupBackup` to `server/test_server.py` (backup holds the removed rows; a failed backup removes nothing).
+- Two comments changed in `filler/content.js` and `filler/lib/match.js`: they described the review list. No behaviour change.
+- Failing on unchanged `origin/main` too, not caused by this item and not fixed here: `test_repair`
+  `test_no_authorized_answer_does_not_call_model`; filler `test_ac3_hand_picked_value_is_saved`; smart-filler
+  `test_ac3_postings_list_has_2_or_3_workday_postings` (main lists 4).
+- smart-filler `test_ac13_auto_submit_rules_and_ai_safety_checks_are_unchanged` (20261123-workday-real-url-tests) fails on
+  any branch that edits `server.py` or `ai.py`. It passes again once the branch is merged.
 
 ## Progress
 - 2026-12-16 18:25 Plan committed. Waiting for the owner's approval (risk: high)
 - 2026-12-16 18:18 Owner approved the plan in chat ("Approve"), including the two test edits the spec doesn't name
+- 2026-12-16 Acceptance tests committed and locked (63ec807)
+- 2026-12-17 Implemented (e68468a). finder 168/168, server files pass except the one test that fails on main
+- 2026-12-17 AC-5 on a copy of the real database: 718 before, 299 after the first start, 299 after the second, kept rows
+  identical, backup holds 718. Real database untouched (718, user_version 0)
+- 2026-12-17 Live Workday test could not start: the Gmail token is refused (HTTP 400). Needs the owner
