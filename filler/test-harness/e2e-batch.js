@@ -332,12 +332,12 @@ const setTitles = () => {
     check(!!statusOf('/ashby-closed').closed_at && !posts['/ashby-closed'], "Ashby's not-found page marks the job closed", reasonOf('/ashby-closed'));
     check(!d.prepare("SELECT 1 FROM applications WHERE job_url LIKE '%nonus%'").get(), 'a non-US job was never offered');
 
-    const sources = d.prepare(`SELECT question, answer, source, review FROM application_answers a JOIN applications p ON p.id = a.application_id WHERE p.job_url = ?`).all(SITE + '/auto');
+    const sources = d.prepare(`SELECT question, answer, source FROM application_answers a JOIN applications p ON p.id = a.application_id WHERE p.job_url = ?`).all(SITE + '/auto');
     const by = q => sources.find(s => s.question.startsWith(q)) || {};
     check(by('First name').source === 'bank_exact', 'bank answer logged as bank');
-    check(by('Describe').source === 'ai' && by('Describe').review === 'pending', 'AI answer logged as AI, waiting for review', JSON.stringify(by('Describe')));
+    check(by('Describe').source === 'ai', 'AI answer logged as AI', JSON.stringify(by('Describe')));
     const bank = d.prepare("SELECT COUNT(*) AS n FROM answer_bank WHERE q LIKE 'Describe%'").get().n;
-    check(bank === 0, 'an AI answer was not saved to the bank without approval');
+    check(bank === 0, 'an AI answer was not saved to the bank');
     const spent = d.prepare('SELECT COUNT(*) AS n, SUM(cost_usd) AS total FROM ai_usage').get();
     check(spent.n > 0 && spent.total > 0, 'AI calls were logged with a cost', JSON.stringify(spent));
     const resume = d.prepare("SELECT source, COUNT(*) AS n FROM resumes GROUP BY source").all();

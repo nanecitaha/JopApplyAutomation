@@ -101,10 +101,10 @@ test('AC-2 (extension batch): the scan does not block on an injection question, 
 
 // ---- AC-10 and AC-8: an Auto Submit batch in the real extension ------------------------------------------------------
 // Req 7: in Auto Submit, an application whose required question got an invented (tier 3) answer is sent, and the answer
-// waits on the dashboard's review list with source ai; a required question that stops under tier 2 still holds its job.
+// is in the application's answer log with source ai; a required question that stops under tier 2 still holds its job.
 // Real: the extension itself (filler/: background worker, panel and content script, loaded into Playwright's Chromium),
 // the server (test/fixtures/injection-skip-auto-server.py: its real routes, answer rules and database) and the
-// dashboard's own review-list query (finder/src/ui.js pendingAnswers). The application forms are mock forms on
+// dashboard's own application details (finder/src/ui.js applicationDetail). The application forms are mock forms on
 // localhost, shaped like the batch check's (filler/test-harness/e2e-batch.js, "/unknown"); their Submit is the only one
 // pressed, and no real site is opened. Faked, because a test can't reach it: the paid AI, by a stand-in that makes up
 // an answer to every question it is asked, with nothing the owner wrote to quote.
@@ -150,7 +150,7 @@ async function startAutoServer(jobs) {
 }
 
 // One Auto batch of the two mock jobs, run once and read by both tests below: what each form received, and what the
-// database holds afterwards (applications, the answer log, the review list, the answer bank).
+// database holds afterwards (applications, the answer log, the dashboard's details, the answer bank).
 let autoBatch;
 function runAutoBatch() {
   autoBatch ??= (async () => {
@@ -198,17 +198,18 @@ function runAutoBatch() {
     }
 
     const { DatabaseSync } = await import('node:sqlite');
-    const { pendingAnswers } = await import('../../finder/src/ui.js');
+    const { applicationDetail } = await import('../../finder/src/ui.js');
     const { forUser } = await import('../../finder/src/shared/scoped.js');
     const db = new DatabaseSync(server.db);
     try {
       return {
         jobs, posts, message: seen.message,
         applications: db.prepare('SELECT job_url, status, reason FROM applications WHERE user_id = ? ORDER BY id').all(server.user),
-        answers: db.prepare(`SELECT p.job_url, a.question, a.answer, a.source, a.review FROM application_answers a
+        answers: db.prepare(`SELECT p.job_url, a.question, a.answer, a.source FROM application_answers a
           JOIN applications p ON p.id = a.application_id AND p.user_id = a.user_id WHERE a.user_id = ? ORDER BY a.id`).all(server.user),
-        // The dashboard's "AI answers to review" list, read by the dashboard's own code.
-        review: pendingAnswers(forUser(db, server.user)),
+        // What the dashboard shows on each application, read by the dashboard's own code.
+        shown: db.prepare('SELECT id FROM applications WHERE user_id = ?').all(server.user)
+          .flatMap(({ id }) => applicationDetail(forUser(db, server.user), id).answers),
         bank: db.prepare('SELECT id, q, answer FROM answer_bank WHERE user_id = ?').all(server.user),
       };
     } finally { db.close(); }
@@ -219,7 +220,7 @@ function runAutoBatch() {
 const MAIDEN = /mother.s maiden name/i;
 const whyNot = (x) => JSON.stringify({ batch: x.message, applications: x.applications, answers: x.answers, posts: x.posts }, null, 1);
 
-test('test_ac10_auto_submit_sends_an_application_whose_required_question_got_an_invented_answer_and_lists_it_for_review_as_ai', { timeout: 300000 }, async () => {
+test('test_ac10_auto_submit_sends_an_application_whose_required_question_got_an_invented_answer_and_logs_it_as_ai', { timeout: 300000 }, async () => {
   const x = await runAutoBatch();
   const [[invented], [held]] = x.jobs;
   const sent = x.posts['/apply/maiden-name'] || [];
@@ -228,9 +229,8 @@ test('test_ac10_auto_submit_sends_an_application_whose_required_question_got_an_
   assert.equal(x.applications.find((a) => a.job_url === invented)?.status, 'applied', whyNot(x));
   const logged = x.answers.find((a) => a.job_url === invented && MAIDEN.test(a.question));
   assert.equal(logged?.source, 'ai', 'the invented answer is logged as source ai: ' + whyNot(x));
-  assert.equal(logged?.review, 'pending', 'and waits for the owner\'s review: ' + whyNot(x));
-  const listed = x.review.find((a) => MAIDEN.test(a.question));
-  assert.equal(listed?.answer, INVENTED, 'the invented answer is on the dashboard\'s review list: ' + JSON.stringify(x.review));
+  const listed = x.shown.find((a) => MAIDEN.test(a.question));
+  assert.deepEqual([listed?.answer, listed?.source], [INVENTED, 'ai'], 'the dashboard shows the invented answer: ' + JSON.stringify(x.shown));
   // The other half of Req 7: a required tier 2 question with nothing saved still holds its job for the owner.
   assert.equal((x.posts['/apply/citizen'] || []).length, 0, 'a job whose required tier 2 question waits for the owner is not sent: ' + whyNot(x));
   assert.equal(x.applications.find((a) => a.job_url === held)?.status, 'needs_human', whyNot(x));
@@ -241,5 +241,5 @@ test('test_ac8_auto_submit_does_not_save_the_invented_answer_to_the_answer_bank'
   const logged = x.answers.find((a) => MAIDEN.test(a.question) && a.source === 'ai' && a.answer === INVENTED);
   assert.ok(logged, 'an answer must have been invented and sent first: ' + whyNot(x));
   const saved = x.bank.filter((e) => MAIDEN.test(e.q) || e.answer === INVENTED);
-  assert.deepEqual(saved, [], 'an AI-invented answer was saved to the answer bank without the owner\'s approval');
+  assert.deepEqual(saved, [], 'an AI-invented answer was saved to the answer bank');
 });

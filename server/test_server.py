@@ -326,7 +326,7 @@ class Batches(Base):
         self.web.post(f"/applications/{job['applicationId']}/finish", json={'outcome': 'applied', 'answers': []})
         self.assertIsNotNone(self.conn.execute('SELECT submitted_at FROM applications').fetchone()[0])
 
-    def test_answers_are_logged_and_ai_ones_wait_for_review(self):
+    def test_answers_are_logged_with_their_source(self):
         add_job(self.conn, 1)
         run = self.web.post('/batch/start', json={'count': 1}).get_json()['runId']
         job = self.web.post('/batch/next', json={'runId': run}).get_json()
@@ -334,9 +334,9 @@ class Batches(Base):
             {'question': 'Email', 'answer': 'a@b.c', 'source': 'bank_exact'},
             {'question': 'Why us?', 'answer': 'Because', 'source': 'ai', 'required': True}]})
         rows = self.conn.execute('SELECT source, review, required FROM application_answers ORDER BY id').fetchall()
-        self.assertEqual([tuple(r) for r in rows], [('bank_exact', None, 0), ('ai', 'pending', 1)])
+        self.assertEqual([tuple(r) for r in rows], [('bank_exact', None, 0), ('ai', None, 1)])
 
-    def test_generic_and_default_answers_are_on_the_review_list_too(self):
+    def test_generic_and_default_answers_are_logged_with_their_source_too(self):
         add_job(self.conn, 1)
         run = self.web.post('/batch/start', json={'count': 1}).get_json()['runId']
         job = self.web.post('/batch/next', json={'runId': run}).get_json()
@@ -344,7 +344,7 @@ class Batches(Base):
             {'question': 'Shift?', 'answer': 'Day', 'source': 'ai_generic'}, {'question': 'Why?', 'answer': 'x', 'source': 'default'},
             {'question': 'Gender', 'answer': 'Decline', 'source': 'eeo'}]})
         rows = self.conn.execute('SELECT source, review FROM application_answers ORDER BY id').fetchall()
-        self.assertEqual([tuple(r) for r in rows], [('ai_generic', 'pending'), ('default', 'pending'), ('eeo', None)])
+        self.assertEqual([tuple(r) for r in rows], [('ai_generic', None), ('default', None), ('eeo', None)])
 
 
 class FieldAgent(Base):
@@ -419,50 +419,51 @@ class ApplicationLimits(Base):
         self.assertIn('40 field-agent actions', step['reason'])
 
 
-class LearnedAnswers(Base):
-    """Step 3 (docs/no-stop-filler.md): the AI's choice answers go into the answer bank by themselves."""
-    QS = [{'id': '1', 'question': 'Willing to work weekends?', 'kind': 'radio', 'options': ['Yes', 'No']},
-          {'id': '2', 'question': 'Why do you want this job?', 'kind': 'textarea'},
-          {'id': '3', 'question': 'Years of Python experience', 'kind': 'select', 'options': ['0-2', '3-5', '6+']},
-          {'id': '4', 'question': 'Will you require sponsorship?', 'kind': 'radio', 'options': ['Yes', 'No']},
-          {'id': '5', 'question': 'Preferred shift (required)', 'kind': 'select', 'options': ['Day', 'Night']},
-          {'id': '6', 'question': 'I agree to the terms', 'kind': 'check1'},
-          {'id': '7', 'question': 'Earliest start date', 'kind': 'select', 'options': ['Now', 'Later']}]
-
-    def answers(self):
-        mk = lambda a, s='ai': {'status': 'answered', 'answer': a, 'reason': None, 'source': s}
-        return {'1': mk('Yes'), '2': mk('Because.'), '3': mk('6+'), '4': mk('No'), '5': mk('Day', 'default'), '6': mk('Yes', 'ai_generic'), '7': mk('Now')}
-
-    def test_only_reusable_choice_answers_are_kept(self):
-        entries = ai.learned_entries(self.QS, self.answers(), {}, 'https://job/1', 123)
-        self.assertEqual([(e['q'], e['answer'], e['source']) for e in entries],
-                         [('Willing to work weekends?', 'Yes', 'ai'), ('Preferred shift (required)', 'Day', 'default'), ('I agree to the terms', 'Yes', 'ai_generic')])
-        e = entries[0]
-        self.assertEqual((e['auto'], e['jobUrl'], e['options'], e['aliases'], e['verify']), (True, 'https://job/1', ['Yes', 'No'], ['willing to work weekends'], False))
-        self.assertTrue(e['id'].startswith('auto_'))
-        self.assertEqual(ai.learned_entries(self.QS, self.answers(), {}, None, 0)[0]['id'], e['id'])  # same question, same entry
-
-    def test_an_unreviewed_ai_answer_is_never_sent_back_as_a_fact(self):
+class SavedAiAnswersAreNotFacts(Base):
+    """The AI's answers are never saved to the bank (20261214-never-save-ai-answers); one marked auto is no fact."""
+    def test_an_auto_entry_is_never_sent_to_the_ai_as_a_fact(self):
         bank = {'auto_1': {'id': 'auto_1', 'q': 'Willing to work weekends?', 'answer': 'Yes', 'auto': True, 'source': 'ai'},
                 'mine': {'id': 'mine', 'q': 'Preferred shift', 'answer': 'Day', 'auto': False, 'source': 'ai'}}
         facts = ai.facts_from_bank(bank)
         self.assertNotIn('weekends', facts)
         self.assertIn('Preferred shift: Day', facts)
 
-    def test_what_the_bank_already_has_is_never_replaced(self):
-        bank = {'mine': {'id': 'mine', 'q': 'Weekends?', 'aliases': ['willing to work weekends'], 'answer': 'No'}}
-        self.assertNotIn('Willing to work weekends?', [e['q'] for e in ai.learned_entries(self.QS, self.answers(), bank)])
 
-    def test_the_question_wording_matches_the_extensions(self):
-        import subprocess
-        samples = ['Are you legally authorized to work in the United States? *', 'What’s your preferred position (required)',
-                   'Do you need visa sponsorship (e.g. H-1B)?', 'C#/.NET years - 5+', "  Willing to relocate?? (U.S.A.)  "]
-        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-        script = ("const vm=require('vm'),fs=require('fs');const g={};vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{globalThis:g});"
-                  "process.stdout.write(JSON.stringify(JSON.parse(process.argv[2]).map(g.JAFMatch.normalize)))")
-        out = subprocess.run(['node', '-e', script, os.path.join(root, 'filler', 'lib', 'match.js'), json.dumps(samples)],
-                             capture_output=True, text=True, encoding='utf-8', timeout=60)
-        self.assertEqual(json.loads(out.stdout), [ai.normalize_question(s) for s in samples], out.stderr)
+class CleanupBackup(unittest.TestCase):
+    """The one-time removal of AI entries copies the whole database first (store.remove_ai_bank_entries)."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.path = os.path.join(self.dir, 'jobs.db')
+        conn = store.connect(self.path)
+        admin = store.first_admin(conn, 'Test Person', 'test@example.com')
+        conn.uid = admin
+        store.upsert_bank(conn, [{'id': 'auto_1', 'q': 'Travel?', 'answer': 'Yes', 'auto': True}, {'id': 'reviewed_1', 'q': 'Nights?', 'answer': 'Yes'},
+                                 {'id': 'mine', 'q': 'Shift?', 'answer': 'Day'}])
+        conn.execute('PRAGMA user_version = 0')  # as before this change
+        conn.commit()
+        conn.close()
+
+    def ids(self, path):
+        conn = sqlite3.connect(path)
+        try:
+            return [r[0] for r in conn.execute('SELECT id FROM answer_bank ORDER BY id')]
+        finally:
+            conn.close()
+
+    def backups(self):
+        return [f for f in os.listdir(self.dir) if f.endswith('-before-ai-answer-cleanup')]
+
+    def test_the_backup_holds_every_entry_that_was_removed(self):
+        store.connect(self.path).close()
+        self.assertEqual(self.ids(self.path), ['mine'])
+        self.assertEqual(len(self.backups()), 1)
+        self.assertEqual(self.ids(os.path.join(self.dir, self.backups()[0])), ['auto_1', 'mine', 'reviewed_1'])
+
+    def test_nothing_is_removed_when_the_backup_fails(self):
+        with mock.patch.object(store, 'back_up', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            store.connect(self.path)
+        self.assertEqual(self.ids(self.path), ['auto_1', 'mine', 'reviewed_1'])
 
 
 class LeverAndAshby(Base):

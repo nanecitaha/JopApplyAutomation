@@ -32,8 +32,7 @@ QUEUE_ATS = ('greenhouse', 'ashby', 'lever', 'workday')
 PLATFORM_NAMES = {'greenhouse': 'Greenhouse', 'ashby': 'Ashby', 'lever': 'Lever', 'workday': 'Workday'}
 JOB_STATUS = {'applied': 'Applied', 'needs_human': 'NeedsHuman', 'unconfirmed': 'Unconfirmed', 'skipped': 'Skipped', 'account_issue': 'AccountIssue'}
 OUTCOMES = set(JOB_STATUS) | {'closed'}
-# Answers the AI or the no-stop ladder gave (docs/no-stop-filler.md): each waits on the dashboard's review list, which
-# is the audit list. ai_generic: the second try; default: the fixed default with no AI.
+# Answers the AI or the no-stop ladder gave (docs/no-stop-filler.md). ai_generic: the second try; default: the fixed default with no AI.
 AI_SOURCES = ('ai', 'ai_generic', 'default')
 NOT_SENT_REASON = 'The site rejected the form'  # the filler's reason when Submit showed errors (panel.js autoSubmit)
 
@@ -94,6 +93,44 @@ def migrate(conn):
     conn.commit()
     allow_cover_letter_files(conn)
     add_columns(conn)
+    remove_ai_bank_entries(conn)
+
+
+def remove_ai_bank_entries(conn):
+    """Once per database: deletes the answer-bank entries that came from the AI, for every person (the owner's words,
+    2026-12-14): the ones it saved by itself (auto) and the ones approved on the old review list (reviewed_...). The
+    whole database is copied next to itself first. PRAGMA user_version 1 marks it done."""
+    if conn.execute('PRAGMA user_version').fetchone()[0] >= 1:
+        return
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        if conn.execute('PRAGMA user_version').fetchone()[0] < 1:  # another program may have just done it
+            ours = r"json_extract(data, '$.auto') = 1 OR id LIKE 'reviewed\_%' ESCAPE '\'"
+            count = conn.execute(f'SELECT COUNT(*) FROM answer_bank /* every person */ WHERE {ours}').fetchone()[0]
+            if count:
+                backup = back_up(conn, 'before-ai-answer-cleanup')
+                conn.execute(f'DELETE FROM answer_bank /* every person */ WHERE {ours}')
+                print(f'Removed {count} AI answers from the answer bank. Backup: {backup}', flush=True)
+            conn.execute('PRAGMA user_version = 1')
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def back_up(conn, why):
+    """Copies the database, as last committed, to <path>.backup-<date>-<why>. Returns that path (None in memory)."""
+    path = conn.execute('PRAGMA database_list').fetchone()[2]
+    if not path:
+        return None
+    target = f'{path}.backup-{datetime.now():%Y-%m-%d}-{why}'
+    source, copy = sqlite3.connect(path, timeout=10), sqlite3.connect(target)
+    try:
+        source.backup(copy)
+    finally:
+        source.close()
+        copy.close()
+    return target
 
 
 def add_columns(conn):
@@ -599,16 +636,15 @@ def finish_application(conn, application_id, outcome, reason, answers, resume_so
 
 
 def log_answers(conn, application_id, answers):
-    """The application's answer log, replaced by these answers. AI ones wait on the dashboard's review list."""
+    """The application's answer log, replaced by these answers."""
     conn.execute('DELETE FROM application_answers WHERE user_id = ? AND application_id = ?', (uid(conn), application_id))
     for a in answers or []:
         source = str(a.get('source') or 'none')
         conn.execute("""INSERT INTO application_answers
-                        (user_id, application_id, question, kind, options, answer, source, entry_id, required, note, review, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (user_id, application_id, question, kind, options, answer, source, entry_id, required, note, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                      (uid(conn), application_id, str(a.get('question') or ''), a.get('kind'), json.dumps(a.get('options') or []),
-                      str(a.get('answer') or ''), source, a.get('entryId'), int(bool(a.get('required'))), a.get('note'),
-                      'pending' if source in AI_SOURCES else None, now()))
+                      str(a.get('answer') or ''), source, a.get('entryId'), int(bool(a.get('required'))), a.get('note'), now()))
     conn.commit()
 
 

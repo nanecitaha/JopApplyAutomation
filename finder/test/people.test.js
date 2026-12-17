@@ -71,7 +71,7 @@ test('each person sees only their own jobs, searches, settings, applications, an
     assert.equal(mine.spend_limit_usd, 50);
     assert.equal(mine.limitCapped, undefined);
     assert.deepEqual((await f.other('/api/applications')).data, []);
-    assert.deepEqual((await f.other('/api/review')).data, []);
+    assert.equal((await f.other('/api/review')).status, 404); // the review list was removed
     assert.deepEqual((await f.other('/api/queue/orders')).data, []);
     assert.equal((await f.admin('/api/applications')).data.length, 1);
     assert.equal((await f.admin('/api/queue/orders')).data.length, 1);
