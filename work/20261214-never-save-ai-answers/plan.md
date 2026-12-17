@@ -124,6 +124,9 @@ Old tests of removed behaviour, changed as planned (step 6; the owner approved t
 
 Other:
 - Added `CleanupBackup` to `server/test_server.py` (backup holds the removed rows; a failed backup removes nothing).
+- `server/test_real_ai.py` opened the owner's real database through `store.connect`, so running it on this branch would
+  have run the cleanup before the owner merged. It now opens it without upgrading; it still checks and records the same
+  spending. It was not run before this fix.
 - Two comments changed in `filler/content.js` and `filler/lib/match.js`: they described the review list. No behaviour change.
 - Failing on unchanged `origin/main` too, not caused by this item and not fixed here: `test_repair`
   `test_no_authorized_answer_does_not_call_model`; filler `test_ac3_hand_picked_value_is_saved`; smart-filler

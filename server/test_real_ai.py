@@ -15,6 +15,7 @@ and answers go to a temporary database; only the spending record is written to t
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -126,7 +127,9 @@ class RealAi(unittest.TestCase):
                       '(README.md, "private/" files). The real-AI tests need it.')
         if not os.path.isfile(REAL_DB):
             self.fail(f'The owner\'s database {REAL_DB} was not found, so the real-AI tests have no spending record to add to.')
-        self.real = store.connect(REAL_DB)
+        # Not store.connect: that upgrades the database (store.migrate), which only the owner's own start of Job Apply may do.
+        self.real = sqlite3.connect(REAL_DB, timeout=10, factory=store.Connection)
+        self.real.row_factory = sqlite3.Row
         self.real.uid = owner_id(self.real)
         if not self.real.uid:
             self.fail(f'No admin user in {REAL_DB}, so the real-AI tests have no spending record to add to.')
