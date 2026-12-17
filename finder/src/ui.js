@@ -275,7 +275,6 @@ export function applyView(db) {
     applications: counts,
     queueReady: queueRows.filter((r) => r.described).length,
     queueNeedsDescription: queueRows.filter((r) => !r.described).length,
-    pendingReview: db.prepare("SELECT COUNT(*) AS n FROM application_answers WHERE user_id = ? AND review = 'pending'").get(uidOf(db)).n,
     limits: { ...limits },
     wallet: walletOf(db),
   };
@@ -295,7 +294,7 @@ export function applicationDetail(db, id) {
   const application = db.prepare(`SELECT ${APPLICATION_COLUMNS} FROM applications a LEFT JOIN user_jobs u ON u.url = a.job_url AND u.user_id = a.user_id
     WHERE a.user_id = ? AND a.id = ?`).get(uidOf(db), Number(id));
   if (!application) throw fail(404, 'No such application.');
-  const answers = db.prepare(`SELECT id, question, kind, options, answer, source, required, note, review, corrected_answer AS correctedAnswer FROM application_answers
+  const answers = db.prepare(`SELECT id, question, kind, options, answer, source, required, note, corrected_answer AS correctedAnswer FROM application_answers
     WHERE user_id = ? AND application_id = ? ORDER BY id`).all(uidOf(db), Number(id))
     .map((a) => ({ ...a, options: JSON.parse(a.options || '[]'), sensitive: globalThis.JAFMatch.SENSITIVE.test(a.question) }));
   const resume = findResume(db, application.id);
@@ -335,12 +334,6 @@ function resumeFile(db, id, allowedDirs) {
   return real;
 }
 
-export function pendingAnswers(db) {
-  return db.prepare(`SELECT a.id, a.question, a.answer, a.kind, p.company, p.title FROM application_answers a
-    JOIN applications p ON p.id = a.application_id AND p.user_id = a.user_id
-    WHERE a.user_id = ? AND a.review = 'pending' ORDER BY a.id DESC LIMIT 100`).all(uidOf(db));
-}
-
 const answerRow = (db, id) => {
   const row = db.prepare('SELECT id, question, answer, kind, options, application_id AS applicationId FROM application_answers WHERE user_id = ? AND id = ?').get(uidOf(db), Number(id));
   if (!row) throw fail(404, 'No such answer.');
@@ -357,35 +350,13 @@ function saveToBank(db, row, answer, now) {
   const stamp = now.getTime();
   const existing = db.prepare('SELECT data FROM answer_bank WHERE user_id = ?').all(uidOf(db)).map((r) => JSON.parse(r.data)).find((e) => (e.aliases ?? []).includes(alias));
   if (existing && LOCKED_BANK.has(existing.id)) throw fail(403, 'Your name is locked. Ask the admin to change it.');
-  // Approving or correcting the AI's saved answer makes it the person's own: no longer "auto".
   const entry = existing
     ? { ...existing, answer, updatedAt: stamp, auto: false }
-    : { id: `reviewed_${row.id}`, q: row.question, aliases: [alias], notAliases: [], answer, hints: [], verify: false, options: JSON.parse(row.options || '[]'), uses: 0, createdAt: stamp, updatedAt: stamp };
+    : { id: `edited_${row.id}`, q: row.question, aliases: [alias], notAliases: [], answer, hints: [], verify: false, options: JSON.parse(row.options || '[]'), uses: 0, createdAt: stamp, updatedAt: stamp };
   db.prepare(`INSERT INTO answer_bank (user_id, id, q, answer, data, updated_at) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, id) DO UPDATE SET q = excluded.q, answer = excluded.answer, data = excluded.data, updated_at = excluded.updated_at`)
     .run(uidOf(db), entry.id, entry.q, entry.answer, JSON.stringify(entry), now.toISOString());
   return entry;
-}
-
-// Your review of an AI answer. Approving or correcting it puts it in the answer bank, written as yours.
-export function reviewAnswer(db, { id, action, answer }, now = new Date()) {
-  const row = answerRow(db, id);
-  if (action === 'reject') {
-    db.prepare("UPDATE application_answers SET review = 'rejected' WHERE user_id = ? AND id = ?").run(uidOf(db), row.id);
-    // The AI's answer saved to the bank by itself (an "auto" entry, docs/no-stop-filler.md step 3) goes with it, so the
-    // next form asks again. An entry the person made or approved stays.
-    const alias = globalThis.JAFMatch.normalize(row.question);
-    const auto = db.prepare('SELECT id, data FROM answer_bank WHERE user_id = ?').all(uidOf(db)).map((r) => JSON.parse(r.data))
-      .find((e) => e.auto && (e.aliases ?? []).includes(alias));
-    if (auto) db.prepare('DELETE FROM answer_bank WHERE user_id = ? AND id = ?').run(uidOf(db), auto.id);
-    return { ok: true, removed: auto ? auto.id : null };
-  }
-  if (!['approve', 'correct'].includes(action)) throw fail(400, 'Action must be approve, correct or reject.');
-  const finalAnswer = action === 'correct' ? String(answer ?? '').trim() : row.answer;
-  if (!finalAnswer) throw fail(400, 'Enter the corrected answer.');
-  const entry = saveToBank(db, row, finalAnswer, now);
-  db.prepare('UPDATE application_answers SET review = ?, corrected_answer = ? WHERE user_id = ? AND id = ?').run(action === 'correct' ? 'corrected' : 'approved', action === 'correct' ? finalAnswer : null, uidOf(db), row.id);
-  return { ok: true, entryId: entry.id };
 }
 
 // Your answer to any question on an application, from its details. It applies from the next time this question appears.
@@ -396,7 +367,7 @@ export function editAnswer(db, { id, answer }, now = new Date()) {
   if (!finalAnswer) throw fail(400, 'Enter an answer.');
   if (finalAnswer.length > 5000) throw fail(400, 'That answer is too long.');
   const entry = saveToBank(db, row, finalAnswer, now);
-  db.prepare("UPDATE application_answers SET corrected_answer = ?, review = CASE WHEN review IS NULL THEN NULL ELSE 'corrected' END WHERE user_id = ? AND id = ?").run(finalAnswer, uidOf(db), row.id);
+  db.prepare('UPDATE application_answers SET corrected_answer = ? WHERE user_id = ? AND id = ?').run(finalAnswer, uidOf(db), row.id);
   return { ok: true, entryId: entry.id };
 }
 
@@ -641,8 +612,6 @@ export function createApp({ db, config, runner, schedule, readPage = () => readF
     'POST /api/settings': ({ my, body }) => saveSettings(my, body),
     'GET /api/applications': ({ my, query }) => listApplications(my, query),
     'GET /api/application': ({ my, query }) => applicationDetail(my, query.get('id')),
-    'GET /api/review': ({ my }) => pendingAnswers(my),
-    'POST /api/review': ({ my, body }) => reviewAnswer(my, body, now()),
     'POST /api/answer': ({ my, body }) => editAnswer(my, body, now()),
     'POST /api/reapply': ({ my, body }) => reapply(my, body),
     'POST /api/queue/move': ({ my, body }) => moveJob(my, body),

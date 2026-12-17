@@ -184,8 +184,8 @@
     'child children son daughter sibling brother sister household cousin uncle aunt nephew niece grandparent friend').split(' '));
   const aboutWhom = T => [...T].filter(t => OTHER_PERSON.has(t)).sort().join(' ');
   const samePerson = (A, B) => aboutWhom(A) === aboutWhom(B);
-  // The AI's answer saved by itself (docs/no-stop-filler.md, step 3) is a suggestion waiting on the dashboard's review
-  // list, not something the person said: it never answers a form until they approve it (auto: false).
+  // An entry marked auto is the AI's suggestion, not something the person said, so it never answers a form. None are
+  // made any more (20261214-never-save-ai-answers); this guards against an old copy.
   const unreviewed = e => e.auto === true;
 
   // A saved answer that fits a choice question's options (all of them for "a; b" multi-answers).

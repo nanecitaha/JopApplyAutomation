@@ -1256,7 +1256,7 @@
       // Never save unconfirmed fuzzy matches; an option the filler picked is saved only once you change it yourself.
       if (r && (r.status === 'fuzzy' || r.status === 'site-fuzzy') && !r.resolved && !(r.picked && v !== r.autoValue)) continue;
       if (r && r.resolved === 'wrong' && r.autoValue && v === r.autoValue) continue; // still holds the rejected auto-fill
-      if (r && r.status === 'ai' && v === r.autoValue) continue; // an AI answer goes to the bank only after you approve it
+      if (r && r.status === 'ai' && v === r.autoValue) continue; // an AI answer is never saved to the bank
       if (r && overridden.has(r.entryId)) continue; // holds this job's city, which must not replace your home in the bank
       const linked = r && (r.kind === 'exact' || r.resolved === 'confirm' || (r.status === 'needs' && r.entryId)) ? r.entryId : null;
       items.push({ question: q, answer: v, kind: f.kind, options: f.options || [], entryId: linked, forceNew: !!(r && r.resolved === 'wrong') });

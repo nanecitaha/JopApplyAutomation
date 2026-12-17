@@ -464,11 +464,6 @@ def ai_answer():
             other = result.get('status') == 'answered' and residency_conflict(result.get('answer'), place['location'])
             if other:
                 answers[qid] = {'status': 'unknown', 'answer': '', 'reason': f"It said you live in {other}, but this application gives your location as {place['location']}."}
-        # Learning (docs/no-stop-filler.md, step 3): choice answers go into the answer bank by themselves, marked as the
-        # AI's ("auto"), so the next form gets them from the bank. They're audited on the dashboard's review list.
-        learned = ai.learned_entries(questions, answers, store.get_bank(conn), job['url'] if job else data.get('url'), int(time.time() * 1000))
-        if learned:
-            store.upsert_bank(conn, learned)
     except ai.AiUnavailable as e:
         return jsonify({"ok": False, "message": str(e), "answers": {}})
     return jsonify({"ok": True, "answers": answers})
@@ -585,7 +580,9 @@ def get_bank():
 @app.route('/bank/upsert', methods=['POST'])
 def upsert_bank():
     data = request.json or {}
-    locked = store.upsert_bank(db(), [e for e in data.get('entries', []) if e.get('id')], data.get('deleted', []),
+    # The AI's old entries stay deleted: an extension whose own copy of the bank still has them can send them back.
+    entries = [e for e in data.get('entries', []) if e.get('id') and e.get('auto') is not True and not str(e['id']).startswith('reviewed_')]
+    locked = store.upsert_bank(db(), entries, data.get('deleted', []),
                                admin=g.person['role'] == 'admin')
     # Locked entries (your name) stay as the admin set them; the extension takes these back into its own copy.
     bank = store.get_bank(db())

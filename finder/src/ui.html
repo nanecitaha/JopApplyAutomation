@@ -90,7 +90,6 @@
   #spend-bar.full { background: var(--bad); }
   #spend-line { margin: 8px 0 2px; }
   #spend-detail { margin: 0; font-size: 12px; }
-  .review-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 8px; display: grid; gap: 6px; }
   .pager { display: flex; gap: 10px; align-items: center; justify-content: flex-end; margin-top: 10px; color: var(--muted); }
   #detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100%); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgba(0,0,0,.18); padding: 16px 18px; overflow-y: auto; z-index: 5; }
   #detail[hidden] { display: none; }
@@ -164,12 +163,6 @@
         <tbody id="applications"></tbody>
       </table>
     </div>
-  </details>
-
-  <details class="panel" data-section="review" open>
-    <summary><h2>AI answers to review <span class="muted" id="review-count"></span></h2></summary>
-    <p class="muted">Approve or correct an answer to save it to your answer bank. Until then, the AI writes a new answer each time this question appears.</p>
-    <div id="review"></div>
   </details>
 
   <details class="panel" data-section="smart-filler" id="smart-filler" open>
@@ -832,7 +825,6 @@ async function loadApply() {
   $('#spend-detail').textContent = view.byPurpose.length
     ? view.byPurpose.map((p) => `${p.purpose === 'tech_stack' ? 'Tech stacks' : 'Form answers'} (${p.model}): ${p.calls} calls, ${money(p.cost)}`).join(' · ') + '. This is an estimate from token counts; the Anthropic Console has the actual bill.'
     : 'No AI calls yet.';
-  $('#review-count').textContent = view.pendingReview ? `(${view.pendingReview})` : '';
 }
 
 let myWallet = null;
@@ -901,7 +893,6 @@ function answerEditor(a) {
       await api('/api/answer', { id: a.id, answer: box.value });
       saved.textContent = 'Your answer';
       toast('Saved to your answer bank.');
-      await loadReview();
     }) }, 'Save')));
 }
 
@@ -933,24 +924,6 @@ async function showApplication(id) {
     el('p', { class: 'muted' }, 'Saving an answer puts it in your answer bank, so it applies the next time this question appears. It doesn\u2019t change anything already sent.'),
     app.answers.length ? [...app.answers].sort((a, b) => answerRank(a) - answerRank(b)).map((a) => answerEditor(a)) : el('div', { class: 'muted' }, 'Nothing was logged.'));
   $('#detail').hidden = false;
-}
-
-async function loadReview() {
-  const rows = await api('/api/review');
-  fill($('#review'), rows.length ? rows.map((a) => {
-    const box = el('textarea', { rows: 3 }, a.answer);
-    const send = (action) => attempt(async () => {
-      await api('/api/review', { id: a.id, action, answer: box.value });
-      toast(action === 'reject' ? 'Rejected. Nothing was saved to the bank.' : 'Saved to your answer bank.');
-      await Promise.all([loadReview(), loadApply()]);
-    });
-    return el('div', { class: 'review-card' },
-      el('b', {}, a.question), el('div', { class: 'muted' }, `${a.company ?? ''} - ${a.title ?? ''}`), box,
-      el('div', { class: 'row' },
-        el('button', { class: 'btn small', onclick: send('approve') }, 'Approve'),
-        el('button', { class: 'btn ghost small', onclick: send('correct') }, 'Save my correction'),
-        el('button', { class: 'btn ghost small', onclick: send('reject') }, 'Reject')));
-  }) : el('div', { class: 'muted' }, 'Nothing to review.'));
 }
 
 /* ---------- schedule ---------- */
@@ -1070,14 +1043,14 @@ $('#next').addEventListener('click', () => { offset += PAGE_SIZE; loadJobs(); })
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#detail').hidden = true; });
 
 (async function init() {
-  await attempt(async () => { await Promise.all([loadSummary(), loadJobs(), renderSchedule(), loadSearches(), loadBoards(), loadApply(), loadApplications(), loadReview(), loadApp(), loadOrders()]); })();
+  await attempt(async () => { await Promise.all([loadSummary(), loadJobs(), renderSchedule(), loadSearches(), loadBoards(), loadApply(), loadApplications(), loadApp(), loadOrders()]); })();
   let tick = 0;
   const loop = async () => {
     if (appClosing) return;
     try {
       loadApp();
       const running = await refreshRun();
-      if (!running && ++tick % 8 === 0) { loadSummary(); loadApply(); loadApplications(); loadReview(); }
+      if (!running && ++tick % 8 === 0) { loadSummary(); loadApply(); loadApplications(); }
     } catch { /* the server went away; keep trying */ }
     setTimeout(loop, 2000);
   };
