@@ -117,3 +117,4 @@ None yet.
 
 ## Progress
 - 2026-12-16 18:25 Plan committed. Waiting for the owner's approval (risk: high)
+- 2026-12-16 18:18 Owner approved the plan in chat ("Approve"), including the two test edits the spec doesn't name
