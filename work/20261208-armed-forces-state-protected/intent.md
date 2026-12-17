@@ -2,7 +2,7 @@
 id: 20261208-armed-forces-state-protected
 title: Workday treats "State" as a protected (veteran/identity) question
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-12-08
 ---
