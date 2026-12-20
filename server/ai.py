@@ -111,6 +111,42 @@ def extract_tech_stack(conn, jd, prompt_path, job_url=None):
     return parse_keywords(raw)
 
 
+# ---------- the resume's "Other Skills" line ----------
+OTHER_SKILLS_PROMPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'prompts', 'other-skills-selection-prompt.md')
+OTHER_SKILLS_SCHEMA = {'type': 'object', 'properties': {'keywords': {'type': 'array', 'items': {'type': 'string'}}},
+                       'required': ['keywords'], 'additionalProperties': False}
+
+
+def keywords_not_on_resume(keywords, resume_text):
+    """The keywords the resume doesn't already show, in their order. Matched as whole words in any case, so "Go" isn't
+    found inside "Google"."""
+    return [k for k in keywords if not re.search(rf'(?<!\w){re.escape(k)}(?!\w)', resume_text or '', re.I)]
+
+
+def select_other_skills(conn, keywords, resume_text, job_url=None):
+    """Up to 10 of the job's keywords that aren't on the resume, most important first (the AI ranks them)."""
+    left = keywords_not_on_resume(keywords, resume_text)
+    if not left:
+        return []
+    with open(OTHER_SKILLS_PROMPT, encoding='utf-8') as f:
+        system = f.read()
+    user = f'<job_keywords>\n{json.dumps(left, ensure_ascii=False)}\n</job_keywords>\n\n<resume>\n{resume_text[:20000]}\n</resume>'
+    raw = call_model(conn, 'other_skills', system, user, 1000, 'low', schema=OTHER_SKILLS_SCHEMA, job_url=job_url)
+    try:
+        picked = json.loads(raw)['keywords']
+    except (ValueError, KeyError, TypeError) as e:
+        raise AiReplyBad('The AI did not return a keyword list.') from e
+    by_lower = {k.lower(): k for k in left}
+    chosen = []
+    for word in picked if isinstance(picked, list) else []:
+        k = by_lower.get(str(word).strip().lower())
+        if k and k not in chosen:
+            chosen.append(k)
+    # Fewer than 7 while more are left: top up in the posting's order.
+    chosen += [k for k in left if k not in chosen][:max(0, 7 - len(chosen))]
+    return chosen[:10]
+
+
 # ---------- form answers ----------
 # Never sent to the AI, and neither are your bank answers on them. Only your bank fills these.
 # "Do you have a valid driver's license?" is yes or no. Only the license's own details are private.

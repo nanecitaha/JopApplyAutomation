@@ -159,7 +159,7 @@ const py = path.join(ROOT, 'server/venv/bin/python');
 execFileSync(py, ['-c', 'import sys; from docx import Document; doc = Document(); doc.add_paragraph("Testy Tester"); doc.add_paragraph("{{JOB_DETAILS}}"); doc.save(sys.argv[1])', template]);
 
 fs.writeFileSync(configPath, JSON.stringify({
-  template_path: template, output_dir: path.join(TMP, 'resumes'), placeholder: '{{JOB_DETAILS}}', font_size_pt: 1, font_color_hex: 'FFFFFF',
+  template_path: template, output_dir: path.join(TMP, 'resumes'), placeholder: '{{JOB_DETAILS}}',
   file_name: 'Test_Resume.docx', backup_resume_path: resume, cover_letter_path: coverLetter, db_path: dbPath, prompt_path: path.join(ROOT, 'prompts/jd-keyword-extraction-prompt.md'),
 }));
 const db = () => {

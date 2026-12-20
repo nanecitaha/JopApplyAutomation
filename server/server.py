@@ -10,7 +10,6 @@ import time
 from flask import Flask, g, request, jsonify, send_file
 from flask_cors import CORS
 from docx import Document
-from docx.shared import Pt, RGBColor
 
 import access_key
 import ai
@@ -55,8 +54,6 @@ DB_PATH = project_path(config.get("db_path"))
 PROMPT_PATH = project_path(config.get("prompt_path"))
 STYLE_PATH = project_path(config.get("answer_style_path", "private/answer-style.md"))
 PLACEHOLDER = config.get("placeholder", "{{JOB_DETAILS}}")
-FONT_SIZE = config.get("font_size_pt", 11)
-FONT_COLOR = config.get("font_color_hex", "000000")
 FILE_NAME = config.get("file_name", "Resume.docx")
 # One cover letter for every job (it isn't tailored). config cover_letter_path, else private/cover-letter.pdf or .docx.
 COVER_LETTER_PATHS = [project_path(p) for p in ([config["cover_letter_path"]] if config.get("cover_letter_path")
@@ -214,16 +211,6 @@ def only_the_extension():
 def sanitize_filename(name):
     return re.sub(r'[<>:"/\\|?*]', '', name).strip().replace(" ", "_")
 
-def replace_and_style_text(paragraph, details):
-    if PLACEHOLDER in paragraph.text:
-        paragraph.text = paragraph.text.replace(PLACEHOLDER, details)
-        for run in paragraph.runs:
-            run.font.size = Pt(FONT_SIZE)
-            try:
-                run.font.color.rgb = RGBColor.from_string(FONT_COLOR)
-            except Exception:
-                pass
-
 def replace_keeping_style(paragraph, placeholder, value):
     """Swaps the placeholder for the value in the template's own font, even when Word split it across several runs."""
     while placeholder in paragraph.text:
@@ -291,12 +278,12 @@ def generate_doc():
     # 3. Open template and replace text
     doc = Document(files().template)
     for paragraph in doc.paragraphs:
-        replace_and_style_text(paragraph, details)
+        replace_keeping_style(paragraph, PLACEHOLDER, details)
     for table in doc.tables:
         for row in table.rows:
             for cell in row.cells:
                 for paragraph in cell.paragraphs:
-                    replace_and_style_text(paragraph, details)
+                    replace_keeping_style(paragraph, PLACEHOLDER, details)
     fill_location(doc, data.get('location') or files().home_location)
 
     # 4. Save temporary .docx
@@ -327,15 +314,35 @@ def generate_doc():
 
     return jsonify({"status": "success", "path": folder_path})
 
-def resume_key(stack_text, location):
-    """Everything a tailored resume is made from. None if the template can't be read, so a new one is made."""
+def resume_key(stack_text, location, resume_text=''):
+    """Everything a tailored resume is made from: the template, the job's keywords, the location and the person's resume
+    (which decides the Other Skills picks). None if the template can't be read, so a new one is made."""
     try:
         with open(files().template, 'rb') as f:
             template = hashlib.sha256(f.read()).hexdigest()
     except OSError:
         return None
-    parts = [template, stack_text, location, files().file_name, PLACEHOLDER, FONT_SIZE, FONT_COLOR, LOCATION_PLACEHOLDER]
+    parts = [template, stack_text, location, files().file_name, PLACEHOLDER, LOCATION_PLACEHOLDER,
+             hashlib.sha256((resume_text or '').encode('utf-8')).hexdigest()]
     return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode('utf-8')).hexdigest()
+
+def resume_text():
+    """The person's resume text, or '' when their backup resume can't be read."""
+    try:
+        return ai.read_resume_text(files().backup_resume)
+    except Exception:
+        return ''
+
+def other_skills(conn, keywords, job_url=None, text=None):
+    """The resume's Other Skills line: up to 10 job keywords not on the person's resume, most important first. When the
+    AI can't pick, the first 10 not on the resume, in the posting's order."""
+    text = resume_text() if text is None else text
+    if text:
+        try:
+            return ai.select_other_skills(conn, keywords, text, job_url=job_url)
+        except ai.AiUnavailable as e:
+            print(f"Other Skills picked without the AI: {e}")
+    return ai.keywords_not_on_resume(keywords, text)[:10]
 
 def job_label(job):
     return f"{job['company'] or job['board']} - {job['title']}"
@@ -699,13 +706,15 @@ def tailor():
     print(f"Resume location for {company} - {role}: {location or '(none set)'} ({location_reason})")
     shown_location = f'{location} ({location_reason})' if location else ''
     # A retry of the same job reuses its resume, unless anything that goes into it changed.
-    key = resume_key(stack_text, location)
+    text = resume_text()
+    key = resume_key(stack_text, location, text)
     saved = key and store.saved_resume(db(), job_url, key)
     saved_pdf = saved and os.path.join(saved['folder_path'], os.path.splitext(files().file_name)[0] + '.pdf')
     if saved_pdf and os.path.isfile(saved_pdf):
         print(f"Reusing the resume made {saved['created_at'][:16]} for {company} - {role}")
         return send_resume(saved_pdf, os.path.basename(saved_pdf), 'tailored', '', data, f'{shown_location}, saved resume reused'.lstrip(', '))
-    payload = {'company': company, 'role': role, 'details': stack_text, 'jobUrl': job_url, 'contextKey': key,
+    picked = other_skills(db(), stack_list(stack_text), job_url, text)
+    payload = {'company': company, 'role': role, 'details': ', '.join(picked), 'jobUrl': job_url, 'contextKey': key,
                'techStack': stack_text, 'fullJd': jd, 'copyToClipboard': False, 'location': location}
     try:
         with app.test_request_context('/generate', method='POST', json=payload):
