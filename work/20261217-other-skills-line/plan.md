@@ -83,6 +83,10 @@ Revert the PR on GitHub. Saved resumes stay on disk; old keys no longer match, s
 
 ## Divergences
 - `resume_key` is built from the full keyword list and a hash of the resume text instead of the picked words (see Risks).
+- The styled resume-builder layout (admin template without a `{{JOB_DETAILS}}` paragraph) now also labels the spot
+  "Other Skills: ", which AC-7's locked test asks for; requirement 8 named only the plain layout.
+- Size: budget ~120 lines in ~9 files; actual 90 added, 31 removed in 9 files (code, prompt, config, docs), plus the
+  453-line acceptance test file and the work/ folder (`git diff --shortstat origin/main...HEAD`: 13 files, 688+, 31-).
 
 ## Progress
 - 2026-12-19 Plan committed
@@ -91,3 +95,4 @@ Revert the PR on GitHub. Saved resumes stay on disk; old keys no longer match, s
 - 2026-12-19 Server tests one file at a time: all OK except server/test_repair.py (1 error, same on origin/main, not this change). test_real_ai: Ran 5, OK (AC-8). match-tests: All 105 checks passed. test_launcher: Ran 21, OK. gateway: Ran 56, OK. Workday live run started from this worktree's server (private/ and data/ linked to the main checkout so the server finds the owner's files).
 - 2026-12-19 Workday live run (no --submit) from this branch's server: pass 6, fail 2, skipped 5. Both failures are Highmark Health (posting closed; saved-account sign-in, the on-hold bug); Summit stops for school dates missing from experience.json (known). Acxiom, Flexera and Summit each got a tailored resume with an AI Other Skills pick. The owner's template still styles {{JOB_DETAILS}} 1pt, so the line stays small until the template is edited (spec Q4). Evidence: work/20261217-other-skills-line/evidence/workday-live.txt. e2e-batch harness: 49 of 52 (the 3 failures are closed-job and scraper messages).
 - 2026-12-19 Verify round 1: PASS (evidence-check: all evidence holds up). e2e harness on origin/main: also 49 of 52, same 3 failures.
+- 2026-12-19 Simplifier: no changes. evidence-check: all evidence holds up. Closing out and opening the PR.

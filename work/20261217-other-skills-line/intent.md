@@ -2,7 +2,7 @@
 id: 20261217-other-skills-line
 title: Visible "Other Skills" line instead of hidden keywords
 type: feature        # feature | bugfix | chore
-status: ready        # draft → ready (the spec PR sets this) → done (the build PR sets this) | parked
+status: done         # draft → ready (the spec PR sets this) → done (the build PR sets this) | parked
 originator: owner
 created: 2026-12-17
 ---
