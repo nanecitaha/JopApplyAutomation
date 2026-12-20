@@ -86,3 +86,6 @@ Revert the PR on GitHub. Saved resumes stay on disk; old keys no longer match, s
 
 ## Progress
 - 2026-12-19 Plan committed
+- 2026-12-19 Acceptance tests committed (3dad645): 10 tests, all failing for the missing feature.
+- 2026-12-19 Implemented (12750b4): prompt, ai.select_other_skills, /tailor and generate_doc, resume builder label, config and docs. Acceptance tests: Ran 10, OK.
+- 2026-12-19 Server tests one file at a time: all OK except server/test_repair.py (1 error, same on origin/main, not this change). test_real_ai: Ran 5, OK (AC-8). match-tests: All 105 checks passed. test_launcher: Ran 21, OK. gateway: Ran 56, OK. Workday live run started from this worktree's server (private/ and data/ linked to the main checkout so the server finds the owner's files).
