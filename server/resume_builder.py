@@ -219,7 +219,7 @@ def build(style_path, fields, out_path):
     if proto.get('marker') is not None:
         out.append(_clone(proto['marker']))  # the {{JOB_DETAILS}} paragraph exactly as the admin's
     else:
-        put('skill', JOB_DETAILS)
+        put('skill', JOB_DETAILS, bold_prefix='Other Skills: ')
     for el in out:
         if sect is not None:
             sect.addprevious(el)
@@ -278,7 +278,7 @@ def build_plain(fields, out_path):
         doc.add_heading(s['heading'], 2)
         for line in s['lines']:
             doc.add_paragraph(line, style='List Bullet')
-    doc.add_paragraph(f'Skills for this role: {JOB_DETAILS}')
+    doc.add_paragraph(f'Other Skills: {JOB_DETAILS}')
     doc.save(out_path)
     return 'plain'
 

@@ -1,0 +1,35 @@
+# Workday live run, 2026-12-19 (npm run test:workday-live, no --submit), server started from this branch's worktree
+Acxiom (1 of 4): filling…
+Flexera (2 of 4): filling…
+Highmark Health (3 of 4): filling…
+  closed: The job is no longer open. (its window stays open)
+Summit Racing Equipment (4 of 4): filling…
+  needs_human: My Experience: required field(s) left for you: From; To (Actual or Expected) (its window stays open)
+✔ test_ac2_live_run_opened_only_the_listed_postings_on_their_own_sites (1.899625ms)
+﹣ test_ac4_a_site_with_no_saved_account_gets_one_made_and_verified_from_the_mailbox (0.124ms) # every posting's site already had a saved account before this run, so none was made: AC-4 needs a run where a site has none
+✖ test_ac5_a_saved_account_is_signed_in_with_and_the_site_keeps_one_account (1.012667ms)
+✖ test_ac6_without_submit_every_posting_stops_at_review_never_clicks_submit_and_stays_open (2.000625ms)
+﹣ test_ac7_with_submit_only_typed_postings_are_sent_once_and_at_most_3 (0.106708ms) # this run was not started with --submit (agents never pass it): AC-7's live half is checked only on the owner's own --submit run
+﹣ test_ac8_a_captcha_fails_only_that_posting_with_the_not_solved_message (0.083083ms) # no site showed a CAPTCHA in this run, so AC-8 could not be checked live
+✔ test_ac9_no_saved_password_appears_in_the_run_record_or_its_logs (265.275375ms)
+✔ test_ac10_the_run_record_shows_no_email_password_or_answer (279.160166ms)
+✔ test_ac1_live_box_field_missing_from_experience_json_gets_no_ai_call_and_names_experience_json (4.78225ms)
+﹣ test_ac2_live_box_field_with_its_own_value_is_repaired_from_that_value_only (0.8ms) # No job or school box value from experience.json failed to stick and reached the repair step in this run.
+✔ test_ac4_live_needs_you_line_for_a_missing_box_value_never_says_changes_your_saved_answer (0.93425ms)
+﹣ test_ac10_live_acxiom_account_is_made_past_the_i_understand_box_and_the_posting_reaches_review (0.749708ms) # Acxiom (acxiomllc.wd5.myworkdayjobs.com): the run made no account (an account was already saved: verified), so the sign-up form could not be checked
+✔ test_ac10_no_posting_in_the_live_run_was_refused_for_an_unticked_sign_up_box (0.208958ms)
+ℹ tests 13
+ℹ pass 6
+ℹ fail 2
+ℹ skipped 5
+
+# Tailored resumes made in the run (data/jobs.db resumes table, newest first) and their Other Skills AI calls
+2026-12-20T05:36:06.839914+00:00|tailored|Summit_Racing_Equipment
+2026-12-20T05:34:19.592548+00:00|tailored|Flexera
+2026-12-20T05:32:17.936397+00:00|tailored|Acxiom
+2026-12-20T05:36:06.836308+00:00|other_skills|0.000738
+2026-12-20T05:34:19.579176+00:00|other_skills|0.0008504
+2026-12-20T05:32:17.927177+00:00|other_skills|0.0007392
+
+# Flexera PDF: text under 5pt (the owner's template still styles {{JOB_DETAILS}} at 1pt; spec Q4)
+text runs under 5pt: {1.0: ['A I-Au gmen ted , F in O ps, Hyb rid  ITA M, c ost  o pti miza tio n, co mpl ia nc e, S aa S , o n-p remises, co nt ai ners, cl ou d, eng in eerin g fun da menta ls']}

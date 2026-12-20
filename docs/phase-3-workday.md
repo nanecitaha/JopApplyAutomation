@@ -29,7 +29,7 @@ Status: built and tested on branch `phase-3` (off local `dev`), nothing pushed. 
 3. The engine runs in the panel: it reads each page, answers from the person's answer bank (the same matching as
    everywhere), asks the AI through the website for what the bank can't answer, fills, checks, and presses Next.
 4. **Resume**: on the job posting, the server makes the tailored resume (`/tech-stack`, `/tailor`, as the one-page
-   filler does), else the fixed resume from Settings. It is uploaded as `First_Last_Resume.pdf`. The cover letter comes
+   filler does; its Other Skills line holds up to 10 job keywords not already on the person's resume), else the fixed resume from Settings. It is uploaded as `First_Last_Resume.pdf`. The cover letter comes
    from `/cover-letter` when one is set up.
 5. **Work experience and education**: from the person's `experience.json` (made by Getting started, or uploaded on
    their Account page), served by the new `GET /experience` (through `/ext/`). Without one, those pages are left

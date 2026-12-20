@@ -9,7 +9,7 @@ Status: built (approved 2026-11-15). Builds on docs/multi-user.md.
    can't reach the dashboard, make a key for the extension, or use AI. They can still sign out and message the admin.
 3. **Questions, one at a time.** Each page shows one question, its choices if it has any, a progress line ("12 of 64")
    and Back / Next. Answers are saved as they go, so they can stop and come back.
-4. **Resume and cover letter.** After the last question: upload a resume (Word .docx, required: the app tailors it per job),
+4. **Resume and cover letter.** After the last question: upload a resume (Word .docx, required: the app tailors it per job with an Other Skills line of up to 10 job keywords not already on it),
    optionally a PDF copy, and optionally a cover letter (.docx). With no cover letter, the app writes one from their resume
    and answers, shows it, and they can keep it or upload their own instead.
 5. **Done.** The dashboard opens. Their answers are in their own answer bank, so the filler uses them like the admin's.

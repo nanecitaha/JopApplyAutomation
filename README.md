@@ -8,7 +8,7 @@ Paths below are relative to this folder.
 
 1. **Find jobs.** The dashboard polls company job boards (Greenhouse, Lever, Ashby) and crawls Greenhouse search pages. Jobs go into the database, and Describe fetches their descriptions.
 2. **Start a batch.** In the filler panel, choose a count and press Start. It takes the next eligible job from the database.
-3. **Make the resume.** The server gets the tech stack from the job description (Haiku), then runs the tailor. If that fails, it uses your backup resume.
+3. **Make the resume.** The server gets the tech stack from the job description (Haiku), then runs the tailor: the AI picks the 7–10 most important of those keywords that aren't already on your resume, and they go into the resume as a visible Other Skills line. If the AI can't pick, the first 10 not on your resume are used. If tailoring fails, it uses your backup resume.
 4. **Fill the form.** Answers come from the answer bank first. The AI handles questions the bank can't answer.
 5. **Log it.** Every question and answer is saved with its source.
 6. **Submit and move on.** In Manual you click Submit. In Auto Submit the extension clicks it.
@@ -36,7 +36,7 @@ The dashboard then lists what's still missing at the top:
 
 | File in `private/` | What |
 |---|---|
-| `Template.docx` | Your resume with `{{JOB_DETAILS}}` where the tech stack goes. |
+| `Template.docx` | Your resume with `{{JOB_DETAILS}}` where the Other Skills words go, for example a line `Other Skills: {{JOB_DETAILS}}` after Tools & Practices. The words take the font, size and colour you give `{{JOB_DETAILS}}` in Word. |
 | `resume-backup.pdf` | Your general resume. Used when tailoring fails, and it's what the AI reads about you. |
 | `.env` | `ANTHROPIC_API_KEY=your-key` |
 | `answer-style.md` | Optional. Samples of your writing, so AI answers sound like you. |
@@ -242,11 +242,10 @@ node --no-warnings filler/test-harness/e2e-batch.js
 - Answers follow the three tiers in CLAUDE.md: ID numbers stop the filler, sensitive topics only from saved answers, everything else the AI may answer or invent (logged, never saved to the bank). Never delete answer bank entries without being asked.
 - Fix the filler's generic engine first. Add site-specific code only when that's impossible.
 - The extension stays plain JavaScript with no build step. Playwright is for tests only.
-- Don't change the tailor without discussing it with the owner: redesigning it is an open item.
+- Don't change the tailor without discussing it with the owner.
 
 ## Open items
 
-- Redesign the tailor. It currently adds the tech stack as hidden 1pt white text.
 - Ashby and Lever have no keyword search; companies are added one at a time.
 - Move the Node code to Python.
 
