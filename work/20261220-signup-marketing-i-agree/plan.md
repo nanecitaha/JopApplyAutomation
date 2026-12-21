@@ -64,7 +64,7 @@ Revert the PR on GitHub.
 ## Divergences
 - `OPT_IN` is its own list instead of additions to `NOT_TERMS` (the spec's design sketch), for the reason under *Options considered*.
 - The live run did not end `fail 0`: the Highmark posting is closed (see *Progress*).
-- Size: budget ~50 lines in ~5 files; actual +62 -12 in 4 files (the extension copy doubles `signup.js`), besides the tests and work item.
+- Size: budget ~50 lines in ~5 files; actual +66 -12 in 4 files (the extension copy doubles `signup.js`), besides the tests and work item.
 - Review nits 1 and 3 fixed (more opt-in wording, narrowed in round 2; boxes named by an aria label, or "I agree (optional)"), with `accounts/test/signup-opt-in-wording.test.js`. Nit 2 keeps its behaviour until the owner decides. Nit 4 (text below its box) is left: around any one box, "box, text, box, text" and "text, box, text, box" look the same, so a simple guess could break boxes handled correctly today. No real site is known to use the first layout.
 - Round 2 finding fixed: the wording added for nit 1 also matched privacy and terms sentences. It is now its own list, `MAYBE_OPT_IN`, which counts only when the text has no terms or privacy wording. Trade-off: a marketing sentence in that wording that shares its text with a privacy notice is ticked.
 
@@ -80,3 +80,4 @@ Revert the PR on GitHub.
 - 2026-12-20 Live Workday run 2, on the review fixes (no --submit): pass 6, fail 2, skipped 5, the same Highmark and Summit results; no sign-up ran (`evidence/workday-live-2.txt`)
 - 2026-12-20 Verify round 2: FAIL (INCOMPLETE: AC-1, AC-2 and AC-3 pass; the real-world check is still open for the same reason as round 1)
 - 2026-12-20 Review fixes: round 2
+- 2026-12-20 Verify round 3: FAIL (INCOMPLETE: AC-1, AC-2 and AC-3 pass; the real-world check is still open because no live run makes a new account)
