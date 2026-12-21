@@ -63,6 +63,8 @@ Revert the PR on GitHub.
 
 ## Divergences
 - `OPT_IN` is its own list instead of additions to `NOT_TERMS` (the spec's design sketch), for the reason under *Options considered*.
+- The live run did not end `fail 0`: the Highmark posting is closed (see *Progress*).
+- Size: budget ~50 lines in ~5 files; actual +58 -12 in 4 files (the extension copy doubles `signup.js`), besides the test and work item.
 
 ## Progress
 - 2026-12-20 Plan committed
@@ -71,3 +73,4 @@ Revert the PR on GitHub.
 - 2026-12-20 `accounts` tests, run file by file in a scratch clone whose `main` is `origin/main`: pass 49, fail 0. In this checkout `test_ac7_the_ai_checkbox_question_is_unchanged` (20261203) fails only because local `main` is behind `origin/main` (known, bug-hunt-20261220)
 - 2026-12-20 Live Workday run (no --submit): pass 6, fail 2, skipped 5. Both failures are the closed Highmark posting, and Summit Racing stops on From/To dates; both are recorded in earlier items. Every site already had an account, so the sign-up form was not exercised
 - 2026-12-20 Simplifier: no edits needed
+- 2026-12-20 Verify round 1: FAIL (INCOMPLETE: AC-1, AC-2 and AC-3 pass; only the live run's fail 0 is open, blocked by the closed Highmark posting, so another round would not change it)

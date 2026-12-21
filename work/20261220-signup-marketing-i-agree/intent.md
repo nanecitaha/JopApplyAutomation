@@ -2,7 +2,7 @@
 id: 20261220-signup-marketing-i-agree
 title: The account creator ticks Accenture's marketing "I Agree" box
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-12-20
 ---
