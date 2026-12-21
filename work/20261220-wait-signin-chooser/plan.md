@@ -69,3 +69,4 @@ None
 - 2026-12-20 21:45 Plan committed
 - 2026-12-20 21:50 Tests written by the test-writer, 6 of 6 fail because signedIn is missing; not committed yet. Blocked on the owner: Accenture answers a headless browser with HTTP 429 ("Security Check"), so AC-1 needs the owner's OK for a visible, signed-out, read-only window, or another way to check it. Also: test_ac3_postings_list_has_2_or_3_workday_postings already failed before this item (postings.json lists 4).
 - 2026-12-20 22:06 Owner allowed the visible window for AC-1; the builder made that one switch in signin-chooser.js. Recorded in spec.md, Flagged concerns.
+- 2026-12-20 22:06 Implemented signedIn and used it in both waitForPerson copies; AC-1 (live look) and AC-2 tests pass
