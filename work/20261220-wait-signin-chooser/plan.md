@@ -77,3 +77,4 @@ Revert the PR on GitHub. No data or settings change.
 - 2026-12-20 22:06 Implemented signedIn and used it in both waitForPerson copies; AC-1 (live look) and AC-2 tests pass
 - 2026-12-20 22:17 smart-filler suite 267 pass, 3 fail: 2 needed server/venv in this worktree (installed, re-run), 1 is the 2-or-3 postings test. Live run: 6 pass, 3 fail: 2 are the closed Highmark posting, 1 is the new helper's field name visiblePasswordBoxes, which 20261123's live test_ac10 refuses. Fix mode blocks both test edits; waiting for the owner's OK to unlock.
 - 2026-12-20 22:19 Owner: "Unlock and edit". The test-writer made the two approved test edits; fix mode is back on.
+- 2026-12-20 22:23 Live run 2 (stopped at Review): 7 pass, 2 fail, 5 skipped; both fails are the closed Highmark posting. Output in evidence/workday-live.txt
