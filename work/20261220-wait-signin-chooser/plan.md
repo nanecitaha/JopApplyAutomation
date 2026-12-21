@@ -63,7 +63,12 @@ other live run is in progress (the owner has one real Workday account).
 Revert the PR on GitHub. No data or settings change.
 
 ## Divergences
-None
+- AC-1's live look is a helper (`smart-filler/test/live/signin-chooser.js`) that `run.js` calls, not a test file that
+  opens the page itself: an older locked test forbids live test files from loading Playwright or the engine.
+- The look uses a visible Chrome window (owner: "Allow the window"), because Accenture refuses a headless one.
+- Two locked tests were changed with the owner's OK ("Allow 4 postings", "Unlock and edit"): the postings-count test of
+  20261123-workday-real-url-tests now accepts 2 to 4, and its spec says so; and `visiblePasswordBoxes` was renamed to
+  `visibleSignInBoxes` in this item's live look and test.
 
 ## Progress
 - 2026-12-20 21:45 Plan committed
@@ -71,3 +76,4 @@ None
 - 2026-12-20 22:06 Owner allowed the visible window for AC-1; the builder made that one switch in signin-chooser.js. Recorded in spec.md, Flagged concerns.
 - 2026-12-20 22:06 Implemented signedIn and used it in both waitForPerson copies; AC-1 (live look) and AC-2 tests pass
 - 2026-12-20 22:17 smart-filler suite 267 pass, 3 fail: 2 needed server/venv in this worktree (installed, re-run), 1 is the 2-or-3 postings test. Live run: 6 pass, 3 fail: 2 are the closed Highmark posting, 1 is the new helper's field name visiblePasswordBoxes, which 20261123's live test_ac10 refuses. Fix mode blocks both test edits; waiting for the owner's OK to unlock.
+- 2026-12-20 22:19 Owner: "Unlock and edit". The test-writer made the two approved test edits; fix mode is back on.

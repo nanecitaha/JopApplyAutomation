@@ -26,7 +26,7 @@ function chooserLook() {
   for (const when of ['before', 'after']) {
     assert.ok(look[when].chooserButtons.some((label) => /^sign in with email$/i.test(label)),
       `the Accenture page did not show its "Sign in with email" choice (${when} the check), so it can't show the bug: ${look.finalUrl}`);
-    assert.equal(look[when].visiblePasswordBoxes, 0, `the Accenture page showed a password box (${when} the check), so it can't show the bug`);
+    assert.equal(look[when].visibleSignInBoxes, 0, `the Accenture page showed a password box (${when} the check), so it can't show the bug`);
   }
   return look;
 }

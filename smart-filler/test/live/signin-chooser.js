@@ -22,7 +22,7 @@ const DRAW_MS = 60_000; // Workday draws the page some seconds after it loads
 const seen = () => {
   const visible = (e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(e).visibility !== 'hidden'; };
   return {
-    visiblePasswordBoxes: [...document.querySelectorAll('input[type="password"]')].filter(visible).length,
+    visibleSignInBoxes: [...document.querySelectorAll('input[type="password"]')].filter(visible).length,
     chooserButtons: [...document.querySelectorAll('button')].filter(visible).map((b) => b.innerText.trim()).filter((t) => /^sign in with /i.test(t)),
   };
 };
