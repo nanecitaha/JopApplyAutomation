@@ -23,7 +23,7 @@ const CONSENT_TEXT = /\b(terms|privacy|personal (data|information)|data protecti
 const NOT_TERMS = /marketing|newsletter|promotional|text messages?|\bsms\b|job alerts?|news and updates|special offers/i;
 // Asking to be sent information, surveys, news, offers or job openings. Whole phrases, because a privacy notice also says
 // "information" and "job opportunities".
-const OPT_IN = /feedback surveys?|contact me about|\babout (?!you\b)(\w+ ){0,3}(job|career) opportunities|\bto receive (?!my\b|your\b)(\w+ ){0,2}(information|surveys?|news|offers|(job|career) opportunities)\b|\bsend me\b[^.]{0,80}\b(information|surveys?|news|offers|(job|career) opportunities)\b/i;
+const OPT_IN = /feedback surveys?|contact me about|keep me informed|\bto hear about (?!us\b)|\b(to receive|receiving) (\w+ ){0,2}(communications|updates)\b(?![^.]{0,60}\bapplication)|\b(about|(informed|notified) of) (?!you\b)(\w+ ){0,3}(job|career) opportunities|\bto receive (?!my\b|your\b)(\w+ ){0,2}(information|surveys?|news|offers|(job|career) opportunities)\b|\bsend me\b[^.]{0,80}\b(information|surveys?|news|offers|(job|career) opportunities)\b/i;
 // A personal statement (age, licence, work authorization, record): never ticked as consent, whatever notice is near it.
 const PERSONAL = /certif(y|ied|ication)|authori[sz](ed|ation) to work|work authori[sz]ation|sponsor|licen[sc]e|years of age|\b(18|21)\b|convicted|felony|criminal|veteran|citizen|disabilit|clearance/i;
 // A box labeled only "Yes" or "OK": it means what the text beside it says.
@@ -99,10 +99,12 @@ async function settle(page, before, ms = 8000) {
 // characters besides the label and the site's own error (on Workday that can be the form itself).
 // own: the part of that text that is about this box. In a wrapper shared with other fields, that is what stands between
 // the field before it (with its label) and the box.
+// name: the label, or what the page tells a screen reader when there is none.
 // Also whether the site marks the box invalid or shows its error (alert) next to it.
 function nearBox(el, alert) {
   const lab = (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) || el.closest('label');
   const label = (lab?.innerText || '').trim();
+  const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ').trim();
   const alerts = alert ? alert.split(' | ').filter(Boolean) : [];
   let node = el.parentElement, text = '', error = false;
   for (let i = 0; node && i < 8; i++, node = node.parentElement) {
@@ -124,12 +126,12 @@ function nearBox(el, alert) {
     range.setEndBefore(el);
     own = range.toString().replace(/\s+/g, ' ').trim() || text;
   }
-  return { label: label.slice(0, 120), context: text.slice(0, 900), own: own.slice(-900), invalid: !!el.closest('[aria-invalid="true"]'), error };
+  return { label: label.slice(0, 120), name: label || by || el.getAttribute('aria-label') || '', context: text.slice(0, 900), own: own.slice(-900), invalid: !!el.closest('[aria-invalid="true"]'), error };
 }
 
 function readNear(page, id, alert = '') {
   return page.locator(`[data-jaa="${id}"]`).evaluate(nearBox, alert)
-    .catch(() => ({ label: '', context: '', own: '', invalid: false, error: false }));
+    .catch(() => ({ label: '', name: '', context: '', own: '', invalid: false, error: false }));
 }
 
 // The text closest to the box is the site's terms, privacy or data-use notice, and no personal statement or marketing.
@@ -138,8 +140,8 @@ const consentNotice = (near) => CONSENT_TEXT.test(near.context) && !NOT_TERMS.te
 // A marketing or contact opt-in, by the words of a label or of the text that belongs to a box.
 const optIn = (words) => NOT_TERMS.test(words) || OPT_IN.test(words);
 
-// A label that only agrees ("I Agree", "Yes, I accept *"): what it agrees to is in the box's own text.
-const isShort = (label) => { const l = label.replace(/^yes,? |[\s*]+$/gi, ''); return SHORT_ACCEPT.test(l) || SHORT_UNDERSTAND.test(l); };
+// A label that only agrees ("I Agree", "Yes, I accept *", "I agree (optional)"): what it agrees to is in the box's own text.
+const isShort = (label) => { const l = label.replace(/^yes,? |[\s*]*(\(optional\))?[\s*]*$/gi, ''); return SHORT_ACCEPT.test(l) || SHORT_UNDERSTAND.test(l); };
 
 // Ticks a sign-up box and says whether it stayed ticked.
 async function tick(page, id) {
@@ -168,7 +170,7 @@ async function fillSignup(page, state, { email, password, profile, acceptTerms, 
     const near = await readNear(page, box.id);
     const left = () => log(`Left the box "${(near.label || box.label).slice(0, 80)}" unticked.`);
     // A box that opts in to marketing, newsletters or text messages is never ticked, even one that says "I agree".
-    if (optIn(near.label || box.label) || (isShort(near.label) && optIn(near.own))) {
+    if (optIn(near.label || box.label) || (isShort(near.name) && optIn(near.own))) {
       if (!box.required) { left(); continue; }
       return `The sign-up form requires the box "${(near.label || box.label).slice(0, 80)}", and marketing or text-message boxes are never ticked.`;
     }

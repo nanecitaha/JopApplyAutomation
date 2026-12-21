@@ -65,6 +65,7 @@ Revert the PR on GitHub.
 - `OPT_IN` is its own list instead of additions to `NOT_TERMS` (the spec's design sketch), for the reason under *Options considered*.
 - The live run did not end `fail 0`: the Highmark posting is closed (see *Progress*).
 - Size: budget ~50 lines in ~5 files; actual +58 -12 in 4 files (the extension copy doubles `signup.js`), besides the test and work item.
+- Review nits 1 and 3 fixed (more opt-in wording; boxes named by an aria label, or "I agree (optional)"), with `accounts/test/signup-opt-in-wording.test.js`. Nit 2 keeps its behaviour until the owner decides. Nit 4 (text below its box) is left: telling text above from text below needs more than a small change, and no real site is known to be laid out so.
 
 ## Progress
 - 2026-12-20 Plan committed
@@ -74,3 +75,4 @@ Revert the PR on GitHub.
 - 2026-12-20 Live Workday run (no --submit): pass 6, fail 2, skipped 5. Both failures are the closed Highmark posting, and Summit Racing stops on From/To dates; both are recorded in earlier items. Every site already had an account, so the sign-up form was not exercised
 - 2026-12-20 Simplifier: no edits needed
 - 2026-12-20 Verify round 1: FAIL (INCOMPLETE: AC-1, AC-2 and AC-3 pass; only the live run's fail 0 is open, blocked by the closed Highmark posting, so another round would not change it)
+- 2026-12-20 Review fixes: round 1
