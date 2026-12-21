@@ -80,3 +80,4 @@ None.
 - 2026-12-21 `accounts` tests, one process per file in a clean clone whose `main` is `origin/main`: pass 75, fail 0 (`evidence/accounts-tests.txt`)
 - 2026-12-21 Accenture's real page, read only: the box is still left empty (`evidence/accenture-page.txt`)
 - 2026-12-21 Live Workday run (no --submit): pass 7, fail 2, skipped 5. Both failures are the closed Highmark posting, and Summit Racing stops on From/To dates; both known. Every site already had an account, so no sign-up form was exercised (`evidence/workday-live.txt`)
+- 2026-12-21 Verify round 1: FAIL (INCOMPLETE: AC-1 to AC-7 pass; only the Accenture check is open, because the verifier has no browser for that page and saw only the builder's record)
