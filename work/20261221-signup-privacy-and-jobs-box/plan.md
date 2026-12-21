@@ -71,7 +71,10 @@ Cases the tests should include besides the spec's own examples:
 Revert the PR on GitHub.
 
 ## Divergences
-None.
+- `to receive information about future job opportunities` in a privacy sentence is also let through: it is contact about
+  jobs and nothing else. Information about the company still keeps the box empty.
+- The live run did not end `fail 0`, for the known reasons (see *Progress*).
+- Size: budget ~80 lines in 4 files; actual +56 -16 in 4 files, half of it the extension's copy, besides the test and work item.
 
 ## Progress
 - 2026-12-21 Plan committed
@@ -81,3 +84,5 @@ None.
 - 2026-12-21 Accenture's real page, read only: the box is still left empty (`evidence/accenture-page.txt`)
 - 2026-12-21 Live Workday run (no --submit): pass 7, fail 2, skipped 5. Both failures are the closed Highmark posting, and Summit Racing stops on From/To dates; both known. Every site already had an account, so no sign-up form was exercised (`evidence/workday-live.txt`)
 - 2026-12-21 Verify round 1: FAIL (INCOMPLETE: AC-1 to AC-7 pass; only the Accenture check is open, because the verifier has no browser for that page and saw only the builder's record)
+- 2026-12-21 Simplifier: no edits needed
+- 2026-12-21 Verify round 2: PASS (the verifier ran the real account creator on Accenture's recorded text: the box stays empty)
