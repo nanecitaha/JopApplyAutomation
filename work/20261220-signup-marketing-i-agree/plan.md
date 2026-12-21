@@ -62,7 +62,9 @@ arguments, results and messages:
 Revert the PR on GitHub.
 
 ## Divergences
-None so far.
+- `OPT_IN` is its own list instead of additions to `NOT_TERMS` (the spec's design sketch), for the reason under *Options considered*.
 
 ## Progress
 - 2026-12-20 Plan committed
+- 2026-12-20 Failing tests written by the test-writer and locked (6 fail for the missing rule; the AC-2 guard passes)
+- 2026-12-20 Implemented; the locked tests pass

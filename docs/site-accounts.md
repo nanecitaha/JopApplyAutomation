@@ -15,7 +15,9 @@ default):
    password that fits the site's rules, and their name and phone from the answer bank, ticks only real terms and privacy
    boxes (never marketing, job alerts or text messages), and sends the form. A box labeled only "I understand" (or
    "I have read", "Understood") right under the site's terms, privacy or data-use notice counts as a privacy box; a
-   personal statement (age, a licence, work authorization) never does. If the site
+   personal statement (age, a licence, work authorization) never does. A box
+   labeled only "I agree" or "I accept" is judged by the text it belongs to: when that asks to receive information,
+   surveys, news, offers or job opportunities, it stays unticked. If the site
    still answers "Please check the box to continue", it ticks that box and sends the form once more, but only if the
    box is a terms, privacy or data-use box and accepting terms is on; otherwise the job stops as Needs you, naming the
    box. The password is saved on the server at once, encrypted.
