@@ -40,6 +40,15 @@ None.
 
 ## Flagged concerns
 - The project has no mock Workday tests (owner's rule). AC-1 is checked on the live page, as in the intent.
+- Owner, 2026-12-20: "Allow the window". Each `npm run test:workday-live` run also opens the Accenture page above in a
+  visible Chrome window, signed out, with nothing typed or clicked (a headless browser gets a "Security Check"). This
+  overrides, for this one page, the rule that the live command contacts only the listed postings, Gmail and the local
+  server (20261123-workday-real-url-tests, AC-2). Nothing is ever filled there.
+- Owner, 2026-12-20: "Allow 4 postings". The postings-count test of 20261123-workday-real-url-tests (AC-3) accepts 2 to 4
+  postings instead of 2 or 3; `postings.json` stays as it is. It is a locked test from another item, changed here.
+- Owner, 2026-12-20: "Unlock and edit". That test and this item's own live test were unlocked for two edits: the count
+  above, and the live look's field `visiblePasswordBoxes` renamed to `visibleSignInBoxes`, because the live run record
+  may hold no field named "password". What the tests check about sign-in is unchanged.
 
 ## Risk
 Medium: the wait is on the main Workday path. A check that is too strict would keep waiting after a real sign-in;

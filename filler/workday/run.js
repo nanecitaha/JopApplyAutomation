@@ -4,7 +4,7 @@
 // for a code or link the site emails; otherwise, or when that can't work, it waits for them to sign in themselves.
 // It stops at Review unless an Auto batch may submit.
 import { attachTab, createCdpPage } from './cdp-page.js';
-import { MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInAgain, signInWith } from './engine/engine.js';
+import { MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInAgain, signInWith, signedIn } from './engine/engine.js';
 import { serverApi } from './engine/answers.js';
 import { createAccount } from './accounts/signup.js';
 import { waitHook } from './wait.js';
@@ -114,9 +114,7 @@ export async function fillWorkday({ tabId, transport = null, url, base, headers,
         while (Date.now() < end) {
           if (stop.stopped || page.isClosed()) return { ok: false, status: 'stopped', reason: 'Stopped while waiting for you to sign in.' };
           await sleep(2000);
-          const left = await page.evaluate(() => [...document.querySelectorAll('input[type="password"]')]
-            .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(e).visibility !== 'hidden'; }).length).catch(() => 1);
-          if (!left) { say('Signed in: filling…'); return { ok: true }; }
+          if (await signedIn(page)) { say('Signed in: filling…'); return { ok: true }; }
         }
         return { ok: false, status: 'needs_human', reason: 'Sign in to this site, then press Fill again.' };
       } finally {

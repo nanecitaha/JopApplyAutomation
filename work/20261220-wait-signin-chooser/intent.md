@@ -2,7 +2,7 @@
 id: 20261220-wait-signin-chooser
 title: "Waiting for you to sign in" ends on Workday's sign-in chooser, so the run loops at sign-in
 type: bugfix
-status: ready
+status: done
 originator: bug-hunt
 created: 2026-12-20
 ---

@@ -1210,6 +1210,10 @@ async function press(page, id, audit = null) {
 
 export const VERIFY_FIRST = /verify your (account|email)( address)? before|account (has )?not (yet )?been verified|account is not (yet )?verified|request a verification email/i;
 
+// Is the person past sign-in? No password box, and not Workday's "Sign in with Google / Sign in with email" choices,
+// which have no password box either (Accenture, Dec 20). A page that can't be read counts as not yet.
+export const signedIn = (page) => look(page).then((state) => !state.passwords.length && !state.buttons.some(emailSignIn), () => false);
+
 // The sign-in form as the page shows it now, signed in to again: while the person confirms the account by email,
 // filler/workday/run.js tries this every 20 seconds, so they never have to press Done (DraftKings, Nov 17).
 export async function signInAgain(page, email, password, audit = () => {}, origin = new URL(page.url()).origin) {

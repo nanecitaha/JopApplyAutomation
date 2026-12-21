@@ -6,6 +6,7 @@
 // through the running Job Apply server. It stops on Review and leaves that Chrome window open. Nothing is sent unless
 // the owner runs this with --submit and types "submit" at that posting's question, once per posting (the ledger) and at
 // most 3 per run. Agents never pass --submit. Then the live tests (test/live/*.test.js) check what each run recorded.
+// After the postings it looks once, signed out and read only, at Accenture's sign-in page (signin-chooser.js).
 // --list prints the live postings' accounts and the ledger, never a password, with the email masked.
 //
 // From a worktree it uses the owner's real folder (the main checkout), through JOB_APPLY_HOME and JOB_APPLY_CONFIG.
@@ -19,6 +20,7 @@ import { parseArgs } from 'node:util';
 import { confirmSubmission, hasSubmitted, ledgerPath, listSubmissions, openLedger, recordSubmission } from './ledger.js';
 import { assertAllowed, loadPostings } from './postings.js';
 import { preflight } from './preflight.js';
+import { lookAtSignInChooser } from './signin-chooser.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url)); // smart-filler/test/live
 const SF = resolve(HERE, '..', '..');                  // smart-filler
@@ -285,6 +287,8 @@ async function run(config, postings, { submitMode, server }) {
     db.close();
     writeFileSync(windowsFile, JSON.stringify(windows));
   }
+  console.log('Accenture: looking at its sign-in page, signed out (nothing typed or clicked)…');
+  record.signInChooser = await lookAtSignInChooser();
   const runFile = join(dir, 'run.json');
   writeFileSync(runFile, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
   console.log(`Run record: ${runFile}`);

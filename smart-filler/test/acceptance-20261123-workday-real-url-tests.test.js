@@ -362,10 +362,10 @@ test('test_ac2_live_test_files_fail_at_once_without_a_live_run', () => {
 
 // ---- AC-3: the fixed list of postings, and a URL not on it is refused before it is opened ---------------------------
 
-test('test_ac3_postings_list_has_2_or_3_workday_postings', () => {
+test('test_ac3_postings_list_has_2_to_4_workday_postings', () => {
   const list = listedPostings();
   assert.ok(Array.isArray(list), 'smart-filler/test/live/postings.json must hold a list of postings');
-  assert.ok(list.length >= 2 && list.length <= 3, `postings.json must list 2 or 3 postings, it lists ${list.length}`);
+  assert.ok(list.length >= 2 && list.length <= 4, `postings.json must list 2 to 4 postings, it lists ${list.length}`);
   for (const p of list) {
     assert.ok(p.company && p.url && p.datePicked, `each posting needs company, url and datePicked: ${JSON.stringify(p)}`);
     const host = new URL(p.url).hostname.toLowerCase();

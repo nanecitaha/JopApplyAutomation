@@ -22,7 +22,7 @@ import { adminId, uidOf } from '../../finder/src/shared/scoped.js';
 import { accountSettings, loadAccountsKey, saveSiteAccount, siteAccount } from '../../finder/src/siteAccounts.js';
 import { loadBank, serverApi } from './answers.js';
 import { LIKELY_EXISTS, VERIFY_EMAIL_WAIT_MS, likelyExisting, needsEmailVerification, plainUrl } from './auth-recovery.js';
-import { DONE, MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInAgain, signInWith } from './engine.js';
+import { DONE, MAX_AI_CALLS, VERIFY_FIRST, fillApplication, signInAgain, signInWith, signedIn } from './engine.js';
 import { readPage } from './page.js';
 import { offlineReview } from './review-export.js';
 import { startRunObserver } from './run-observer.js';
@@ -165,9 +165,7 @@ async function fill() {
     const end = Date.now() + signInWait;
     while (Date.now() < end && !page.isClosed()) {
       await sleep(Math.min(2000, Math.max(0, end - Date.now())));
-      const left = await page.evaluate(() => [...document.querySelectorAll('input[type="password"]')]
-        .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(e).visibility !== 'hidden'; }).length).catch(() => 1);
-      if (!left) { say('Signed in: filling…'); return { ok: true }; }
+      if (await signedIn(page)) { say('Signed in: filling…'); return { ok: true }; }
     }
     return { ok: false, status: 'needs_human', reason: 'Sign in to this site in the Job Apply Chrome window, then fill this job again.' };
   };
