@@ -69,6 +69,10 @@ Revert the PR on GitHub. No data or settings change.
 - Two locked tests were changed with the owner's OK ("Allow 4 postings", "Unlock and edit"): the postings-count test of
   20261123-workday-real-url-tests now accepts 2 to 4, and its spec says so; and `visiblePasswordBoxes` was renamed to
   `visibleSignInBoxes` in this item's live look and test.
+- Size: code is 4 files, 12 lines added and 8 removed, against a budget of ~25. Tests, evidence and documents bring the
+  whole branch to 14 files, about 370 lines added.
+- `evidence-check.sh` does not exit clean: 5 problems, all for 20261123-workday-real-url-tests, which it checks because
+  that item's spec line changed here. This item's own lines all pass.
 
 ## Progress
 - 2026-12-20 21:45 Plan committed
@@ -79,3 +83,4 @@ Revert the PR on GitHub. No data or settings change.
 - 2026-12-20 22:19 Owner: "Unlock and edit". The test-writer made the two approved test edits; fix mode is back on.
 - 2026-12-20 22:23 Live run 2 (stopped at Review): 7 pass, 2 fail, 5 skipped; both fails are the closed Highmark posting. Output in evidence/workday-live.txt
 - 2026-12-20 23:15 Verify round 1: PASS (this item's 3 criteria). evidence-check.sh still reports 7 problems, all for 20261123-workday-real-url-tests: it is checked because its spec line changed here, and it was merged with accepted failures (AC-6 FAIL, AC-7 UNVERIFIED).
+- 2026-12-20 23:16 Simplifier: nothing to change. Closed out; opening the PR
