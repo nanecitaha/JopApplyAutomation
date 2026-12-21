@@ -77,3 +77,6 @@ None.
 - 2026-12-21 Plan committed
 - 2026-12-21 Failing tests written by the test-writer and locked (11 of 25 fail for the missing rule; 14 are guards that already pass)
 - 2026-12-21 Implemented; the locked tests pass
+- 2026-12-21 `accounts` tests, one process per file in a clean clone whose `main` is `origin/main`: pass 75, fail 0 (`evidence/accounts-tests.txt`)
+- 2026-12-21 Accenture's real page, read only: the box is still left empty (`evidence/accenture-page.txt`)
+- 2026-12-21 Live Workday run (no --submit): pass 7, fail 2, skipped 5. Both failures are the closed Highmark posting, and Summit Racing stops on From/To dates; both known. Every site already had an account, so no sign-up form was exercised (`evidence/workday-live.txt`)
