@@ -40,6 +40,10 @@ None.
 
 ## Flagged concerns
 - The project has no mock Workday tests (owner's rule). AC-1 is checked on the live page, as in the intent.
+- Owner, 2026-12-20: "Allow the window". Each `npm run test:workday-live` run also opens the Accenture page above in a
+  visible Chrome window, signed out, with nothing typed or clicked (a headless browser gets a "Security Check"). This
+  overrides, for this one page, the rule that the live command contacts only the listed postings, Gmail and the local
+  server (20261123-workday-real-url-tests, AC-2). Nothing is ever filled there.
 
 ## Risk
 Medium: the wait is on the main Workday path. A check that is too strict would keep waiting after a real sign-in;
