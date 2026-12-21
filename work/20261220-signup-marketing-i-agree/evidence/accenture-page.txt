@@ -1,0 +1,6 @@
+Accenture Create Account page (the URL in intent.md), read by the builder in the desktop app's browser, 2026-12-20.
+Nothing typed, ticked or sent. A hand-pasted copy of the new "own text" steps and word list from accounts/src/signup.js
+was run in the page (not the file itself; the pasted OPT_IN left out the "send me" alternative).
+label: "I Agree"   required: false   ticked: false
+own text ends: "...By ticking this box, I agree to receive information (including feedback surveys) about Accenture and new job opportunities.Read More"
+opt-in: true  ->  the account creator now leaves it unticked

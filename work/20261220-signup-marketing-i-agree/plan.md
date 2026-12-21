@@ -68,3 +68,6 @@ Revert the PR on GitHub.
 - 2026-12-20 Plan committed
 - 2026-12-20 Failing tests written by the test-writer and locked (6 fail for the missing rule; the AC-2 guard passes)
 - 2026-12-20 Implemented; the locked tests pass
+- 2026-12-20 `accounts` tests, run file by file in a scratch clone whose `main` is `origin/main`: pass 49, fail 0. In this checkout `test_ac7_the_ai_checkbox_question_is_unchanged` (20261203) fails only because local `main` is behind `origin/main` (known, bug-hunt-20261220)
+- 2026-12-20 Live Workday run (no --submit): pass 6, fail 2, skipped 5. Both failures are the closed Highmark posting, and Summit Racing stops on From/To dates; both are recorded in earlier items. Every site already had an account, so the sign-up form was not exercised
+- 2026-12-20 Simplifier: no edits needed
