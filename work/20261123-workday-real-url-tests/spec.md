@@ -113,7 +113,7 @@ Technical approach:
   fail, telling me which files to add and where. (Checkable offline.)
 - AC-2: When I run `npm test` in `smart-filler/` with the settings folder in place, the live Workday tests run in it,
   and the only real sites contacted are the postings in `postings.json` and Gmail.
-- AC-3: `smart-filler/test/live/postings.json` lists 2 or 3 postings, each on a `myworkdayjobs.com` host. When a test
+- AC-3: `smart-filler/test/live/postings.json` lists 2 to 4 postings (owner, 2026-12-20: "Allow 4 postings"), each on a `myworkdayjobs.com` host. When a test
   is given a URL not on the list, it refuses before opening it.
 - AC-4: On the first live run for a posting, a Workday account is made with the test-only email, its verification email
   is read from the test mailbox, the run signs back in, and `--list` shows one account for that site.
