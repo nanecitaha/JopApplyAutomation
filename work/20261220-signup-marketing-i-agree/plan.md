@@ -65,7 +65,7 @@ Revert the PR on GitHub.
 - `OPT_IN` is its own list instead of additions to `NOT_TERMS` (the spec's design sketch), for the reason under *Options considered*.
 - The live run did not end `fail 0`: the Highmark posting is closed (see *Progress*).
 - Size: budget ~50 lines in ~5 files; actual +58 -12 in 4 files (the extension copy doubles `signup.js`), besides the test and work item.
-- Review nits 1 and 3 fixed (more opt-in wording; boxes named by an aria label, or "I agree (optional)"), with `accounts/test/signup-opt-in-wording.test.js`. Nit 2 keeps its behaviour until the owner decides. Nit 4 (text below its box) is left: telling text above from text below needs more than a small change, and no real site is known to be laid out so.
+- Review nits 1 and 3 fixed (more opt-in wording; boxes named by an aria label, or "I agree (optional)"), with `accounts/test/signup-opt-in-wording.test.js`. Nit 2 keeps its behaviour until the owner decides. Nit 4 (text below its box) is left: around any one box, "box, text, box, text" and "text, box, text, box" look the same, so a simple guess could break boxes handled correctly today. No real site is known to use the first layout.
 
 ## Progress
 - 2026-12-20 Plan committed
