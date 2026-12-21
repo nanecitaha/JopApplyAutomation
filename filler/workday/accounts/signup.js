@@ -23,7 +23,9 @@ const CONSENT_TEXT = /\b(terms|privacy|personal (data|information)|data protecti
 const NOT_TERMS = /marketing|newsletter|promotional|text messages?|\bsms\b|job alerts?|news and updates|special offers/i;
 // Asking to be sent information, surveys, news, offers or job openings. Whole phrases, because a privacy notice also says
 // "information" and "job opportunities".
-const OPT_IN = /feedback surveys?|contact me about|keep me informed|\bto hear about (?!us\b)|\b(to receive|receiving) (\w+ ){0,2}(communications|updates)\b(?![^.]{0,60}\bapplication)|\b(about|(informed|notified) of) (?!you\b)(\w+ ){0,3}(job|career) opportunities|\bto receive (?!my\b|your\b)(\w+ ){0,2}(information|surveys?|news|offers|(job|career) opportunities)\b|\bsend me\b[^.]{0,80}\b(information|surveys?|news|offers|(job|career) opportunities)\b/i;
+const OPT_IN = /feedback surveys?|contact me about|\babout (?!you\b)(\w+ ){0,3}(job|career) opportunities|\bto receive (?!my\b|your\b)(\w+ ){0,2}(information|surveys?|news|offers|(job|career) opportunities)\b|\bsend me\b[^.]{0,80}\b(information|surveys?|news|offers|(job|career) opportunities)\b/i;
+// Wording a privacy or terms text also uses for its own notices: an opt-in only where the text has no such wording.
+const MAYBE_OPT_IN = /keep me informed|\bto hear about (?!us\b)|\b(to receive|receiving) (\w+ ){0,2}(communications|updates)\b(?![^.]{0,60}\bapplication)|\b(informed|notified) of (\w+ ){0,3}(job|career) opportunities/i;
 // A personal statement (age, licence, work authorization, record): never ticked as consent, whatever notice is near it.
 const PERSONAL = /certif(y|ied|ication)|authori[sz](ed|ation) to work|work authori[sz]ation|sponsor|licen[sc]e|years of age|\b(18|21)\b|convicted|felony|criminal|veteran|citizen|disabilit|clearance/i;
 // A box labeled only "Yes" or "OK": it means what the text beside it says.
@@ -138,7 +140,7 @@ function readNear(page, id, alert = '') {
 const consentNotice = (near) => CONSENT_TEXT.test(near.context) && !NOT_TERMS.test(near.context) && !PERSONAL.test(near.context);
 
 // A marketing or contact opt-in, by the words of a label or of the text that belongs to a box.
-const optIn = (words) => NOT_TERMS.test(words) || OPT_IN.test(words);
+const optIn = (words) => NOT_TERMS.test(words) || OPT_IN.test(words) || (MAYBE_OPT_IN.test(words) && !CONSENT_TEXT.test(words));
 
 // A label that only agrees ("I Agree", "Yes, I accept *", "I agree (optional)"): what it agrees to is in the box's own text.
 const isShort = (label) => { const l = label.replace(/^yes,? |[\s*]*(\(optional\))?[\s*]*$/gi, ''); return SHORT_ACCEPT.test(l) || SHORT_UNDERSTAND.test(l); };
