@@ -67,12 +67,11 @@ Revert the PR on GitHub. No data or settings change.
   opens the page itself: an older locked test forbids live test files from loading Playwright or the engine.
 - The look uses a visible Chrome window (owner: "Allow the window"), because Accenture refuses a headless one.
 - Two locked tests were changed with the owner's OK ("Allow 4 postings", "Unlock and edit"): the postings-count test of
-  20261123-workday-real-url-tests now accepts 2 to 4, and its spec says so; and `visiblePasswordBoxes` was renamed to
-  `visibleSignInBoxes` in this item's live look and test.
+  20261123-workday-real-url-tests now accepts 2 to 4; and `visiblePasswordBoxes` was renamed to `visibleSignInBoxes` in
+  this item's live look and test. The older item's own spec still says "2 or 3", and its report still cites the test's
+  old name: editing that folder makes the evidence check re-judge the whole merged item. The approval is in this spec.
 - Size: code is 4 files, 12 lines added and 8 removed, against a budget of ~25. Tests, evidence and documents bring the
-  whole branch to 14 files, about 370 lines added.
-- `evidence-check.sh` does not exit clean: 5 problems, all for 20261123-workday-real-url-tests, which it checks because
-  that item's spec line changed here. This item's own lines all pass.
+  whole branch to 14 files, about 380 lines added.
 
 ## Progress
 - 2026-12-20 21:45 Plan committed
@@ -84,3 +83,4 @@ Revert the PR on GitHub. No data or settings change.
 - 2026-12-20 22:23 Live run 2 (stopped at Review): 7 pass, 2 fail, 5 skipped; both fails are the closed Highmark posting. Output in evidence/workday-live.txt
 - 2026-12-20 23:15 Verify round 1: PASS (this item's 3 criteria). evidence-check.sh still reports 7 problems, all for 20261123-workday-real-url-tests: it is checked because its spec line changed here, and it was merged with accepted failures (AC-6 FAIL, AC-7 UNVERIFIED).
 - 2026-12-20 23:16 Simplifier: nothing to change. Closed out; opening the PR
+- 2026-12-20 23:30 Review fixes: round 1. Restored the older spec's line (finding 1) and corrected why the two live tests fail (nit 1). evidence-check.sh: all evidence holds up
