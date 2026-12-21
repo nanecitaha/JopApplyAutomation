@@ -75,3 +75,5 @@ None.
 
 ## Progress
 - 2026-12-21 Plan committed
+- 2026-12-21 Failing tests written by the test-writer and locked (11 of 25 fail for the missing rule; 14 are guards that already pass)
+- 2026-12-21 Implemented; the locked tests pass
