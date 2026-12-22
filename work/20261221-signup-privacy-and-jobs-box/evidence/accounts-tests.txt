@@ -1,0 +1,16 @@
+accounts tests, 2026-12-21, commit c4f5306, in a clean clone with main at origin/main (d308001), one process per file, side by side
+acceptance-20261203-workday-signup-understand-box.test.js: ℹ pass 9
+acceptance-20261203-workday-signup-understand-box.test.js: ℹ fail 0
+acceptance-20261220-signup-marketing-i-agree.test.js: ℹ pass 7
+acceptance-20261220-signup-marketing-i-agree.test.js: ℹ fail 0
+acceptance-20261221-signup-privacy-and-jobs-box.test.js: ℹ pass 25
+acceptance-20261221-signup-privacy-and-jobs-box.test.js: ℹ fail 0
+parts.test.js: ℹ pass 6
+parts.test.js: ℹ fail 0
+signup-notice-in-form.test.js: ℹ pass 4
+signup-notice-in-form.test.js: ℹ fail 0
+signup-opt-in-wording.test.js: ℹ pass 1
+signup-opt-in-wording.test.js: ℹ fail 0
+signup.test.js: ℹ pass 23
+signup.test.js: ℹ fail 0
+Total: pass 75, fail 0

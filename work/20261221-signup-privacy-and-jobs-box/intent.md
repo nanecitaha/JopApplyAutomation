@@ -2,7 +2,7 @@
 id: 20261221-signup-privacy-and-jobs-box
 title: Tick an "I Agree" box that covers both the privacy notice and contact about future jobs
 type: bugfix
-status: ready
+status: done
 originator: owner
 created: 2026-12-21
 ---

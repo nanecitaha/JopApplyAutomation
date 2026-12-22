@@ -1,0 +1,15 @@
+Accenture Create Account page (the URL is in work/20261220-signup-marketing-i-agree/intent.md), read by the builder in the
+desktop app's browser, 2026-12-21, from sign-in page > "Sign in with email" > "Create Account" (these only open views).
+Nothing typed, ticked or sent. The word lists and functions nearBox, withoutNoticeJobs, optIn, labelOptsIn, ownTextOptsIn
+and isShort were copied from accounts/src/signup.js at commit c4f5306 and run in the page.
+
+label: "I Agree"   required: false   ticked: false
+Text beside the box, one sentence or block per line, as the new rule reads it:
+  Applied before? Use the Sign In option below. If needed, use the Forgot your password to retrieve your password.
+  An email from Accenture Careers via accenture@myworkday.com will arrive shortly. Click on the link and create the account.
+  By creating the account, I do acknowledge that I have read the privacy statement and recruiting and hiring privacy statement and that my personal data will be processed accordingly by Accenture, including also assessing my suitability for employment for roles I'm applying to and any future opportunities.
+  By ticking this box, I agree to receive information (including feedback surveys) about Accenture and new job opportunities.
+  Read More
+The same text as the page runs it together: "...any future opportunities.By ticking this box, I agree to receive information..."
+
+Decision: opt-in = true  ->  the box is left empty
