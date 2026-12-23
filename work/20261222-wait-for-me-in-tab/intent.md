@@ -2,7 +2,7 @@
 id: 20261222-wait-for-me-in-tab
 title: Wait for me on Greenhouse, Lever, Ashby and other sites
 type: feature
-status: draft
+status: ready
 originator: owner
 created: 2026-12-22
 ---
