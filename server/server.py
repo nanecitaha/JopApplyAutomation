@@ -713,10 +713,10 @@ def tailor():
     if saved_pdf and os.path.isfile(saved_pdf):
         print(f"Reusing the resume made {saved['created_at'][:16]} for {company} - {role}")
         return send_resume(saved_pdf, os.path.basename(saved_pdf), 'tailored', '', data, f'{shown_location}, saved resume reused'.lstrip(', '))
-    picked = other_skills(db(), stack_list(stack_text), job_url, text)
-    payload = {'company': company, 'role': role, 'details': ', '.join(picked), 'jobUrl': job_url, 'contextKey': key,
-               'techStack': stack_text, 'fullJd': jd, 'copyToClipboard': False, 'location': location}
     try:
+        picked = other_skills(db(), stack_list(stack_text), job_url, text)
+        payload = {'company': company, 'role': role, 'details': ', '.join(picked), 'jobUrl': job_url, 'contextKey': key,
+                   'techStack': stack_text, 'fullJd': jd, 'copyToClipboard': False, 'location': location}
         with app.test_request_context('/generate', method='POST', json=payload):
             folder_path = generate_doc().get_json()['path']
     except Exception as e:  # any tailoring failure still leaves a resume to send

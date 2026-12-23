@@ -988,8 +988,16 @@ class SavedResumes(Base):
         self.tailor()
         self.assertEqual(self.made, 3)
 
+    def test_an_unexpected_error_picking_other_skills_still_sends_a_resume(self):
+        # Not an AiUnavailable: the Other Skills prompt file is missing.
+        with mock.patch.object(server, 'resume_text', lambda: 'Testy Tester. Python, SQL.'), \
+             mock.patch.object(ai, 'OTHER_SKILLS_PROMPT', os.path.join(self.dir, 'missing-prompt.md')):
+            r = self.tailor()
+        self.assertEqual((r.status_code, r.headers['X-Resume-Source']), (200, 'backup'))
+        self.assertEqual(self.made, 0)
 
-OTHER = '00000000-0000-4000-8000-0000000000b2'
+
+OTHER ='00000000-0000-4000-8000-0000000000b2'
 
 
 class TwoPeople(Base):
